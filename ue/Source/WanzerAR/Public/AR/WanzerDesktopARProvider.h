@@ -1,0 +1,158 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "AR/WanzerARProvider.h"
+#include "WanzerDesktopARProvider.generated.h"
+
+class UMediaPlayer;
+class UMediaTexture;
+class UFileMediaSource;
+class UNNEModelData;
+class UTexture2D;
+
+namespace UE::NNE
+{
+	class IModelInstanceRunSync;
+}
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FWanzerOnDepthFrameUpdated, const FWanzerDepthFrame&, DepthFrame);
+
+/**
+ * Windows / Desktop AR sensor provider:
+ * - Drives WmfMedia for live USB webcams and offline .mp4 replay benchmarks.
+ * - Executes Depth Anything 3 (or compatible monocular metric depth ONNX) via UE 5.9 NNE
+ *   (prefers NNERuntimeORTDml GPU, falls back to NNERuntimeORTCpu) on an async worker thread.
+ * - Applies temporal EMA smoothing to eliminate depth occlusion flicker and uploads
+ *   metric depth (meters) to a PF_R32_FLOAT UTexture2D for M_AR_DepthOcclusion.
+ */
+UCLASS(ClassGroup = (WanzerAR), meta = (BlueprintSpawnableComponent))
+class WANZERAR_API UWanzerDesktopARProvider : public UActorComponent, public IWanzerARProvider
+{
+	GENERATED_BODY()
+
+public:
+	UWanzerDesktopARProvider();
+
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+	// --- IWanzerARProvider ---
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AR")
+	virtual bool StartVideoFile(const FString& FilePath) override;
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AR")
+	virtual bool StartWebcam(const FString& CaptureUrl) override;
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AR")
+	virtual void StopSource() override;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AR")
+	virtual EWanzerARSourceMode GetSourceMode() const override { return SourceMode; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AR")
+	virtual UTexture* GetCameraTexture() const override;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AR")
+	virtual UTexture2D* GetDepthTexture() const override { return DepthTexture; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AR")
+	virtual FWanzerCameraIntrinsics GetCameraIntrinsics() const override { return CameraIntrinsics; }
+
+	virtual bool GetLatestDepthFrame(FWanzerDepthFrame& OutFrame) const override;
+
+	/** Initialize NNE depth model runtime from DepthModelData (GPU DirectML -> CPU fallback). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|NNE")
+	bool InitializeDepthModel();
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|NNE")
+	bool IsNNEModelReady() const { return NNEModelInstance.IsValid(); }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|NNE")
+	FString GetActiveNNERuntimeName() const { return ActiveNNERuntimeName; }
+
+	/**
+	 * Pure temporal Exponential Moving Average filter for depth stability:
+	 * Out[i] = Alpha * Raw[i] + (1 - Alpha) * Prev[i] (skipping invalid <= 0 pixels).
+	 */
+	static void ApplyTemporalEMA(
+		const TArray<float>& RawDepthMeters,
+		TArray<float>& InOutSmoothedDepthMeters,
+		float Alpha);
+
+	/**
+	 * Unproject a metric depth pixel (U, V, DepthMeters) in OpenCV camera frame
+	 * (+X right, +Y down, +Z forward) to UE world coordinates (cm, LH Z-up).
+	 */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AR")
+	static FVector UnprojectDepthPixelToWorldCm(
+		float PixelU,
+		float PixelV,
+		float DepthMeters,
+		const FWanzerCameraIntrinsics& Intrinsics,
+		const FTransform& CameraWorldTransformCm);
+
+	/**
+	 * Generate a deterministic synthetic tabletop depth frame with obstacles
+	 * for headless L1/L2 testing and sandbox verification before an ONNX model is loaded.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AR")
+	FWanzerDepthFrame GenerateSyntheticTabletopDepth(int32 Width = 128, int32 Height = 96);
+
+	/** Optional Depth Anything ONNX asset imported as UNNEModelData (under /Game/AI/Models/). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE")
+	TObjectPtr<UNNEModelData> DepthModelData;
+
+	/** Target depth update rate in Hz (SPEC budget: 20-30 Hz on RTX 5080). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE", meta = (ClampMin = "1.0", ClampMax = "60.0"))
+	float DepthUpdateHz = 20.0f;
+
+	/** Temporal EMA blend weight (higher = faster response, lower = smoother occlusion edge). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE", meta = (ClampMin = "0.05", ClampMax = "1.0"))
+	float DepthEmaAlpha = 0.35f;
+
+	/** Metric depth scale multiplier when converting relative model output to meters. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE")
+	float MetricDepthScale = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Camera")
+	FWanzerCameraIntrinsics CameraIntrinsics;
+
+	/** Optional default .mp4 file path for automatic L2 Replay launch on BeginPlay. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Media")
+	FString AutoStartVideoPath;
+
+	UPROPERTY(BlueprintAssignable, Category = "WanzerAR|AR")
+	FWanzerOnDepthFrameUpdated OnDepthFrameUpdated;
+
+protected:
+	void EnsureMediaObjects();
+	void UploadDepthFrameToTexture(const FWanzerDepthFrame& Frame);
+	void DispatchAsyncNNEInference(TArray<float>&& InputCHW, int32 InWidth, int32 InHeight);
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMediaPlayer> MediaPlayer;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMediaTexture> MediaTexture;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UFileMediaSource> FileMediaSource;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> DepthTexture;
+
+	EWanzerARSourceMode SourceMode = EWanzerARSourceMode::SyntheticSandbox;
+	FString ActiveNNERuntimeName;
+
+	TSharedPtr<UE::NNE::IModelInstanceRunSync> NNEModelInstance;
+	int32 ModelInputWidth = 518;
+	int32 ModelInputHeight = 392;
+
+	mutable FCriticalSection DepthLock;
+	FWanzerDepthFrame LatestDepthFrame;
+	TArray<float> SmoothedDepthBuffer;
+	TAtomic<bool> bInferenceInFlight{false};
+	float TimeSinceLastDepthUpdate = 0.0f;
+};

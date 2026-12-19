@@ -4,6 +4,8 @@ ue/DerivedDataCache/
 ue/Intermediate/
 ue/Saved/
 ue/Build/
+ue/Content/Developers/
+ue/Content/Collections/
 ue/.vs/
 ue/.vscode/
 ue/.idea/

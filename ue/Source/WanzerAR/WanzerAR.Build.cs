@@ -16,12 +16,17 @@ public class WanzerAR : ModuleRules
 			"JsonUtilities",
 			"WebSockets",
 			"NavigationSystem",
-			"AIModule"
+			"AIModule",
+			"MediaAssets",
+			"GeometryCore",
+			"GeometryFramework",
+			"NNE",
+			"RenderCore",
+			"RHI"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"MediaAssets"
 		});
 	}
 }

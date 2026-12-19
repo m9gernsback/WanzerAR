@@ -16,11 +16,11 @@
 
 ---
 
-## M1 — Windows 桌面 AR 沙盒、NNE 深度遮挡与动态避障
-- [ ] **视频源抽象层**：`UWanzerDesktopARProvider` 接入 `WmfMedia`（支持本地 USB 摄像头与**离线 `.mp4` 评测视频文件**一键切换）
-- [ ] **端侧实时深度与零拷贝遮挡**：集成 Depth Anything 3 ONNX 模型至 **UE NNE (`NNERuntimeRDG` / `NNERuntimeORT`)**，在 RTX 5080 上实现 ≥ 20 Hz 实时度量深度估计，直接写入 SceneDepth 实现**真实物体/手部遮挡 Zenith**
-- [ ] **动态碰撞网格与寻路**：首帧主平面（桌面/地面）标定 + 深度点云转 2.5D 高度场 `UDynamicMeshComponent` → 实时更新 **Chaos 碰撞体**与 **Runtime Dynamic Recast NavMesh**
-- [ ] **Shadow Catcher + 动态 IBL + 零滑步导航**：Zenith 按 `ARScale`（桌面 ~23 cm / 室内 ~1.2 m）站在真实桌面上带接触阴影，点击屏幕任意点可自动 A\* 避障行走且零滑步
+## M1 — Windows 桌面 AR 沙盒、NNE 深度遮挡与动态避障（核心骨架已完成，待接入实机 ONNX 权重与真机视频评测）
+- [x] **Content 目录规范化 + Zenith PBR 材质还原**：`/Game/Materials/M_Wanzer_Master` + 8 个 `MI_Zenith_Part01..08`（完整绑定 `_a`/`_oc`/`_n`/`_smal`/`_e` 37 张贴图），以及 `/Game/Maps/L_Zenith_Lookdev` 棚拍验证关卡
+- [x] **视频源抽象层与 NNE 深度管线骨架**：`IWanzerARProvider` & `UWanzerDesktopARProvider`（`WmfMedia` 摄像头与离线 `.mp4` 切换、UE 5.9 `NNE` DirectML GPU / CPU 异步推理、时间域 EMA 平滑、`PF_R32_FLOAT` 深度纹理与针孔反投影）
+- [x] **动态碰撞网格、寻路与零滑步角色**：`AWanzerSceneMeshActor`（2.5D 高度场转 `UDynamicMeshComponent` + Chaos 碰撞 + Dynamic Recast NavMesh + 支撑平面标定 + 三级障碍分级）与 `AWanzerCharacter` / `UWanzerAnimInstance`（`ARScale` 同步、Distance Matching 零滑步、点击桌面避障导航）+ `/Game/Maps/L_AR_DesktopSandbox` 沙盒关卡（UE Automation Tests `6/6` 全绿）
+- [ ] **实机 ONNX 模型与真实摄像头/视频遮挡联调**：导入 Depth Anything 3 ONNX 至 `/Game/AI/Models/`，打通 `UMediaTexture` GPU 帧回读喂入 NNE 并在真实桌面视频中验收手部/水杯实时深度遮挡与 60 FPS 帧率
 
 **DoD**：在真实桌面摄像头与离线录制测试视频中，Zenith 稳固站立、被前方水杯和人手准确遮挡、点击桌面远端目标能绕过障碍走到位，稳定 60 FPS。
 
