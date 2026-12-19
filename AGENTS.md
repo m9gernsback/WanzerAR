@@ -6,6 +6,7 @@
 
 ## 1. 资产与渲染红线（绝对不可违反）
 
+0. **首发目标锁定 Zenith HW2（`wap002`）**：M0–M4 期间所有默认加载、IK 调参、USDZ 导出、武器挂点与评测基准均以 **Zenith HW2 (`wap002`)** 为唯一验收目标；不提前为多机体切换增加复杂度（仅在 M3 允许从 Svarog `wap004` 重定向跳跃动画片段给 Zenith）。
 1. **禁止提交受版权保护的游戏资产**：不得将 `.glb`、`.blend`、`.usdz`、`.dds`、`.obj`、游戏解包文件或模型权重提交到 Git。模型通过本地 `assets/manifest.json` 挂载自 `LeftAlive-Remake`。
 2. **禁止在 meshopt / 量化 GLB 上调用 `skeleton.pose()`**：`wap001/002/004.meshopt.glb` 使用 `KHR_mesh_quantization` + `EXT_meshopt_compression`，调用 `skeleton.pose()` 会导致所有顶点飞出屏幕（draw call 正常但画面全空）。恢复绑定姿势必须通过**手动快照并还原骨骼 TRS**。
 3. **强制启用 IBL + AgX Tone Mapping**：Wanzer 装甲材质的 metallic 约为 `0.55`（来自 `_smal` 通道），缺少环境贴图（PMREM / ARKit Environment Probe）时，朝上的胸甲和肩甲会直接过曝成纯白。Web 端使用 `AgXToneMapping`（exposure ≈ `1.12`）+ PMREM；iOS RealityKit 端启用 `AREnvironmentProbeAnchor` 兜底自定义 IBL。

@@ -100,7 +100,12 @@
       "required": ["platform", "mechId", "arScale", "capabilities"],
       "properties": {
         "platform": { "type": "string", "enum": ["windows", "macos", "ios", "headless"] },
-        "mechId": { "type": "string", "enum": ["wap001", "wap002", "wap004"] },
+        "mechId": {
+          "type": "string",
+          "enum": ["wap002", "wap001", "wap004"],
+          "default": "wap002",
+          "description": "Primary M0-M4 target is Zenith HW2 (wap002). wap001 (Volk) and wap004 (Svarog) are reserved for later expansion."
+        },
         "arScale": { "type": "number", "minimum": 0.01, "maximum": 2.0 },
         "capabilities": {
           "type": "object",

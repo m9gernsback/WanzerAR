@@ -4,13 +4,18 @@
 
 ---
 
+> **首发目标锁定**：M0–M4 全部聚焦单一机体 **Zenith HW2（`wap002`）** 打透 AR 渲染、感知、攀爬、战斗与多端体验；其他机体（Volk `wap001` / Zhelanie P3 `wap003` / Svarog `wap004`）待 Zenith 闭环成熟后再扩展。
+
+---
+
 ## M0 — 仓库初始化与资产桥接（当前阶段）
 - [x] 新建仓库 `E:\GitHub\WanzerAR`，沉淀架构文档、工程规范、协议 Schema 与 ADR
+- [x] 明确首发目标机体为 **Zenith HW2（`wap002`）** 并记入全套文档与清单配置
 - [ ] 建立 Monorepo 基础工程（`packages/protocol-types`、`packages/sim-core`、`packages/anim-core`、`clients/desktop`、`brain/`）
-- [ ] 实现资产本地挂载与校验脚本（校验 `LeftAlive-Remake/web/assets/*.glb` 存在、无损加载、零版权资产入库）
-- [ ] 从 `LeftAlive-Remake` 移植并清理 `catalog.ts`、`anim-graph.ts`、`anim-layers.ts`、`physics.ts` 到共享包，通过纯 Node 单元测试
+- [ ] 实现资产本地挂载与校验脚本（校验 `LeftAlive-Remake/web/assets/wap002.meshopt.glb` 存在、无损加载、零版权资产入库）
+- [ ] 从 `LeftAlive-Remake` 移植并清理 `catalog.ts`、`anim-graph.ts`、`anim-layers.ts`、`physics.ts` 到共享包，针对 Zenith HW2（131 骨骼 / 110 动画）通过纯 Node 单元测试
 
-**DoD**：`npm test` 与 `pytest` 全绿；`sim-core` 无 Three.js 依赖守卫通过；本地 `assets/manifest.json` 校验通过。
+**DoD**：`npm test` 与 `pytest` 全绿；`sim-core` 无 Three.js 依赖守卫通过；本地 `assets/manifest.json` 对 Zenith HW2（`wap002`）校验通过。
 
 ---
 
