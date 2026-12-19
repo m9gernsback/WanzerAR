@@ -1,8 +1,16 @@
 {
-  "$comment": "Copy to assets/manifest.json (gitignored) and point sourceRoot to your local LeftAlive-Remake checkout.",
-  "sourceRoot": "E:/Games/LeftAlive/LeftAlive-Remake/web/assets",
-  "blenderRoot": "E:/Games/LeftAlive/LeftAlive-Remake/blender",
-  "defaultMech": "wap002",
+  "$comment": "Copy to assets/manifest.json (gitignored) and adjust local paths if needed.",
+  "engine": {
+    "ueVersion": "5.9.0",
+    "ueRoot": "E:/GitHub/UEWorkspace/UnrealEngine",
+    "engineAssociation": "{D02CB842-4AB4-427E-A8C7-42A6EF8E5676}"
+  },
+  "source": {
+    "leftAliveRemakeRoot": "E:/Games/LeftAlive/LeftAlive-Remake",
+    "blenderRoot": "E:/Games/LeftAlive/LeftAlive-Remake/blender",
+    "blenderExe": "C:/Program Files/Blender Foundation/Blender 5.1/blender.exe",
+    "rigJsonRoot": "E:/Games/LeftAlive/LeftAlive-Remake/assets"
+  },
   "primaryTarget": {
     "name": "Zenith HW2",
     "mechId": "wap002",
@@ -15,36 +23,37 @@
       "gameUnitId": "playerOldWAP",
       "label": "Zenith HW2 (wap002 - Primary Target)",
       "status": "primary",
-      "glbMeshopt": "wap002.meshopt.glb",
-      "glbPlain": "wap002.glb",
-      "usdz": "local/usdz/zenith_wap002.usdz",
+      "blendFile": "Wap02_animated.blend",
+      "exportFbx": "assets/local/fbx/zenith_wap002.fbx",
+      "ueAssetRoot": "/Game/Wanzer/Imported/Zenith_wap002",
       "nativeHeightMeters": 9.3,
+      "nativeHeightCm": 930.0,
       "joints": 131,
       "clips": 110
+    },
+    "wap004": {
+      "name": "Svarog",
+      "gameUnitId": "bossWAP",
+      "label": "Svarog (wap004 - Jump Animation Retarget Donor)",
+      "status": "donor",
+      "blendFile": "Wap04.blend",
+      "exportFbx": "assets/local/fbx/svarog_wap004_jump_only.fbx",
+      "ueAssetRoot": "/Game/Wanzer/Imported/Svarog_wap004_Donor",
+      "nativeHeightMeters": 9.3,
+      "nativeHeightCm": 930.0,
+      "joints": 138,
+      "clips": 77
     },
     "wap001": {
       "name": "Volk",
       "gameUnitId": "playerWAP",
       "label": "Volk (wap001 - Future Expansion)",
       "status": "deferred",
-      "glbMeshopt": "wap001.meshopt.glb",
-      "glbPlain": "wap001.glb",
-      "usdz": "local/usdz/volk_wap001.usdz",
+      "blendFile": "Wap01.blend",
       "nativeHeightMeters": 9.3,
+      "nativeHeightCm": 930.0,
       "joints": 126,
       "clips": 110
-    },
-    "wap004": {
-      "name": "Svarog",
-      "gameUnitId": "bossWAP",
-      "label": "Svarog (wap004 - Jump Animation Donor / Future Expansion)",
-      "status": "donor",
-      "glbMeshopt": "wap004.meshopt.glb",
-      "glbPlain": "wap004.glb",
-      "usdz": "local/usdz/svarog_wap004.usdz",
-      "nativeHeightMeters": 9.3,
-      "joints": 138,
-      "clips": 77
     }
   },
   "scalePresets": {

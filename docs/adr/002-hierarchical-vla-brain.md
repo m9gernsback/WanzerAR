@@ -11,7 +11,7 @@
 
 现实技术约束：
 1. **本体（Embodiment）不匹配**：2026 年主流开源 VLA 模型（如 `OpenVLA`、`π0/π0.5`、`GR00T N1.7`、`Qwen-VLA`）主要在双臂操作台（ALOHA/Franka/WidowX）或特定人形机器人（Unitree G1/GR-1）上预训练，无法直接零样本输出 131 根骨骼虚构重型机甲（Wanzer）的关节控制信号。
-2. **原生动画与物理特性**：`wap001`/`wap002` 已有 110 段高质量原厂战斗/移动动画（含 `_st/_lp/_ed` 语法），但缺失原生攀爬动作；AR 桌面/室内交互对**零穿模、零滑步、实时 60 FPS 响应**要求极高。
+2. **原生动画与物理特性**：首发目标 **Zenith HW2（`wap002`）** 已有 110 段高质量原厂战斗/移动动画（含 `_st/_lp/_ed` 语法），但缺失原生攀爬动作；AR 桌面/室内交互对**零穿模、零滑步、实时 60 FPS 响应**要求极高。
 3. **硬件算力现实**：本地 RTX 5080 16GB VRAM 可流畅并行运行 `Depth Anything 3` + 8B 量化多模态大模型（如 `Qwen3-VL-8B`），但实时 50 Hz 端到端大模型闭环仍受限于显存与训练数据缺失。
 
 ---
@@ -29,7 +29,7 @@
 ## 决策内容
 
 采纳 **方案 3**（与 2026 年 `Gemini Robotics 1.5/2.5`、`GR00T 2` 的 Orchestrator + Executor 分层思想一致）：
-1. **Tier 1（10–30 Hz）**：DA3 / ARKit 几何重建 + 开放词汇 2D→3D 反投影，构建包含可通行面、障碍物、可攀爬边缘（`LedgeAnchor`）与可攻击目标的 `SceneGraph3D`；
-2. **Tier 2（0.5–2 Hz 异步）**：可插拔 `PlannerBackend`（本地 `Qwen3-VL-8B` / 云端 VLM API），接收带 Set-of-Mark 编号的关键帧与 `SceneGraph3D`，输出结构化 `SkillPlan` 并在收到失败码后闭环重规划；
-3. **Tier 3（60 Hz 确定性）**：客户端本地执行 8 个核心 `Skill Primitives`（含 A\* 避障、三级攀爬与双臂抓缘 IK、上下身分层战斗动画与真实表面弹着 VFX）；
-4. **演进预留**：在 `PROTOCOL.md` 中预留 `vla_action_chunk` 连续动作块扩展接口，并从 M2 起支持自动录制标准化轨迹数据集，待 M5 接入微调 VLA 或 MuJoCo/Isaac Lab 物理全身控制策略。
+1. **Tier 1（15–60 Hz，UE 端内执行）**：iOS `AppleARKit` LiDAR / Win&Mac `UE NNE (NNERuntimeRDG / ORT / CoreML)` 实时几何重建 + Python Brain 开放词汇 2D→3D 反投影，构建包含可通行面、障碍物、可攀爬边缘（`LedgeAnchor`）与可攻击目标的 `SceneGraph3D`；
+2. **Tier 2（0.5–2 Hz 异步，Python Brain）**：可插拔 `PlannerBackend`（本地 `Qwen3-VL-8B` / 云端 VLM API），接收带 Set-of-Mark 编号的关键帧与 `SceneGraph3D`，输出结构化 `SkillPlan` 并在收到失败码后闭环重规划；
+3. **Tier 3（60 Hz 确定性，UE 5.9 C++ / StateTree / Control Rig）**：UE 客户端本地执行 8 个核心 `Skill Primitives`（Dynamic Recast NavMesh 避障、Motion Warping + Control Rig FBIK 三级攀爬、AnimBP 上下半身分层战斗动画与真实表面 Niagara VFX）；
+4. **演进预留**：在 `PROTOCOL.md` 中预留 `vla_action_chunk` 连续动作块扩展接口，并从 M2 起自动录制标准化轨迹数据集，待 M5 接入微调 VLA 或 UE `LearningAgents` / MuJoCo / Isaac Lab 物理全身控制策略。

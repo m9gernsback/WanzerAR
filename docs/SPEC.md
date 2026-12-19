@@ -1,130 +1,121 @@
-# WanzerAR 工程规范与硬性契约（SPEC）
+# WanzerAR 工程规范与硬性契约（SPEC — UE 5.9 版）
 
-本文档定义仓库内所有模块必须遵守的坐标系、尺度归一化、资产管线、代码边界、性能预算与质量验证标准。
+本文档定义 `WanzerAR` 仓库内 **UE 5.9 客户端（Win / macOS / iOS）** 与 **Python 具身大脑（`brain/`）** 必须遵守的坐标系、尺度归一化、资产导入、插件配置、性能预算与质量验证标准。
 
 ---
 
-## 1. 首发目标机体与坐标系/尺度归一化规范
+## 1. 首发目标锁定与坐标系规范
 
-### 1.0 首发目标机体锁定
+### 1.1 首发目标机体
 - **M0–M4 唯一首发目标**：**Zenith HW2（`wap002` / `playerOldWAP`）**。
-- 所有默认配置、材质校准（8 材质槽 `part_001`~`part_008`）、骨骼链定义（131 根骨骼，含 `J_[LR]_tire_*` 轮滑组件与 `J_[LR]_wrist_weapon_800/801` 武器挂点）、IK 参数、iOS USDZ 产物与 L2 评测基准均以 `Zenith HW2 (wap002)` 为唯一验收对象。
-- 架构上保留 `mechId` 扩展位，待 Zenith 全链路闭环完成后再按需引入 `Volk (wap001)`、`Svarog (wap004)` 与 `Zhelanie P3 (wap003)`。
+- 所有 SkeletalMesh、PhysicsAsset、Control Rig、AnimBP、Niagara 挂点与 L2 评测基准均以 Zenith HW2 为唯一验收对象。架构保留 `mechId` 扩展位供后续扩展。
 
-### 1.1 世界坐标系约定
-- **右手坐标系，Y-up，单位：米（m）**。
-- 与 `LeftAlive-Remake` 导出的 `.glb`、Three.js、Rapier3D、ARKit / RealityKit 保持完全一致，避免跨端轴翻转。
-- Zenith HW2（`wap002`）原生朝向为 **`+Z`（前方）**，脚底位于局部 **`y = 0`**，原生身高 **`H_native = 9.3 m`**（由运行时包围盒实测覆盖）。
+### 1.2 坐标系与单位转换契约（硬红线）
+UE 与机器人/AI 视觉生态坐标系存在天然差异，必须通过**单一集中转换层**消除隐患：
 
-### 1.2 `arScale` 与机甲身高单位 `H`（核心规范）
-在 AR 场景中，机甲既可能以 23 cm 的模型比例走在书桌上，也可能以 1.2 m 比例走在客厅地板上。
+| 空间 | 手性 | 向上轴 | 单位 | 角色默认前向 |
+|---|---|---|---|---|
+| **UE 5.9 内部世界空间** | 左手系（LH） | **`+Z`** | **厘米（cm）** | **`+X`** |
+| **Wire Protocol & Python Brain 空间** | 右手系（RH） | **`+Z`** | **米（m）** | **`+X`** |
 
-- **唯一缩放入口**：只能对 Wanzer 根节点施加均匀缩放 `arScale`（预设：`tabletop = 0.025`、`room = 0.13`、`outdoor = 1.0`，允许用户双指/滑块连续调整 `[0.015, 1.0]`）。
-- **有效身高**：`H = H_native * arScale`。
-- **禁止硬编码物理/导航米制常量**：以下所有参数必须以 `H` 的倍数表达：
+- **唯一转换公式（封装于 `FWanzerCoordConvert`，禁止在业务代码中散写）**：
+  - `UE (cm, LH Z-up) → Protocol/Brain (m, RH Z-up)`：
+    - `P_brain = (X_ue * 0.01, -Y_ue * 0.01, Z_ue * 0.01)`
+    - `Yaw_brain_rad = -FMath::DegreesToRadians(Yaw_ue_deg)`
+  - `Protocol/Brain (m, RH Z-up) → UE (cm, LH Z-up)`：
+    - `P_ue = (x_m * 100.0, -y_m * 100.0, z_m * 100.0)`
+    - `Yaw_ue_deg = -FMath::RadiansToDegrees(Yaw_brain_rad)`
+- **相机内参与深度约定**：上传给 Brain 的相机外参矩阵 `T_world_cam` 统一转换为 **Protocol RH Z-up 米制**（光轴方向明确遵循 OpenCV 相机系 `+Z forward, +X right, +Y down`），并附带内参 `[fx, fy, cx, cy]` 与图像宽高。
 
-| 参数 | 规范公式 | 桌面比例 (`H=0.23m`) 示例 | 室内比例 (`H=1.2m`) 示例 |
+### 1.3 `ARScale` 与机甲身高单位 `H` 归一化
+Zenith HW2 原生高度 `H_native = 930 cm (9.3 m)`。在 AR 场景中只允许通过根节点施加均匀缩放 `ARScale`（预设：`tabletop = 0.025`、`room = 0.13`、`outdoor = 1.0`，连续范围 `[0.015, 1.0]`）。
+
+有效身高 `H = H_native * ARScale`。所有物理、导航、攀爬与战斗阈值**必须按 `H` 的倍数参数化**：
+
+| 参数 | 规范公式 | 桌面比例 (`H≈23.2 cm`) | 室内比例 (`H≈121 cm`) |
 |---|---|---:|---:|
-| 胶囊碰撞体半径 `colliderRadius` | `0.16 * H` | `3.7 cm` | `19.2 cm` |
-| 胶囊碰撞体半高 `colliderHalfHeight` | `0.34 * H` | `7.8 cm` | `40.8 cm` |
-| 自动迈步上限 `autostepMaxHeight` | `0.25 * H` | `5.8 cm` | `30.0 cm` |
-| 单次攀爬高度区间 `climbHeightRange` | `[0.25 * H, 1.20 * H]` | `5.8 ~ 27.6 cm` | `30 ~ 144 cm` |
-| 平台最小落脚直径 `minLandingDiameter` | `0.65 * H` | `15.0 cm` | `78.0 cm` |
-| 步行基准速度 `walkSpeed` | `(measuredStride / clipDur) * arScale` | 约 `3.5 cm/s`（视觉零滑步） | 约 `18 cm/s` |
-| 冲刺基准速度 `dashSpeed` | `0.55 * H / s`（可调倍率） | `12.6 cm/s` | `66 cm/s` |
-| 近战有效距离 `meleeRange` | `0.85 * H` | `19.5 cm` | `102 cm` |
-| 远程标准射程 `rangedRange` | `[1.2 * H, 12.0 * H]` | `0.28 ~ 2.76 m` | `1.4 ~ 14.4 m` |
-| 重力加速度 `gravity` | `-3.2 * H / s^2`（保持与视觉比例协调的落地节奏） | `-0.74 m/s^2` | `-3.84 m/s^2` |
+| 胶囊半径 `CapsuleRadius` | `0.16 * H` | `3.7 cm` | `19.3 cm` |
+| 胶囊半高 `CapsuleHalfHeight` | `0.34 * H` | `7.9 cm` | `41.1 cm` |
+| 自动迈步上限 `MaxStepHeight` | `0.25 * H` | `5.8 cm` | `30.2 cm` |
+| 单次攀爬区间 `ClimbHeightRange` | `[0.25 * H, 1.20 * H]` | `5.8 ~ 27.9 cm` | `30 ~ 145 cm` |
+| 平台最小落脚直径 `MinLandingDia` | `0.65 * H` | `15.1 cm` | `78.6 cm` |
+| NavMesh Agent Radius | `0.18 * H` | `4.2 cm` | `21.8 cm` |
+| 步行基准速度 `WalkSpeed` | 实测步幅速度 × `ARScale`（Distance Matching 零滑步） | `~3.5 cm/s` | `~18.5 cm/s` |
+| 冲刺基准速度 `DashSpeed` | `0.55 * H / s` | `12.8 cm/s` | `66.5 cm/s` |
+| 近战有效距离 `MeleeRange` | `0.85 * H` | `19.7 cm` | `103 cm` |
+| 远程标准射程 `RangedRange` | `[1.2 * H, 12.0 * H]` | `28 ~ 279 cm` | `1.45 ~ 14.5 m` |
 
 ---
 
-## 2. 资产管线与版权规范
+## 2. UE 5.9 工程、插件与资产导入规范
 
-### 2.1 版权隔离与挂载
-- 仓库内**绝不提交**来自 LEFT ALIVE 的 `.glb`、`.blend`、`.usdz`、`.dds`、`.obj` 或解包贴图。
-- 所有客户端与工具脚本通过环境变量 `WANZER_ASSETS_MANIFEST`（默认读取仓库根目录未跟踪的 `assets/manifest.json`）定位本地资产路径。
-- 桌面开发服务（Vite）通过本地开发中间件或符号链接映射 `sourceRoot`，不复制多份 80 MB 级模型文件。
+### 2.1 引擎与核心插件基线
+- **引擎路径**：`E:\GitHub\UEWorkspace\UnrealEngine`（UE 5.9.0 源码版，`EngineAssociation: {D02CB842-4AB4-427E-A8C7-42A6EF8E5676}`）。
+- **核心启用插件清单**：
+  - AR 与媒体：`AppleARKit`（iOS）、`WmfMedia`（Win64）、`AvfMedia`（Mac/iOS）
+  - 端侧 AI 深度：`NNE`、`NNERuntimeORT`（CPU/DirectML）、`NNERuntimeRDG`（GPU 零拷贝）、`NNERuntimeCoreML`（Mac/iOS）
+  - 动作与具身控制：`ControlRig`、`MotionWarping`、`StateTree`、`GameplayStateTree`、`IKRig`
+  - 动态几何与导航：`GeometryScripting`（`UDynamicMeshComponent`）、`NavigationSystem`
+  - 通信与特效：`WebSockets`（Runtime Module）、`Niagara`、`Json` / `JsonUtilities`
+  - M5 预留：`LearningAgents`
 
-### 2.2 GLB 加载与渲染硬约束（继承自 `LeftAlive-Remake`）
-1. 优先加载 `*.meshopt.glb`（6.2–8.6 MB，使用 `MeshoptDecoder`），失败自动回退到 plain `*.glb`。
-2. **禁止调用 `skeleton.pose()`**：任何需要采样动作（如步幅测量、IK 绑定姿势缓存）的逻辑必须手动快照并恢复骨骼的 `position / quaternion / scale`。
-3. 所有 `SkinnedMesh` 必须强制设置 `frustumCulled = false`。
-4. 材质管线必须保证 IBL 环境贴图在线且开启 `AgXToneMapping`（参考 exposure `1.12`）。
-
-### 2.3 iOS USDZ 资产导出规范（M4）
-- 统一由脚本调用本地 Blender 5.1 从 `LeftAlive-Remake/blender/Wap02_animated.blend` 导出 `.usdz` 到 `assets/local/usdz/`（gitignored）；
-- 导出前必须校验 `bpy.data.images` 中无 `0x0` 失效贴图，确保 `_smal`（粗糙度/金属度）与 `_e`（自发光）正确映射到 Apple MaterialX / UsdPreviewSurface；
-- 若单 USDZ 含全部 110 段动画导致 RealityKit 加载过慢，则拆分为 **基础骨骼模型 USDZ + 按动作族分组的动画 USDZ 包**（locomotion / combat / reaction）。
-
----
-
-## 3. 模块边界与依赖方向
-
-```text
-schemas/protocol.schema.json   (唯一跨语言契约源)
-        |
-        +---> packages/protocol-types   (TS 类型 + Zod 校验)
-        +---> packages/sim-core         (纯逻辑: 物理/导航/技能FSM/H尺度计算; 严禁 import three / DOM)
-        +---> packages/anim-core        (Three.js 动画目录/分层/IK/距离匹配; 依赖 sim-core 类型)
-        +---> clients/desktop           (Vite + Three.js + Tauri + 摄像头/视频回放 + Depth Occlusion)
-        +---> clients/ios               (Swift + ARKit + RealityKit; Codable 对齐 schema)
-        +---> brain/                    (Python 3.12+ + FastAPI/WS + Pydantic 对齐 schema + DA3 + VLM/VLA)
-```
-
-**强制边界规则**：
-1. `packages/sim-core` 必须在纯 Node 环境下通过单元测试，且包含一条自动化守卫测试：**若 `packages/sim-core` 内任意文件出现 `three` 或 `window`/`document` 引用，测试直接失败**。
-2. `clients/*` 不得直接调用外部大模型 SDK（如 OpenAI / Gemini / Ollama），所有智能决策必须经由 `brain/` 服务与 `PROTOCOL.md` 约定接口流转，保证多端行为一致且可录制回放。
-3. `brain/` 内部必须隔离三大接口：
-   - `DepthBackend`（DA3 / ONNX / Mock / Passthrough-ARKit）
-   - `GroundingBackend`（Qwen3-VL / Grounded-SAM2 / CloudVLM）
-   - `PlannerBackend`（LocalVLM / CloudVLM / VLAActionExpert / ScriptedMock）
+### 2.2 Zenith 资产无损导入规范（版权隔离）
+- **零版权入库**：`ue/Content/Wanzer/Imported/` 与 `assets/local/` 均在 `.gitignore` 中，仓库仅提交导入自动化脚本（`tools/`）与主材质/AnimBP/ControlRig 逻辑资产。
+- **Blender → FBX/USD 导出规范**：
+  1. 从 `LeftAlive-Remake/blender/Wap02_animated.blend` 通过 `tools/export_zenith_ue.py` 调用 Blender 5.1 后台导出；
+  2. 导出前自动检查 `bpy.data.images` 不含 `0x0` 缺失贴图，并剔除 `BoneViz` / `skeleton_wire` / 临时灯光相机；
+  3. 坐标系规范化：在 UE 中导入后满足 **Z-up、总高 `930 cm`、机甲正面朝向 `+X`、双足底贴合 `Z = 0`**；
+  4. 贴图通道映射：`_a` → BaseColor（sRGB）、`_s` → Normal（注意 LEFT ALIVE 原生后缀 `_s` 为法线，已在 Blender 节点解包；以 Blender 烘焙/打包结果为准）、`_smal` → Roughness/Metallic（Linear）、`_e` → Emissive（sRGB）。
+- **Svarog (`wap004`) 跳跃动画重定向（M3）**：仅导出 `wap_IDO_jump_*` 系列 clip，使用 UE `IKRig` + `IKRetargeter` 映射到 Zenith 骨架。
 
 ---
 
-## 4. 性能与延迟预算
+## 3. 代码边界与编码规范
 
-| 子系统 | 运行频率 | 目标耗时预算 | 超时/降级策略 |
+### 3.1 UE C++（`ue/Source/WanzerAR/`）
+模块清晰划分为 5 个子目录，避免蓝图意大利面条：
+- `Core/`：`FWanzerCoordConvert`、`UWanzerScaleSubsystem`、`FWanzerProtocolTypes`（严格对应 `schemas/protocol.schema.json`）
+- `AR/`：`IWanzerARProvider`、`UWanzerDesktopARProvider`（MediaPlayer + NNE DA3 + 2.5D Heightfield）、`UWanzerARKitProvider`（iOS ARKit Mesh/Depth/Probe）、`AWanzerSceneMeshActor`（`UDynamicMeshComponent` + LedgeAnchor 提取）
+- `Network/`：`UWanzerBrainClientSubsystem`（UE `WebSockets` 断线重连、心跳、二进制关键帧上传、异步指令队列）
+- `Skills/`：`UWanzerSkillController`、`StateTree` Tasks/Evaluators（8 个技能原语）、攀爬 `LedgeAnchor` 与 `MotionWarping` 目标注入
+- `Mech/`：`AWanzerCharacter`、`UWanzerAnimInstance`（上下身分层权重、Distance Matching、Control Rig IK 参数输出）、武器与 Niagara VFX 触发器
+
+**C++ 编码守则**：
+- 遵循 Epic C++ Coding Standard；头文件保持最小依赖；
+- 严禁在 `GameThread` 执行同步网络 IO、文件重解码或大张量 CPU 拷贝；
+- 蓝图仅用于资产组装（AnimBP、Control Rig Graph、StateTree Asset、Niagara System、UMG HUD 布局），所有协议解析、坐标转换、空间几何算法与状态决策逻辑一律写 C++。
+
+### 3.2 Python Brain（`brain/`）
+- Python 3.12+（当前环境 3.13），全类型标注 + `pydantic v2`（字段严格对齐 `schemas/protocol.schema.json`），格式化与检查使用 `ruff`；
+- 严格抽象三大后端接口：`PerceptionBackend`（桌面备用深度/点云）、`GroundingBackend`（Qwen3-VL / Grounded-SAM2）、`PlannerBackend`（LocalVLM / CloudVLM / VLAActionExpert / ScriptedMock）。
+
+### 3.3 Git 提交规范
+- Conventional Commits：`feat(scope): ...`、`fix(scope): ...`、`docs(scope): ...`、`refactor(scope): ...`、`test(scope): ...`、`chore(scope): ...`；
+- 常用 `scope`：`ue-ar`、`ue-nne`、`ue-rig`、`ue-skill`、`ue-vfx`、`ue-net`、`brain`、`protocol`、`tools`、`ios`。
+
+---
+
+## 4. 性能与延迟预算（含 iOS 硬红线）
+
+| 子系统 | 目标频率 | 耗时 / 资源预算 | 降级与保护策略 |
 |---|---:|---:|---|
-| 客户端主渲染（Desktop / iOS） | `60 FPS` | `< 16.6 ms` | 动态降低后处理 Bloom 分辨率或阴影贴图尺寸 |
-| 客户端物理 & 技能控制循环 | `60 Hz` 固定步长 | `< 4.0 ms` | 单帧最大追赶 3 个步长，防止螺旋卡顿 |
-| 桌面端深度估计（RTX 5080） | `15–30 Hz` | `< 33 ms` | 降低输入分辨率（如 518×392），时间域 EMA 缓冲平滑防闪烁 |
-| 3D 场景图与碰撞网格同步 | `5–10 Hz` 增量 | `< 15 ms` | 仅同步变化块（Dirty Heightfield Tiles / Changed Anchors） |
-| System 2 VLM 任务规划 | `0.5–2 Hz` 异步 | `< 1500 ms`（首 token 流式 `< 500 ms`） | 客户端保持当前安全动作（`idle` / `guard` / 继续当前路径），超时自动提示并在 UI 显示规划状态 |
+| **UE 主渲染（Win/Mac）** | `60 FPS` | `< 16.6 ms` | 动态缩放屏幕百分比或降低后处理分辨率 |
+| **UE 主渲染（iOS Mobile）** | `60 FPS` | `< 16.6 ms`，包体 `< 250 MB`，贴图池 `< 400 MB` | **强制 Mobile Deferred，禁用 Lumen/Nanite/VSM**，启用 PSO 预缓存与精简 LOD |
+| **桌面端 NNE 深度估计（RTX 5080）** | `20–30 Hz` | `< 20 ms`（RDG GPU 异步） | 降分辨率至 `518×392`，时间域 EMA 平滑防遮挡闪烁 |
+| **DynamicMesh 碰撞与 NavMesh 重建** | `5–10 Hz` 增量 | `< 8 ms`（异步 TaskGraph） | 仅更新变化网格块（Dirty Tiles） |
+| **Python Brain VLM 规划** | `0.5–2 Hz` 异步 | `< 1500 ms` | UE 端保持 60 FPS 安全姿态，超时 `3.0 s` 提示重连不卡主线程 |
 
 ---
 
-## 5. 代码风格与仓库规范
+## 5. 三层可复现验证规范（Eval-First）
 
-### 5.1 语言与工具链规范
-- **TypeScript (`packages/*`, `clients/desktop`)**：
-  - `strict: true`，禁止新增隐式 `any` 或 `@ts-ignore`；
-  - 包管理使用 `npm`（Node 22+/24+）；
-  - 使用 Vite + TypeScript 编译检查 `npx tsc --noEmit`。
-- **Python (`brain/`)**：
-  - Python 3.12+（当前环境 3.13），全类型标注（`mypy` / `pyright` 友好）；
-  - 使用 `pydantic v2` 定义与 `schemas/protocol.schema.json` 一致的数据模型；
-  - 格式化与静态检查使用 `ruff`。
-- **Swift (`clients/ios`)**：
-  - Swift 6 严格并发模式，ARKit Session 与 RealityKit Update 线程隔离；
-  - 使用 `Codable` 模型严格对齐 `schemas/protocol.schema.json`。
-
-### 5.2 Git 提交与分支规范
-- 使用 Conventional Commits：`feat(scope): ...`、`fix(scope): ...`、`docs(scope): ...`、`refactor(scope): ...`、`test(scope): ...`、`chore(scope): ...`。
-- 常用 `scope`：`sim`、`anim`、`ar`、`brain`、`perception`、`planner`、`protocol`、`ios`、`desktop`、`assets`。
-- 任何涉及协议或架构方向变更的提交，需同步更新 `docs/PROTOCOL.md` / `schemas/protocol.schema.json` 或新增 `docs/adr/NNN-*.md`。
-
----
-
-## 6. 测试与可复现验证规范（Eval-First）
-
-AR + Embodied AI 项目最容易陷入“对着摄像头手测、无法复现”的泥潭。本项目从 M1 起强制执行三层自动化测试：
-
-1. **L1 单元测试（每次提交必跑）**：
-   - `sim-core`：A\* 避障、攀爬高度判定、Ledge Graph 建图、Rapier 碰撞、H 尺度换算、无 Three.js 依赖守卫；
-   - `brain`：JSON Schema 校验、3D 反投影几何精度、VLM 异常输出容错解析、SkillPlan 合法性校验。
-2. **L2 录制视频回放评测（Recorded Video / RGB-D Replay Benchmark）**：
-   - 收集 5~10 段固定真实场景录制片段（如：`desk_books_mug.mp4`、`room_chair_box.mp4`）与对应标定参数；
-   - 使用相同指令集（如“绕过水杯走到键盘旁”“爬上那本白书”“攻击绿色水杯”）在桌面端自动回放跑通，量化记录：**目标 3D 定位误差、路径规划成功率、攀爬完成率、端到端响应延迟、零控制台错误**。
-3. **L3 实机与无头渲染烟雾测试**：
-   - 无头浏览器验证渲染管线正常（将 Wanzer 坐标投影至 NDC 证实机甲可见、draw call 正常、console/page error 为 0）；
-   - iOS 真机验证 ARKit 平面锁定、LiDAR 遮挡与局域网 Brain 重连恢复。
+1. **L1 自动化单元测试**：
+   - UE Automation Tests：`FWanzerCoordConvert` 往返精度（误差 `< 1e-4`）、`H` 尺度公式、Protocol JSON 序列化/反序列化、`LedgeAnchor` 高度区间判定；
+   - Python `pytest`：Schema 校验、2D→3D 反投影、VLM 异常 JSON 容错、SkillPlan 合法性校验。
+2. **L2 离线视频回放评测（MediaPlayer Replay Benchmark）**：
+   - 准备 5–10 段固定真实桌面/室内视频（`.mp4`），输入给 UE `WmfMedia` / `AvfMedia` 模拟摄像头；
+   - 跑通标准指令集（避障、攀爬书堆/盒子、找掩体、肩炮/轨炮攻击），量化验收：**目标 3D 误差、遮挡边缘准确率、任务端到端成功率、平均帧率 ≥ 60 FPS**。
+3. **L3 实机真机验证**：
+   - Windows RTX 5080 实时摄像头 + 本地 Qwen3-VL 全本地闭环；
+   - macOS Continuity Camera / 内置摄像头验证；
+   - iOS 真机 ARKit + LiDAR Mesh + 人物/物体深度遮挡 + 局域网连接 PC Brain 验证。

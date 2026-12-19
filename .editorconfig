@@ -6,10 +6,14 @@ end_of_line = lf
 insert_final_newline = true
 trim_trailing_whitespace = true
 
-[*.{ts,tsx,js,mjs,json,yaml,yml,md}]
+[*.{json,yaml,yml,md}]
 indent_style = space
 indent_size = 2
 
-[*.{py,swift,rs}]
+[*.py]
 indent_style = space
+indent_size = 4
+
+[*.{h,hpp,cpp,cs,uproject,uplugin}]
+indent_style = tab
 indent_size = 4

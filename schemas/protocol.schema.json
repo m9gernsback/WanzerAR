@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://wanzer-ar.local/schemas/protocol.schema.json",
   "title": "WanzerAR Client-Brain Wire Protocol",
-  "description": "Single source of truth for WebSocket JSON control messages exchanged between AR Clients (Windows/macOS/iOS) and the Embodied Brain Server.",
+  "description": "Single source of truth for WebSocket JSON control messages exchanged between the UE 5.9 AR Client (Windows/macOS/iOS) and the Python Embodied Brain Server. All spatial coordinates use Right-Handed Z-up meters (RH Z-up m).",
   "type": "object",
   "required": ["protocolVersion", "type", "msgId", "timestampMs", "payload"],
   "properties": {
@@ -73,6 +73,7 @@
   "$defs": {
     "Vec3": {
       "type": "array",
+      "description": "3D vector in Right-Handed Z-up meters [x, y, z].",
       "items": { "type": "number" },
       "minItems": 3,
       "maxItems": 3
@@ -97,9 +98,10 @@
     },
     "SessionHelloPayload": {
       "type": "object",
-      "required": ["platform", "mechId", "arScale", "capabilities"],
+      "required": ["platform", "clientEngine", "mechId", "arScale", "capabilities"],
       "properties": {
         "platform": { "type": "string", "enum": ["windows", "macos", "ios", "headless"] },
+        "clientEngine": { "type": "string", "default": "ue5.9" },
         "mechId": {
           "type": "string",
           "enum": ["wap002", "wap001", "wap004"],
@@ -109,9 +111,10 @@
         "arScale": { "type": "number", "minimum": 0.01, "maximum": 2.0 },
         "capabilities": {
           "type": "object",
-          "required": ["hasLidarDepth", "hasNativeVio", "hasSceneMesh"],
+          "required": ["hasLidarDepth", "hasLocalNneDepth", "hasNativeVio", "hasSceneMesh"],
           "properties": {
             "hasLidarDepth": { "type": "boolean" },
+            "hasLocalNneDepth": { "type": "boolean" },
             "hasNativeVio": { "type": "boolean" },
             "hasSceneMesh": { "type": "boolean" }
           },
@@ -136,7 +139,7 @@
       "required": ["position", "yaw", "arScale", "heightMeters", "grounded", "stance"],
       "properties": {
         "position": { "$ref": "#/$defs/Vec3" },
-        "yaw": { "type": "number" },
+        "yaw": { "type": "number", "description": "Yaw in radians in RH Z-up world space." },
         "arScale": { "type": "number", "exclusiveMinimum": 0 },
         "heightMeters": { "type": "number", "exclusiveMinimum": 0 },
         "grounded": { "type": "boolean" },
@@ -159,14 +162,14 @@
     },
     "SceneObject": {
       "type": "object",
-      "required": ["id", "label", "bbox3d", "centroid", "topSurfaceY", "confidence", "affordances"],
+      "required": ["id", "label", "bbox3d", "centroid", "topSurfaceZ", "confidence", "affordances"],
       "properties": {
         "id": { "type": "string" },
         "somId": { "type": "string" },
         "label": { "type": "string" },
         "bbox3d": { "$ref": "#/$defs/BBox3D" },
         "centroid": { "$ref": "#/$defs/Vec3" },
-        "topSurfaceY": { "type": "number" },
+        "topSurfaceZ": { "type": "number", "description": "Top surface height along +Z in meters." },
         "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
         "affordances": {
           "type": "array",
@@ -180,25 +183,25 @@
     },
     "LedgeAnchor": {
       "type": "object",
-      "required": ["id", "start", "end", "normal", "topY", "bottomY", "heightRatioH"],
+      "required": ["id", "start", "end", "normal", "topZ", "bottomZ", "heightRatioH"],
       "properties": {
         "id": { "type": "string" },
         "objectId": { "type": ["string", "null"] },
         "start": { "$ref": "#/$defs/Vec3" },
         "end": { "$ref": "#/$defs/Vec3" },
         "normal": { "$ref": "#/$defs/Vec3" },
-        "topY": { "type": "number" },
-        "bottomY": { "type": "number" },
+        "topZ": { "type": "number" },
+        "bottomZ": { "type": "number" },
         "heightRatioH": { "type": "number", "minimum": 0 }
       },
       "additionalProperties": false
     },
     "SceneGraphPayload": {
       "type": "object",
-      "required": ["revision", "floorY", "objects", "ledges"],
+      "required": ["revision", "floorZ", "objects", "ledges"],
       "properties": {
         "revision": { "type": "integer", "minimum": 0 },
-        "floorY": { "type": "number" },
+        "floorZ": { "type": "number", "description": "Dominant support plane height along +Z in meters." },
         "objects": {
           "type": "array",
           "items": { "$ref": "#/$defs/SceneObject" }

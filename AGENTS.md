@@ -1,40 +1,48 @@
 # AGENTS.md — WanzerAR 项目硬约束与开发守则
 
-本文档记录所有开发者与 AI Agent 在本仓库工作时**必须遵守的红线**。其中资产与渲染相关的多条约束继承自 `LeftAlive-Remake` 的实测排坑结论，违反会直接导致画面损坏或架构腐化。
+本文档记录所有开发者与 AI Agent 在本仓库工作时**必须遵守的红线**。
 
 ---
 
-## 1. 资产与渲染红线（绝对不可违反）
+## 1. 目标与资产红线
 
-0. **首发目标锁定 Zenith HW2（`wap002`）**：M0–M4 期间所有默认加载、IK 调参、USDZ 导出、武器挂点与评测基准均以 **Zenith HW2 (`wap002`)** 为唯一验收目标；不提前为多机体切换增加复杂度（仅在 M3 允许从 Svarog `wap004` 重定向跳跃动画片段给 Zenith）。
-1. **禁止提交受版权保护的游戏资产**：不得将 `.glb`、`.blend`、`.usdz`、`.dds`、`.obj`、游戏解包文件或模型权重提交到 Git。模型通过本地 `assets/manifest.json` 挂载自 `LeftAlive-Remake`。
-2. **禁止在 meshopt / 量化 GLB 上调用 `skeleton.pose()`**：`wap001/002/004.meshopt.glb` 使用 `KHR_mesh_quantization` + `EXT_meshopt_compression`，调用 `skeleton.pose()` 会导致所有顶点飞出屏幕（draw call 正常但画面全空）。恢复绑定姿势必须通过**手动快照并还原骨骼 TRS**。
-3. **强制启用 IBL + AgX Tone Mapping**：Wanzer 装甲材质的 metallic 约为 `0.55`（来自 `_smal` 通道），缺少环境贴图（PMREM / ARKit Environment Probe）时，朝上的胸甲和肩甲会直接过曝成纯白。Web 端使用 `AgXToneMapping`（exposure ≈ `1.12`）+ PMREM；iOS RealityKit 端启用 `AREnvironmentProbeAnchor` 兜底自定义 IBL。
-4. **SkinnedMesh 必须 `frustumCulled = false`**：量化空间的绑定姿势包围球半径异常（~14784），开启视锥剔除会导致动画过程中机甲随机消失。
-5. **模型原生朝向与尺寸**：原生坐标系为 **Y-up、米制、面向 `+Z`、脚底位于 `y ≈ 0`**，`wap002` 原生高度约 `9.3 m`。在 AR 中缩放必须通过外层 `arScale` 节点实现，所有物理和导航参数以机甲身高倍数 `H` 定义，禁止硬编码米制魔法数字。
+0. **首发目标锁定 Zenith HW2（`wap002`）**：M0–M4 期间所有资产导入、骨骼/Control Rig 绑定、武器挂点、攀爬参数与评测基准均以 **Zenith HW2 (`wap002`)** 为唯一验收目标；不在早期为多机型分摊复杂度（仅 M3 允许从 Svarog `wap004` 重定向跳跃动画至 Zenith）。
+1. **禁止提交受版权保护的游戏资产与模型权重**：严禁将 `.fbx`、`.glb`、`.blend`、`.dds`、`.onnx`、`.engine` 以及 `ue/Content/Wanzer/Imported/` 下由 LEFT ALIVE 导入的 `.uasset` 提交到 Git。所有源资产通过本地 `assets/manifest.json` 挂载自 `LeftAlive-Remake` 并由 `tools/` 脚本一键导入。
+2. **优先从 Blender 源场景导出无损 FBX/USD**：不要在 UE 中导入为 Web 压缩的 `*.meshopt.glb`（避免量化精度损失与绑定姿势空间偏移）；直接从 `LeftAlive-Remake/blender/Wap02_animated.blend` 导出无损骨架与 110 段动画，并校验 `bpy.data.images` 中无 `0x0` 失效贴图。
+3. **PBR 金属质感与 IBL 强制要求**：Zenith 装甲金属度约为 `0.55`（来自 `_smal` 通道），场景必须启用实时 SkyLight / Reflection Capture（iOS 对接 `AREnvironmentProbeAnchor`，桌面端由相机画面生成低频环境反射球），避免金属装甲死黑或高光过曝。
 
 ---
 
-## 2. 架构与模块边界
+## 2. UE 5.9 工程与跨平台（Win / macOS / iOS）红线
 
-1. **`packages/sim-core` 严禁依赖渲染引擎**：禁止 `import 'three'` 或任何浏览器 DOM / WebGL API，确保 60 Hz 物理仿真、技能状态机、导航避障可在纯 Node 无头环境下运行单元测试与回放评估。
-2. **Protocol 是跨端唯一契约**：修改 Client ↔ Brain 的消息结构时，必须先更新 `schemas/protocol.schema.json` 与 `docs/PROTOCOL.md`，再同步生成/更新 TypeScript、Python、Swift 类型定义。
-3. **严格区分频率域**：
-   - 渲染与骨骼/IK 动画：`60 FPS`（真实帧时间 `rdt`）
-   - 物理与技能状态机：`60 Hz` 固定步长（`FixedStep`）
-   - 深度与 3D 场景感知：`10–30 Hz` 异步更新
-   - VLM / VLA 高层规划：`0.5–2 Hz` 异步非阻塞，**绝对禁止在主渲染/物理线程中同步等待模型推理**。
-4. **技能不可重入陷阱**：`AnimGraph` 的状态转移无法重入当前状态；连射、连续近战等动作必须通过显式 `set()` 触发，且上/下半身分层（61 根上身骨骼 vs 70 根下身骨骼）用于实现移动中瞄准与开火。
+1. **绑定本地引擎版本**：工程关联本地源码版 **UE 5.9.0**（`E:\GitHub\UEWorkspace\UnrealEngine`，`EngineAssociation: {D02CB842-4AB4-427E-A8C7-42A6EF8E5676}`）。
+2. **Day-1 锁定 iOS 性能与渲染配置**：
+   - iOS 必须使用 **Mobile Deferred Renderer**，禁用 Lumen / Nanite / Virtual Shadow Maps；
+   - 所有自定义材质与 Niagara 特效必须兼顾 Mobile ES3.1 / Metal 特性级，并在 Shader 复杂度与贴图流送池上设硬上限。
+3. **唯一坐标系转换入口**：
+   - UE 内部为 **左手系、Z-up、厘米（cm）、默认前向 `+X`**；
+   - 协议与 Python Brain 为 **右手系、Z-up、米（m）**；
+   - 所有跨端坐标与朝向转换**必须且只能**通过 C++ 的 `FWanzerCoordConvert` 工具类完成，禁止在业务代码中手写散落的 `* 100` 或取反符号。
+4. **尺度归一化（`H` 单位）**：
+   - Zenith 原生高度 `930 cm (9.3 m)`；在 AR 中通过根节点 `ARScale`（桌面默认 `0.025` ≈ `23.2 cm`、室内 `0.13` ≈ `1.2 m`）缩放；
+   - 所有胶囊尺寸、步高、攀爬阈值、射程、寻路半径必须以当前有效身高 `H` 的倍数参数化，禁止硬编码厘米常量。
 
 ---
 
-## 3. 代码与交付规范
+## 3. 架构边界与频率域隔离
 
-- **语言规范**：
-  - 源码注释、日志字段、标识符一律使用英文；
-  - 注释解释 **why**（尤其是反直觉参数、坐标系约定和物理约束），不解释显而易见的语法；
-  - 用户可见 UI 文案、文档（`docs/`）与沟通使用中文。
+1. **严格区分频率域**：
+   - UE 渲染 / Control Rig / Motion Warping / Chaos 物理：`60 FPS / 60 Hz`（绝对禁止在 GameThread 同步阻塞等待网络或 VLM 推理）；
+   - 深度感知（iOS ARKit / Win&Mac UE NNE `INNERuntimeRDG`）：`15–60 Hz` GPU 异步管线，零 CPU 回读或低分辨率异步回读建碰撞网格；
+   - Python Brain 开放词汇 Grounding 与 System 2 VLM/VLA 规划：`0.5–2 Hz` 异步 WebSocket 通信。
+2. **Protocol 是 UE 与 Python 唯一契约**：修改消息结构前必须先更新 `schemas/protocol.schema.json` 与 `docs/PROTOCOL.md`，再同步更新 UE C++ `USTRUCT` 与 Python `Pydantic` 模型。
+3. **客户端不直连大模型 SDK**：UE 客户端严禁直接写死 OpenAI/Gemini/Ollama HTTP 请求，所有智能决策统一经由 `brain/` 服务流转，确保可录制、可回放、可替换本地/云端/VLA 模型。
+
+---
+
+## 4. 代码与验证规范
+
+- **语言规范**：源码注释（C++ / Python）、日志字段与标识符一律英文，注释重点解释 **why**；用户可见 UI 文案、文档（`docs/`）与沟通使用中文。
 - **验证要求**：
-  - 逻辑修改必须通过单元测试（Node `sim-core` 测试 / `pytest` 脑端测试）；
-  - 渲染与 AR 管线改动必须提供**可复现验证证据**（离线录制视频回放测试、无头渲染检查或实机指标，确保 console/page error 为空且机甲确实位于视口内）。
-- **文档同步**：任何架构变更须新增或更新 `docs/adr/`，并保持 `docs/ROADMAP.md` 与 `README.md` 目录树一致。
+  - 协议与坐标转换必须有自动化单元测试（UE Automation Test + `pytest`）；
+  - AR 感知与具身任务必须能通过**离线录制视频回放（MediaPlayer File Source）**可复现验证，禁止只靠“对着摄像头目测”。

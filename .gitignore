@@ -1,29 +1,51 @@
-# Copyrighted / derived game assets (mount locally via assets/manifest.json)
+# Unreal Engine 5.9 build & local cache artifacts
+ue/Binaries/
+ue/DerivedDataCache/
+ue/Intermediate/
+ue/Saved/
+ue/Build/
+ue/.vs/
+ue/.vscode/
+ue/.idea/
+ue/*.sln
+ue/*.slnx
+ue/*.xcworkspace/
+ue/*.xcodeproj/
+*.VC.db
+*.opensdf
+*.sdf
+*.pdb
+*.obj
+
+# Copyrighted / derived LEFT ALIVE game assets (import locally via tools/scripts & manifest)
 *.glb
 *.gltf
-*.bin
+*.fbx
 *.blend
 *.blend1
 *.usdz
 *.usd
 *.usdc
-*.obj
-*.mtl
 *.dds
+*.tga
+ue/Content/Wanzer/Imported/
 assets/manifest.json
 assets/local/
 
-# AI model weights & caches
+# AI model weights & NNE runtime models (ONNX / TRT / CoreML / GGUF)
 models/
 weights/
 *.safetensors
 *.onnx
+*.onnx.data
 *.engine
+*.trt
 *.pt
 *.pth
 *.gguf
 *.mlpackage
 *.mlmodelc
+ue/Content/AI/Models/
 
 # Recorded AR / video eval datasets
 datasets/
@@ -33,14 +55,7 @@ recordings/
 *.mkv
 *.ply
 
-# Node / TypeScript / Web
-node_modules/
-dist/
-build/
-.vite/
-*.tsbuildinfo
-
-# Python
+# Python (brain/)
 __pycache__/
 *.py[cod]
 .venv/
@@ -49,17 +64,9 @@ venv/
 .mypy_cache/
 .ruff_cache/
 
-# Rust / Tauri
-target/
-
-# macOS / iOS / Xcode
+# macOS / Windows OS files
 .DS_Store
-DerivedData/
-*.xcarchive
-*.ipa
-*.xcuserstate
-xcuserdata/
-.swiftpm/
+Thumbs.db
 
 # Env & local secrets
 .env
