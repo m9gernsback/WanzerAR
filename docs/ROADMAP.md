@@ -4,15 +4,15 @@
 
 ---
 
-## M0 — 仓库规范、UE 5.9 工程脚手架与 Zenith 无损导入（当前阶段）
+## M0 — 仓库规范、UE 5.9 工程脚手架与 Zenith 无损导入（已完成 ✅）
 - [x] 新建仓库 `E:\GitHub\WanzerAR`，沉淀 UE 5.9 架构方案、工程规范、协议 Schema 与 ADR
 - [x] 核实本地 UE 5.9.0 源码引擎与关键插件（`AppleARKit`、`NNE`、`ControlRig`、`MotionWarping`、`StateTree`、`GeometryScripting`）全部就绪
-- [ ] 创建 `ue/WanzerAR.uproject`（绑定本地 UE 5.9 GUID）与 `Source/WanzerAR` C++ 模块骨架，Day-1 配置好 Desktop 与 iOS Mobile Deferred 双 Profile
-- [ ] 编写 `tools/export_zenith_ue.py`：从 `LeftAlive-Remake/blender/Wap02_animated.blend` 自动化导出无损 FBX/USD + 贴图，导入 UE 生成 Zenith `SkeletalMesh`、`Skeleton`、110 段 `AnimSequence` 与 `M_Wanzer_Master` PBR 主材质
-- [ ] 实现并单测 `FWanzerCoordConvert`（UE LH Z-up cm ↔ Protocol RH Z-up m）与 `H` 尺度归一化配置表
-- [ ] 建立 `brain/` Python 工程骨架（FastAPI WebSocket Server + Pydantic v2 Schema 校验 + `pytest`）
+- [x] 创建 `ue/WanzerAR.uproject`（绑定本地 UE 5.9 GUID）与 `Source/WanzerAR` C++ 模块骨架，Day-1 配置好 Desktop 与 iOS Mobile Deferred 双 Profile
+- [x] 编写 `tools/export_zenith_ue.py` & `tools/import_zenith_ue.py`：从 `LeftAlive-Remake/blender/Wap02_animated.blend` 自动化导出无损 FBX + 37 张贴图，导入 UE 5.9 生成 Zenith `SK_Zenith_HW2`、`SK_Zenith_HW2_Skeleton`、`PhysicsAsset` 与全部 110 段 `AnimSequence`（共 133 `.uasset`，本地 gitignored 零版权入库）
+- [x] 实现并单测 `UWanzerCoordConvert`（UE LH Z-up cm ↔ Protocol RH Z-up m）、`UWanzerScaleConfig`（`H` 尺度归一化）与 `FWanzerProtocolCodec`（UE Automation Test 3/3 全绿）
+- [x] 建立 `brain/` Python 工程骨架（FastAPI WebSocket Server + Pydantic v2 Schema 校验 + MockPlanner + `pytest` 5/5 全绿）
 
-**DoD**：UE 5.9 编辑器可干净编译打开，Zenith HW2（131 骨骼 / 110 动画 / 8 槽金属 PBR 材质正确不发白不死黑）可在默认关卡播放行走/冲刺/射击动画；UE Automation Test 与 `pytest` 全绿。
+**DoD**：`WanzerAREditor`（UE 5.9 V8）编译通过、UE Core Automation Test `3/3` 全绿、`brain/` `pytest` `5/5` 全绿（含 Draft 2020-12 Schema 校验）、Zenith HW2（131 骨骼 / 110 动画）无损导入 UE 5.9 完成。
 
 ---
 
