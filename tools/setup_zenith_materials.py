@@ -315,76 +315,153 @@ def build_ar_utility_materials():
     unreal.MaterialEditingLibrary.recompile_material(cam_mat)
     unreal.EditorAssetLibrary.save_loaded_asset(cam_mat)
 
-    # 2. M_AR_ShadowCatcher: Neutral matte tabletop/floor surface for contact shadows & lookdev
+    # 2. M_AR_ShadowCatcher: Neutral matte opaque surface receiving directional contact shadows
+    # In AR mode, M_AR_DepthOcclusion reads its shadowed luminance to darken the real camera tabletop.
     sh_mat = create_or_reset_material(PROJECT_MATS_DIR, "M_AR_ShadowCatcher")
-    sh_mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    sh_mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
     sh_mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
 
     sh_col = add_expr(sh_mat, unreal.MaterialExpressionVectorParameter, -450, -100)
     sh_col.set_editor_property("parameter_name", "GroundColor")
-    sh_col.set_editor_property("default_value", unreal.LinearColor(0.05, 0.05, 0.06, 1.0))
+    sh_col.set_editor_property("default_value", unreal.LinearColor(0.55, 0.55, 0.56, 1.0))
     connect_prop(sh_col, "RGB", sh_mat, unreal.MaterialProperty.MP_BASE_COLOR)
 
     sh_rough = add_expr(sh_mat, unreal.MaterialExpressionScalarParameter, -450, 60)
     sh_rough.set_editor_property("parameter_name", "Roughness")
-    sh_rough.set_editor_property("default_value", 0.92)
+    sh_rough.set_editor_property("default_value", 0.94)
     connect_prop(sh_rough, "", sh_mat, unreal.MaterialProperty.MP_ROUGHNESS)
-
-    sh_op = add_expr(sh_mat, unreal.MaterialExpressionScalarParameter, -450, 160)
-    sh_op.set_editor_property("parameter_name", "ShadowOpacity")
-    sh_op.set_editor_property("default_value", 0.35)
-    connect_prop(sh_op, "", sh_mat, unreal.MaterialProperty.MP_OPACITY)
 
     unreal.MaterialEditingLibrary.recompile_material(sh_mat)
     unreal.EditorAssetLibrary.save_loaded_asset(sh_mat)
 
-    # 3. M_AR_DepthOcclusion: Masked depth-comparison occlusion helper (writes depth when real-world < virtual)
+    # 3. M_AR_DepthOcclusion: PostProcess 5-Pass AR Compositor
+    #    - Composites CameraTexture behind virtual scene (AfterTonemapping so video is not double-tonemapped)
+    #    - Compares CustomDepth (Zenith) against MetricDepthTexture*100 cm for real-world foreground occlusion
+    #    - Multiplies ShadowCatcher tabletop shadow attenuation onto CameraTexture for AR contact shadows
     occ_mat = create_or_reset_material(PROJECT_MATS_DIR, "M_AR_DepthOcclusion")
-    occ_mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
-    occ_mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
-    occ_mat.set_editor_property("two_sided", True)
+    occ_mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
+    occ_mat.set_editor_property("blendable_location", unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_TONEMAPPING)
 
-    tex_depth = add_expr(occ_mat, unreal.MaterialExpressionTextureSampleParameter2D, -720, 0)
-    tex_depth.set_editor_property("parameter_name", "MetricDepthTexture")
-    tex_depth.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_MASKS)
-    if default_mask_black:
-        tex_depth.set_editor_property("texture", default_mask_black)
+    screen_pos = add_expr(occ_mat, unreal.MaterialExpressionScreenPosition, -1100, -120)
 
-    tex_rgb = add_expr(occ_mat, unreal.MaterialExpressionTextureSampleParameter2D, -720, -240)
+    st_color = add_expr(occ_mat, unreal.MaterialExpressionSceneTexture, -800, -480)
+    st_color.set_editor_property("scene_texture_id", unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
+
+    st_sdepth = add_expr(occ_mat, unreal.MaterialExpressionSceneTexture, -800, -260)
+    st_sdepth.set_editor_property("scene_texture_id", unreal.SceneTextureId.PPI_SCENE_DEPTH)
+
+    st_cdepth = add_expr(occ_mat, unreal.MaterialExpressionSceneTexture, -800, -80)
+    st_cdepth.set_editor_property("scene_texture_id", unreal.SceneTextureId.PPI_CUSTOM_DEPTH)
+
+    tex_rgb = add_expr(occ_mat, unreal.MaterialExpressionTextureSampleParameter2D, -800, 120)
     tex_rgb.set_editor_property("parameter_name", "CameraTexture")
     tex_rgb.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
     if default_black:
         tex_rgb.set_editor_property("texture", default_black)
-    connect_prop(tex_rgb, "RGB", occ_mat, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    connect(screen_pos, "ViewportUV", tex_rgb, "UVs")
 
-    max_dist = add_expr(occ_mat, unreal.MaterialExpressionScalarParameter, -720, 220)
-    max_dist.set_editor_property("parameter_name", "MaxOcclusionMeters")
-    max_dist.set_editor_property("default_value", 4.0)
+    tex_depth = add_expr(occ_mat, unreal.MaterialExpressionTextureSampleParameter2D, -800, 380)
+    tex_depth.set_editor_property("parameter_name", "MetricDepthTexture")
+    tex_depth.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    if default_mask_black:
+        tex_depth.set_editor_property("texture", default_mask_black)
+    connect(screen_pos, "ViewportUV", tex_depth, "UVs")
 
-    # OpacityMask = 1 when MetricDepth.R > 0.05 and MetricDepth.R < MaxOcclusionMeters
-    min_dist = add_expr(occ_mat, unreal.MaterialExpressionConstant, -720, 320)
-    min_dist.set_editor_property("r", 0.05)
+    def make_scalar(name, val, y):
+        p = add_expr(occ_mat, unreal.MaterialExpressionScalarParameter, -800, y)
+        p.set_editor_property("parameter_name", name)
+        p.set_editor_property("default_value", val)
+        return p
 
-    if_valid = add_expr(occ_mat, unreal.MaterialExpressionIf, -380, 120)
-    connect(tex_depth, "R", if_valid, "A")
-    connect(min_dist, "", if_valid, "B")
+    p_en_bg = make_scalar("EnableCameraBackground", 0.0, 620)
+    p_en_occ = make_scalar("EnableOcclusion", 1.0, 700)
+    p_sh_blend = make_scalar("ShadowCatcherBlend", 1.0, 780)
+    p_bias = make_scalar("OcclusionBiasCm", 3.0, 860)
+    p_feather = make_scalar("OcclusionFeatherCm", 2.5, 940)
+    p_max_m = make_scalar("MaxOcclusionMeters", 6.0, 1020)
 
-    one_c = add_expr(occ_mat, unreal.MaterialExpressionConstant, -600, 420)
-    one_c.set_editor_property("r", 1.0)
-    zero_c = add_expr(occ_mat, unreal.MaterialExpressionConstant, -600, 480)
-    zero_c.set_editor_property("r", 0.0)
+    # Extract RGB / R masks for clean HLSL Custom inputs
+    mask_scene_rgb = add_expr(occ_mat, unreal.MaterialExpressionComponentMask, -520, -480)
+    mask_scene_rgb.set_editor_property("r", True)
+    mask_scene_rgb.set_editor_property("g", True)
+    mask_scene_rgb.set_editor_property("b", True)
+    mask_scene_rgb.set_editor_property("a", False)
+    connect(st_color, "Color", mask_scene_rgb, "")
 
-    if_near = add_expr(occ_mat, unreal.MaterialExpressionIf, -180, 120)
-    connect(tex_depth, "R", if_near, "A")
-    connect(max_dist, "", if_near, "B")
-    connect(zero_c, "", if_near, "AGreaterThanB")
-    connect(one_c, "", if_near, "AEqualsB")
-    connect(one_c, "", if_near, "ALessThanB")
+    mask_sdepth_r = add_expr(occ_mat, unreal.MaterialExpressionComponentMask, -520, -260)
+    mask_sdepth_r.set_editor_property("r", True)
+    mask_sdepth_r.set_editor_property("g", False)
+    mask_sdepth_r.set_editor_property("b", False)
+    mask_sdepth_r.set_editor_property("a", False)
+    connect(st_sdepth, "Color", mask_sdepth_r, "")
 
-    connect(if_near, "", if_valid, "AGreaterThanB")
-    connect(zero_c, "", if_valid, "AEqualsB")
-    connect(zero_c, "", if_valid, "ALessThanB")
-    connect_prop(if_valid, "", occ_mat, unreal.MaterialProperty.MP_OPACITY_MASK)
+    mask_cdepth_r = add_expr(occ_mat, unreal.MaterialExpressionComponentMask, -520, -80)
+    mask_cdepth_r.set_editor_property("r", True)
+    mask_cdepth_r.set_editor_property("g", False)
+    mask_cdepth_r.set_editor_property("b", False)
+    mask_cdepth_r.set_editor_property("a", False)
+    connect(st_cdepth, "Color", mask_cdepth_r, "")
+
+    custom = add_expr(occ_mat, unreal.MaterialExpressionCustom, -220, 120)
+    custom.set_editor_property("description", "WanzerAR_DepthOcclusionCompositor")
+    custom.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+
+    input_names = [
+        "SceneRGB",
+        "CameraRGB",
+        "SceneDepthCm",
+        "CustomDepthCm",
+        "RealDepthM",
+        "EnableBg",
+        "EnableOcc",
+        "ShadowBlend",
+        "BiasCm",
+        "FeatherCm",
+        "MaxMeters",
+    ]
+    custom_inputs = []
+    for nm in input_names:
+        ci = unreal.CustomInput()
+        ci.set_editor_property("input_name", unreal.Name(nm))
+        custom_inputs.append(ci)
+    custom.set_editor_property("inputs", custom_inputs)
+    custom.set_editor_property(
+        "code",
+        """if (EnableBg < 0.5)
+{
+    return SceneRGB;
+}
+if (CustomDepthCm < 50000.0)
+{
+    float RealCm = RealDepthM * 100.0;
+    bool bValid = (RealCm > 8.0) && (RealCm < MaxMeters * 100.0);
+    float OccAlpha = bValid
+        ? saturate((CustomDepthCm - RealCm - BiasCm) / max(FeatherCm, 0.25))
+        : 0.0;
+    return lerp(SceneRGB, CameraRGB, OccAlpha * saturate(EnableOcc));
+}
+if (SceneDepthCm < 50000.0 && ShadowBlend > 0.01)
+{
+    float Luma = dot(SceneRGB, float3(0.299, 0.587, 0.114));
+    float ShadowFactor = lerp(0.42, 1.0, saturate(Luma * 1.45));
+    float3 ShadowedCam = CameraRGB * ShadowFactor;
+    return lerp(SceneRGB, ShadowedCam, saturate(ShadowBlend));
+}
+return CameraRGB;""",
+    )
+
+    connect(mask_scene_rgb, "", custom, "SceneRGB")
+    connect(tex_rgb, "RGB", custom, "CameraRGB")
+    connect(mask_sdepth_r, "", custom, "SceneDepthCm")
+    connect(mask_cdepth_r, "", custom, "CustomDepthCm")
+    connect(tex_depth, "R", custom, "RealDepthM")
+    connect(p_en_bg, "", custom, "EnableBg")
+    connect(p_en_occ, "", custom, "EnableOcc")
+    connect(p_sh_blend, "", custom, "ShadowBlend")
+    connect(p_bias, "", custom, "BiasCm")
+    connect(p_feather, "", custom, "FeatherCm")
+    connect(p_max_m, "", custom, "MaxMeters")
+    connect_prop(custom, "", occ_mat, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 
     unreal.MaterialEditingLibrary.recompile_material(occ_mat)
     unreal.EditorAssetLibrary.save_loaded_asset(occ_mat)

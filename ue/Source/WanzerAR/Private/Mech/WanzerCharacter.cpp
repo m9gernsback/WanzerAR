@@ -57,6 +57,9 @@ void AWanzerCharacter::OnConstruction(const FTransform& Transform)
 		}
 		// Zenith FBX imports facing +X (UE forward), feet at Z = 0
 		MeshComp->SetRelativeRotation(FRotator::ZeroRotator);
+		// Tag Zenith into CustomDepth (Stencil=1) for pixel-exact real-world AR depth occlusion
+		MeshComp->SetRenderCustomDepth(true);
+		MeshComp->SetCustomDepthStencilValue(1);
 	}
 
 	CurrentMetrics = UWanzerScaleConfig::ComputeMetrics(

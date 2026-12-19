@@ -10,6 +10,8 @@ class UMediaTexture;
 class UFileMediaSource;
 class UNNEModelData;
 class UTexture2D;
+class UTextureRenderTarget2D;
+class FRHIGPUTextureReadback;
 
 namespace UE::NNE
 {
@@ -21,10 +23,12 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FWanzerOnDepthFrameUpdated, const FW
 /**
  * Windows / Desktop AR sensor provider:
  * - Drives WmfMedia for live USB webcams and offline .mp4 replay benchmarks.
- * - Executes Depth Anything 3 (or compatible monocular metric depth ONNX) via UE 5.9 NNE
+ * - Captures downscaled frames from UMediaTexture via non-blocking FRHIGPUTextureReadback
+ *   (zero GameThread stall) and preprocesses BGRA8 -> ImageNet-normalized NCHW float32.
+ * - Executes Depth Anything V2 Metric Indoor Small (or compatible ONNX) via UE 5.9 NNE
  *   (prefers NNERuntimeORTDml GPU, falls back to NNERuntimeORTCpu) on an async worker thread.
  * - Applies temporal EMA smoothing to eliminate depth occlusion flicker and uploads
- *   metric depth (meters) to a PF_R32_FLOAT UTexture2D for M_AR_DepthOcclusion.
+ *   metric depth (meters) to a PF_R32_FLOAT UTexture2D via UpdateTextureRegions.
  */
 UCLASS(ClassGroup = (WanzerAR), meta = (BlueprintSpawnableComponent))
 class WANZERAR_API UWanzerDesktopARProvider : public UActorComponent, public IWanzerARProvider
@@ -72,6 +76,35 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|NNE")
 	FString GetActiveNNERuntimeName() const { return ActiveNNERuntimeName; }
 
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|NNE")
+	float GetLastInferenceTimeMs() const { return LastInferenceTimeMs; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|NNE")
+	int32 GetDepthFrameCount() const { return DepthFrameCounter; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|NNE")
+	FIntPoint GetModelInputResolution() const { return FIntPoint(ModelInputWidth, ModelInputHeight); }
+
+	/**
+	 * Convert BGRA8 pixels (row-major, InWidth * InHeight) into ImageNet-normalized NCHW float32
+	 * matching Depth Anything V2 preprocessor_config: mean=(0.485,0.456,0.406), std=(0.229,0.224,0.225).
+	 */
+	static void PreprocessBGRAToNCHW(
+		const TArray<FColor>& PixelsBGRA,
+		int32 Width,
+		int32 Height,
+		TArray<float>& OutNCHW);
+
+	/**
+	 * Run synchronous NNE inference on a CPU BGRA image (primarily for L1/L2 offline verification tests).
+	 */
+	bool RunSynchronousDepthOnPixels(
+		const TArray<FColor>& PixelsBGRA,
+		int32 Width,
+		int32 Height,
+		FWanzerDepthFrame& OutFrame,
+		float& OutInferenceMs);
+
 	/**
 	 * Pure temporal Exponential Moving Average filter for depth stability:
 	 * Out[i] = Alpha * Raw[i] + (1 - Alpha) * Prev[i] (skipping invalid <= 0 pixels).
@@ -100,21 +133,47 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AR")
 	FWanzerDepthFrame GenerateSyntheticTabletopDepth(int32 Width = 128, int32 Height = 96);
 
-	/** Optional Depth Anything ONNX asset imported as UNNEModelData (under /Game/AI/Models/). */
+	/** Optional Depth Anything ONNX asset imported as UNNEModelData (defaults to /Game/AI/Models/DA2_Metric_Indoor_Small). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE")
 	TObjectPtr<UNNEModelData> DepthModelData;
 
-	/** Target depth update rate in Hz (SPEC budget: 20-30 Hz on RTX 5080). */
+	/** Soft path fallback loaded automatically when DepthModelData is not explicitly assigned. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE")
+	TSoftObjectPtr<UNNEModelData> DefaultDepthModelAsset;
+
+	/** Target depth update rate in Hz (SPEC budget: 20-30 Hz on RTX 5080; FP16 518x518 runs at ~79 Hz / 12.7 ms). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE", meta = (ClampMin = "1.0", ClampMax = "60.0"))
-	float DepthUpdateHz = 20.0f;
+	float DepthUpdateHz = 30.0f;
+
+	/** Preferred dynamic input resolution (518x518 matches native ViT 37x37 grid for zero-resize DirectML Tensor Core speed). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE", meta = (ClampMin = "140", ClampMax = "1036"))
+	int32 PreferredInputWidth = 518;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE", meta = (ClampMin = "140", ClampMax = "1036"))
+	int32 PreferredInputHeight = 518;
 
 	/** Temporal EMA blend weight (higher = faster response, lower = smoother occlusion edge). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE", meta = (ClampMin = "0.05", ClampMax = "1.0"))
 	float DepthEmaAlpha = 0.35f;
 
-	/** Metric depth scale multiplier when converting relative model output to meters. */
+	/** Metric depth scale multiplier when converting model output to meters. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE")
 	float MetricDepthScale = 1.0f;
+
+	/** Optional constant metric depth bias in meters. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE")
+	float MetricDepthOffsetMeters = 0.0f;
+
+	/** True if a relative disparity model is loaded instead of a direct metric depth model. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE")
+	bool bModelOutputsInverseDepth = false;
+
+	/** Valid metric depth clamp range in meters. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE")
+	float MinValidDepthMeters = 0.05f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|NNE")
+	float MaxValidDepthMeters = 15.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Camera")
 	FWanzerCameraIntrinsics CameraIntrinsics;
@@ -128,8 +187,12 @@ public:
 
 protected:
 	void EnsureMediaObjects();
+	void EnsureCaptureRenderTarget();
+	void EnqueueMediaFrameReadback();
+	void PollPendingGPUReadback();
 	void UploadDepthFrameToTexture(const FWanzerDepthFrame& Frame);
-	void DispatchAsyncNNEInference(TArray<float>&& InputCHW, int32 InWidth, int32 InHeight);
+	void DispatchAsyncNNEInferenceFromBGRA(TArray<FColor>&& PixelsBGRA, int32 InWidth, int32 InHeight);
+	void PostProcessRawModelDepth(TArray<float>& InOutDepth) const;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMediaPlayer> MediaPlayer;
@@ -143,6 +206,9 @@ protected:
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> DepthTexture;
 
+	UPROPERTY(Transient)
+	TObjectPtr<UTextureRenderTarget2D> InferenceCaptureRT;
+
 	EWanzerARSourceMode SourceMode = EWanzerARSourceMode::SyntheticSandbox;
 	FString ActiveNNERuntimeName;
 
@@ -150,9 +216,16 @@ protected:
 	int32 ModelInputWidth = 518;
 	int32 ModelInputHeight = 392;
 
+	// Non-blocking GPU texture readback owned and destroyed on RenderThread
+	TSharedPtr<FRHIGPUTextureReadback, ESPMode::ThreadSafe> GPUReadback;
+	TAtomic<bool> bReadbackEnqueued{false};
+	TAtomic<bool> bReadbackPollInFlight{false};
+
 	mutable FCriticalSection DepthLock;
 	FWanzerDepthFrame LatestDepthFrame;
 	TArray<float> SmoothedDepthBuffer;
 	TAtomic<bool> bInferenceInFlight{false};
 	float TimeSinceLastDepthUpdate = 0.0f;
+	float LastInferenceTimeMs = 0.0f;
+	int32 DepthFrameCounter = 0;
 };

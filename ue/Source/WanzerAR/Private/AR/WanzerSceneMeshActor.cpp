@@ -7,6 +7,9 @@
 #include "NavigationSystem.h"
 #include "Engine/CollisionProfile.h"
 #include "Materials/MaterialInterface.h"
+#include "Camera/CameraActor.h"
+#include "Kismet/GameplayStatics.h"
+#include "GameFramework/PlayerController.h"
 
 AWanzerSceneMeshActor::AWanzerSceneMeshActor()
 {
@@ -21,19 +24,240 @@ AWanzerSceneMeshActor::AWanzerSceneMeshActor()
 	DynamicMeshComp->CollisionType = ECollisionTraceFlag::CTF_UseComplexAsSimple;
 	DynamicMeshComp->bEnableComplexCollision = true;
 	DynamicMeshComp->SetCanEverAffectNavigation(true);
-	DynamicMeshComp->SetCastShadow(true);
+	DynamicMeshComp->SetCastShadow(false);
+	DynamicMeshComp->SetRenderCustomDepth(false);
 
 	DesktopARProvider = CreateDefaultSubobject<UWanzerDesktopARProvider>(TEXT("DesktopARProvider"));
+
+	ShadowCatcherMaterialAsset = TSoftObjectPtr<UMaterialInterface>(
+		FSoftObjectPath(TEXT("/Game/Materials/M_AR_ShadowCatcher.M_AR_ShadowCatcher")));
 }
 
 void AWanzerSceneMeshActor::BeginPlay()
 {
 	Super::BeginPlay();
 
+	DefaultSandboxMaterial = DynamicMeshComp ? DynamicMeshComp->GetMaterial(0) : nullptr;
+	if (!ShadowCatcherMaterialAsset.IsNull())
+	{
+		LoadedShadowCatcherMaterial = ShadowCatcherMaterialAsset.LoadSynchronous();
+	}
+
 	if (bBuildDefaultSandboxOnBeginPlay && GetMeshTriangleCount() == 0)
 	{
 		BuildDefaultTabletopSandbox();
 	}
+
+	if (DesktopARProvider)
+	{
+		DesktopARProvider->OnDepthFrameUpdated.AddDynamic(this, &AWanzerSceneMeshActor::HandleDepthFrameUpdated);
+	}
+}
+
+void AWanzerSceneMeshActor::RequestTabletopPlaneCalibration()
+{
+	bCalibrationPending = true;
+}
+
+void AWanzerSceneMeshActor::SetVisualMode(EWanzerSceneMeshVisualMode NewMode)
+{
+	VisualMode = NewMode;
+	if (!DynamicMeshComp)
+	{
+		return;
+	}
+
+	switch (VisualMode)
+	{
+	case EWanzerSceneMeshVisualMode::SandboxSolid:
+		DynamicMeshComp->SetHiddenInGame(false);
+		DynamicMeshComp->SetMaterial(0, DefaultSandboxMaterial);
+		break;
+	case EWanzerSceneMeshVisualMode::ARShadowCatcher:
+		DynamicMeshComp->SetHiddenInGame(false);
+		if (!LoadedShadowCatcherMaterial && !ShadowCatcherMaterialAsset.IsNull())
+		{
+			LoadedShadowCatcherMaterial = ShadowCatcherMaterialAsset.LoadSynchronous();
+		}
+		DynamicMeshComp->SetMaterial(0, LoadedShadowCatcherMaterial ? LoadedShadowCatcherMaterial.Get() : DefaultSandboxMaterial.Get());
+		break;
+	case EWanzerSceneMeshVisualMode::Hidden:
+		DynamicMeshComp->SetHiddenInGame(true);
+		break;
+	}
+}
+
+FTransform AWanzerSceneMeshActor::ResolveCameraWorldTransform() const
+{
+	if (ReferenceCameraActor)
+	{
+		return ReferenceCameraActor->GetActorTransform();
+	}
+
+	if (UWorld* World = GetWorld())
+	{
+		if (APlayerController* PC = World->GetFirstPlayerController())
+		{
+			if (PC->PlayerCameraManager)
+			{
+				return FTransform(
+					PC->PlayerCameraManager->GetCameraRotation(),
+					PC->PlayerCameraManager->GetCameraLocation());
+			}
+		}
+		if (AActor* CamActor = UGameplayStatics::GetActorOfClass(World, ACameraActor::StaticClass()))
+		{
+			return CamActor->GetActorTransform();
+		}
+	}
+
+	// Default tabletop oblique camera fallback matching L_AR_DesktopSandbox
+	return FTransform(FRotator(-32.0, 90.0, 0.0), FVector(0.0, -115.0, 78.0));
+}
+
+void AWanzerSceneMeshActor::HandleDepthFrameUpdated(const FWanzerDepthFrame& DepthFrame)
+{
+	if (!bLiveRebuildFromDepth || !DesktopARProvider)
+	{
+		return;
+	}
+
+	// Only overwrite the synthetic demo sandbox mesh when a real camera/video feed is active
+	if (DesktopARProvider->GetSourceMode() == EWanzerARSourceMode::SyntheticSandbox)
+	{
+		return;
+	}
+
+	const double NowSec = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	const double MinInterval = 1.0 / FMath::Max(static_cast<double>(LiveRebuildMaxHz), 0.5);
+	if ((NowSec - LastLiveRebuildTimeSec) < MinInterval)
+	{
+		return;
+	}
+	LastLiveRebuildTimeSec = NowSec;
+
+	const FTransform CamTransform = ResolveCameraWorldTransform();
+	UpdateFromDepthFrame(DepthFrame, DesktopARProvider->GetCameraIntrinsics(), CamTransform);
+}
+
+bool AWanzerSceneMeshActor::UpdateFromDepthFrame(
+	const FWanzerDepthFrame& DepthFrame,
+	const FWanzerCameraIntrinsics& Intrinsics,
+	const FTransform& CameraWorldTransformCm)
+{
+	if (!DepthFrame.IsValid() || LiveGridWidth < 2 || LiveGridHeight < 2 || LiveCellSizeCm <= KINDA_SMALL_NUMBER)
+	{
+		return false;
+	}
+
+	// Scale camera intrinsics to the depth frame resolution (depth model runs at e.g. 518x392)
+	FWanzerCameraIntrinsics DepthIntrinsics = Intrinsics;
+	if (Intrinsics.Width > 0 && Intrinsics.Height > 0
+		&& (Intrinsics.Width != DepthFrame.Width || Intrinsics.Height != DepthFrame.Height))
+	{
+		const float ScaleX = static_cast<float>(DepthFrame.Width) / static_cast<float>(Intrinsics.Width);
+		const float ScaleY = static_cast<float>(DepthFrame.Height) / static_cast<float>(Intrinsics.Height);
+		DepthIntrinsics.Width = DepthFrame.Width;
+		DepthIntrinsics.Height = DepthFrame.Height;
+		DepthIntrinsics.Fx *= ScaleX;
+		DepthIntrinsics.Fy *= ScaleY;
+		DepthIntrinsics.Cx *= ScaleX;
+		DepthIntrinsics.Cy *= ScaleY;
+	}
+
+	const int32 NumCells = LiveGridWidth * LiveGridHeight;
+	TArray<float> MaxCellZ;
+	TArray<uint8> HasSample;
+	MaxCellZ.Init(-100000.0f, NumCells);
+	HasSample.Init(0, NumCells);
+
+	TArray<float> ValidWorldZs;
+	ValidWorldZs.Reserve((DepthFrame.Width / 4) * (DepthFrame.Height / 4));
+
+	const int32 Stride = FMath::Max(1, DepthFrame.Width / 128);
+	for (int32 y = 0; y < DepthFrame.Height; y += Stride)
+	{
+		const int32 RowOffset = y * DepthFrame.Width;
+		for (int32 x = 0; x < DepthFrame.Width; x += Stride)
+		{
+			const float DepthM = DepthFrame.DepthMeters[RowOffset + x];
+			if (DepthM <= 0.05f || DepthM > 6.0f)
+			{
+				continue;
+			}
+
+			const FVector WorldPt = UWanzerDesktopARProvider::UnprojectDepthPixelToWorldCm(
+				static_cast<float>(x),
+				static_cast<float>(y),
+				DepthM,
+				DepthIntrinsics,
+				CameraWorldTransformCm);
+
+			const int32 CellX = FMath::FloorToInt((WorldPt.X - LiveGridOriginCm.X) / LiveCellSizeCm);
+			const int32 CellY = FMath::FloorToInt((WorldPt.Y - LiveGridOriginCm.Y) / LiveCellSizeCm);
+			if (CellX >= 0 && CellX < LiveGridWidth && CellY >= 0 && CellY < LiveGridHeight)
+			{
+				const int32 CellIdx = CellY * LiveGridWidth + CellX;
+				const float ZCm = static_cast<float>(WorldPt.Z);
+				if (!HasSample[CellIdx] || ZCm > MaxCellZ[CellIdx])
+				{
+					MaxCellZ[CellIdx] = ZCm;
+					HasSample[CellIdx] = 1;
+				}
+				ValidWorldZs.Add(ZCm);
+			}
+		}
+	}
+
+	if (ValidWorldZs.Num() < 16)
+	{
+		return false;
+	}
+
+	if (bCalibrationPending)
+	{
+		CalibratedPlaneOffsetZCm = CalibrateSupportPlaneZ(ValidWorldZs);
+		bCalibrationPending = false;
+		UE_LOG(LogTemp, Log, TEXT("[WanzerSceneMeshActor] Calibrated tabletop plane offset Z = %.2f cm (%d samples)"),
+			CalibratedPlaneOffsetZCm, ValidWorldZs.Num());
+	}
+
+	// Build heightfield relative to calibrated tabletop plane (Z = 0) and clamp extreme noise spikes
+	TArray<float> HeightsCm;
+	HeightsCm.Init(0.0f, NumCells);
+	for (int32 i = 0; i < NumCells; ++i)
+	{
+		if (HasSample[i])
+		{
+			const float RelZ = MaxCellZ[i] - CalibratedPlaneOffsetZCm;
+			HeightsCm[i] = FMath::Clamp(RelZ, -4.0f, 60.0f);
+		}
+	}
+
+	// 1-pass 3x3 cross smoothing to suppress single-pixel depth outliers while keeping obstacle edges crisp
+	TArray<float> Smoothed = HeightsCm;
+	for (int32 y = 1; y < LiveGridHeight - 1; ++y)
+	{
+		for (int32 x = 1; x < LiveGridWidth - 1; ++x)
+		{
+			const int32 Idx = y * LiveGridWidth + x;
+			if (!HasSample[Idx])
+			{
+				Smoothed[Idx] = 0.25f * (
+					HeightsCm[Idx - 1] + HeightsCm[Idx + 1]
+					+ HeightsCm[Idx - LiveGridWidth] + HeightsCm[Idx + LiveGridWidth]);
+			}
+		}
+	}
+
+	const bool bRebuilt = RebuildFromHeightfield(LiveGridWidth, LiveGridHeight, LiveCellSizeCm, Smoothed, LiveGridOriginCm);
+	if (bRebuilt)
+	{
+		const FWanzerNormalizedMetrics TabletopMetrics = UWanzerScaleConfig::ComputeMetrics(
+			UWanzerScaleConfig::GetPresetScale(EWanzerScalePreset::Tabletop));
+		CachedObstacles = AnalyzeObstacles(TabletopMetrics);
+	}
+	return bRebuilt;
 }
 
 float AWanzerSceneMeshActor::CalibrateSupportPlaneZ(const TArray<float>& SampleHeightsCm)
@@ -170,6 +394,10 @@ void AWanzerSceneMeshActor::BuildDefaultTabletopSandbox()
 	}
 
 	RebuildFromHeightfield(GridW, GridH, CellCm, Heights, Origin);
+
+	const FWanzerNormalizedMetrics TabletopMetrics = UWanzerScaleConfig::ComputeMetrics(
+		UWanzerScaleConfig::GetPresetScale(EWanzerScalePreset::Tabletop));
+	CachedObstacles = AnalyzeObstacles(TabletopMetrics);
 }
 
 TArray<FWanzerDetectedObstacle> AWanzerSceneMeshActor::AnalyzeObstacles(const FWanzerNormalizedMetrics& Metrics) const

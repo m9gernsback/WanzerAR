@@ -16,13 +16,13 @@
 
 ---
 
-## M1 — Windows 桌面 AR 沙盒、NNE 深度遮挡与动态避障（核心骨架已完成，待接入实机 ONNX 权重与真机视频评测）
-- [x] **Content 目录规范化 + Zenith PBR 材质还原**：`/Game/Materials/M_Wanzer_Master` + 8 个 `MI_Zenith_Part01..08`（完整绑定 `_a`/`_oc`/`_n`/`_smal`/`_e` 37 张贴图），以及 `/Game/Maps/L_Zenith_Lookdev` 棚拍验证关卡
-- [x] **视频源抽象层与 NNE 深度管线骨架**：`IWanzerARProvider` & `UWanzerDesktopARProvider`（`WmfMedia` 摄像头与离线 `.mp4` 切换、UE 5.9 `NNE` DirectML GPU / CPU 异步推理、时间域 EMA 平滑、`PF_R32_FLOAT` 深度纹理与针孔反投影）
-- [x] **动态碰撞网格、寻路与零滑步角色**：`AWanzerSceneMeshActor`（2.5D 高度场转 `UDynamicMeshComponent` + Chaos 碰撞 + Dynamic Recast NavMesh + 支撑平面标定 + 三级障碍分级）与 `AWanzerCharacter` / `UWanzerAnimInstance`（`ARScale` 同步、Distance Matching 零滑步、点击桌面避障导航）+ `/Game/Maps/L_AR_DesktopSandbox` 沙盒关卡（UE Automation Tests `6/6` 全绿）
-- [ ] **实机 ONNX 模型与真实摄像头/视频遮挡联调**：导入 Depth Anything 3 ONNX 至 `/Game/AI/Models/`，打通 `UMediaTexture` GPU 帧回读喂入 NNE 并在真实桌面视频中验收手部/水杯实时深度遮挡与 60 FPS 帧率
+## M1 — Windows 桌面 AR 沙盒、NNE 深度遮挡与动态避障（已完成 ✅）
+- [x] **Content 目录规范化 + Zenith PBR 材质还原**：`/Game/Materials/M_Wanzer_Master`（TwoSided 双面薄壁装甲校准）+ 8 个 `MI_Zenith_Part01..08`（完整绑定 `_a`/`_oc`/`_n`/`_smal`/`_e` 37 张贴图），以及 `/Game/Maps/L_Zenith_Lookdev` 棚拍验证关卡
+- [x] **视频源抽象层与 NNE 实机 GPU 深度管线**：`IWanzerARProvider` & `UWanzerDesktopARProvider`（`WmfMedia` 摄像头与离线 `.mp4` 切换、`UMediaTexture` 非阻塞 `FRHIGPUTextureReadback`、ImageNet NCHW 预处理、`DA2_Metric_Indoor_Small_FP16` 在 RTX 5080 `NNERuntimeORTDml` 实测 `12.66 ms / 79.0 Hz @ 518×518`、EMA 防抖、`UpdateTextureRegions` 零重建 `PF_R32_FLOAT` 上传）
+- [x] **动态碰撞网格、寻路与零滑步角色**：`AWanzerSceneMeshActor`（实时深度帧反投影建 2.5D 高度场 + `UDynamicMeshComponent` + Chaos 碰撞 + Dynamic Recast NavMesh + 桌面支撑面自动标定 + 三级障碍分级）与 `AWanzerCharacter` / `UWanzerAnimInstance`（`ARScale` 同步、Distance Matching 零滑步、CustomDepth 遮挡标记、点击桌面避障导航）
+- [x] **AR 5-Pass 合成与 L2 离线视频评测闭环**：`AWanzerARCameraRig` + `M_AR_DepthOcclusion`（PostProcess `BL_SceneColorAfterTonemapping` 实时相机背景 + CustomDepth 前景水杯/人手羽化遮挡 + ShadowCatcher 接触阴影）+ `AWanzerARHUD`（FPS / NNE 延迟 / 深度 PIP / 障碍与路径可视化）+ `tools/generate_m1_replay_video.py` 离线桌面视频回放基准（UE Automation Tests `7/7` 全绿）
 
-**DoD**：在真实桌面摄像头与离线录制测试视频中，Zenith 稳固站立、被前方水杯和人手准确遮挡、点击桌面远端目标能绕过障碍走到位，稳定 60 FPS。
+**DoD**：在真实桌面摄像头与离线录制测试视频中，Zenith 稳固站立、被前方水杯和人手准确遮挡、点击桌面远端目标能绕过障碍走到位，稳定 60 FPS（NNE GPU 深度推理实测 `12.66 ms / 79 Hz`）。
 
 ---
 

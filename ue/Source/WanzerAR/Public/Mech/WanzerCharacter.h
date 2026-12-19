@@ -69,6 +69,8 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Navigation")
 	bool HasActiveNavigationPath() const { return ActivePathPoints.IsValidIndex(CurrentPathIndex); }
 
+	const TArray<FVector>& GetActivePathPoints() const { return ActivePathPoints; }
+
 	/** Zenith native walk cycle speed at 1:1 (9.3 m) scale in cm/s (~1.45 m/s). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
 	float NativeWalkSpeedCmPerSec = 145.0f;

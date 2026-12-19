@@ -54,7 +54,7 @@ def build_studio_lighting(actor_sub):
     sky_comp = sky.get_component_by_class(unreal.SkyLightComponent)
     sky_comp.set_editor_property("real_time_capture", False)
     sky_comp.set_editor_property("source_type", unreal.SkyLightSourceType.SLS_SPECIFIED_CUBEMAP)
-    cube = unreal.EditorAssetLibrary.load_asset("/Engine/EditorMaterials/AssetViewer/EpicQuadPanorama_CC+EV1")
+    cube = unreal.load_asset("/Engine/EditorMaterials/AssetViewer/EpicQuadPanorama_CC+EV1.EpicQuadPanorama_CC+EV1")
     if cube:
         sky_comp.set_editor_property("cubemap", cube)
     sky_comp.set_editor_property("intensity", 1.35)
@@ -79,10 +79,21 @@ def build_studio_lighting(actor_sub):
     ppv.set_editor_property("settings", s)
 
 
+def start_fresh_level():
+    world = unreal.EditorLoadingAndSavingUtils.new_blank_map(False)
+    return world
+
+
+def save_level_to_path(world, map_path):
+    ok = unreal.EditorLoadingAndSavingUtils.save_map(world, map_path)
+    if not ok:
+        raise RuntimeError(f"Failed to save map: {map_path}")
+
+
 def build_lookdev_level():
-    level_sub, actor_sub = get_level_subsystems()
+    _, actor_sub = get_level_subsystems()
     map_path = f"{MAPS_DIR}/L_Zenith_Lookdev"
-    level_sub.new_level(map_path)
+    world = start_fresh_level()
 
     build_studio_lighting(actor_sub)
 
@@ -113,20 +124,19 @@ def build_lookdev_level():
     cam.set_actor_label("Lookdev_HeroCamera")
 
     # Set World GameMode override
-    world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
     gm_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerARGameMode")
     if world and gm_cls:
         ws = world.get_world_settings()
         ws.set_editor_property("default_game_mode", gm_cls)
 
-    level_sub.save_current_level()
+    save_level_to_path(world, map_path)
     unreal.log(f"[build_m1_levels] Saved {map_path}")
 
 
 def build_desktop_sandbox_level():
-    level_sub, actor_sub = get_level_subsystems()
+    _, actor_sub = get_level_subsystems()
     map_path = f"{MAPS_DIR}/L_AR_DesktopSandbox"
-    level_sub.new_level(map_path)
+    world = start_fresh_level()
 
     build_studio_lighting(actor_sub)
 
@@ -151,17 +161,20 @@ def build_desktop_sandbox_level():
         nav_vol.set_actor_label("AR_Tabletop_NavMeshBounds")
         nav_vol.set_actor_scale3d(unreal.Vector(2.0, 1.6, 1.0))
 
-    # Desktop AR Camera angled down over the tabletop
-    cam = actor_sub.spawn_actor_from_class(unreal.CameraActor, unreal.Vector(0, -115, 78), unreal.Rotator(-32, 90, 0))
-    cam.set_actor_label("AR_DesktopCamera")
+    # Desktop AR Camera Rig (PostProcess Depth Occlusion + Camera Background + Shadow Catcher)
+    cam_rig_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerARCameraRig")
+    cam_cls = cam_rig_cls if cam_rig_cls else unreal.CameraActor
+    cam = actor_sub.spawn_actor_from_class(cam_cls, unreal.Vector(0, -115, 78), unreal.Rotator(-32, 90, 0))
+    cam.set_actor_label("AR_DesktopCameraRig")
+    if scene_cls and scene_actor and cam:
+        scene_actor.set_editor_property("reference_camera_actor", cam)
 
-    world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
     gm_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerARGameMode")
     if world and gm_cls:
         ws = world.get_world_settings()
         ws.set_editor_property("default_game_mode", gm_cls)
 
-    level_sub.save_current_level()
+    save_level_to_path(world, map_path)
     unreal.log(f"[build_m1_levels] Saved {map_path}")
 
 

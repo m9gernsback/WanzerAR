@@ -4,6 +4,7 @@
 #include "AR/WanzerSceneMeshActor.h"
 #include "Core/WanzerScaleConfig.h"
 #include "Engine/World.h"
+#include "NNEModelData.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -80,6 +81,16 @@ bool FWanzerDepthEMAAndUnprojectTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Offset ray Y (cm)"), OffsetPt.Y, 100.0, 1e-3);
 	TestEqual(TEXT("Offset ray Z (cm)"), OffsetPt.Z, 50.0, 1e-3);
 
+	// 3. ImageNet NCHW preprocessing check for pure white (255,255,255) and black (0,0,0)
+	TArray<FColor> TwoPixels = { FColor(255, 255, 255, 255), FColor(0, 0, 0, 255) };
+	TArray<float> NCHW;
+	UWanzerDesktopARProvider::PreprocessBGRAToNCHW(TwoPixels, 2, 1, NCHW);
+	TestEqual(TEXT("NCHW size"), NCHW.Num(), 6);
+	TestEqual(TEXT("White R normalized"), NCHW[0], (1.0f - 0.485f) / 0.229f, 1e-4f);
+	TestEqual(TEXT("Black R normalized"), NCHW[1], (0.0f - 0.485f) / 0.229f, 1e-4f);
+	TestEqual(TEXT("White G normalized"), NCHW[2], (1.0f - 0.456f) / 0.224f, 1e-4f);
+	TestEqual(TEXT("White B normalized"), NCHW[4], (1.0f - 0.406f) / 0.225f, 1e-4f);
+
 	return true;
 }
 
@@ -123,9 +134,105 @@ bool FWanzerHeightfieldDynamicMeshTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Low book classified as Autostep"), bHasAutostep);
 		TestTrue(TEXT("Box stack classified as MantleBoost"), bHasMantle);
 		TestTrue(TEXT("Tall mug classified as TooHigh"), bHasTooHigh);
+
+		// Verify live depth frame -> unprojection -> 2.5D heightfield rebuild pipeline
+		FWanzerDepthFrame SynthFrame = SceneActor->DesktopARProvider->GenerateSyntheticTabletopDepth(128, 96);
+		FWanzerCameraIntrinsics Intrinsics;
+		Intrinsics.Width = 128;
+		Intrinsics.Height = 96;
+		Intrinsics.Fx = 110.0f;
+		Intrinsics.Fy = 110.0f;
+		Intrinsics.Cx = 64.0f;
+		Intrinsics.Cy = 48.0f;
+		const FTransform CamTf(FRotator(-32.0, 90.0, 0.0), FVector(0.0, -115.0, 78.0));
+
+		SceneActor->RequestTabletopPlaneCalibration();
+		const bool bUpdated = SceneActor->UpdateFromDepthFrame(SynthFrame, Intrinsics, CamTf);
+		TestTrue(TEXT("Live depth frame updates SceneMeshActor"), bUpdated);
+		TestEqual(TEXT("Live depth heightfield triangle count"), SceneActor->GetMeshTriangleCount(), 6144);
 	}
 
 	TestWorld->DestroyWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWanzerNNEDepthInferenceTest,
+	"WanzerAR.M1.NNEDepthModelInference",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWanzerNNEDepthInferenceTest::RunTest(const FString& Parameters)
+{
+	UNNEModelData* ModelData = LoadObject<UNNEModelData>(
+		nullptr, TEXT("/Game/AI/Models/DA2_Metric_Indoor_Small_FP16.DA2_Metric_Indoor_Small_FP16"));
+	if (!ModelData)
+	{
+		ModelData = LoadObject<UNNEModelData>(
+			nullptr, TEXT("/Game/AI/Models/DA2_Metric_Indoor_Small.DA2_Metric_Indoor_Small"));
+	}
+	if (!ModelData)
+	{
+		AddInfo(TEXT("DA2_Metric_Indoor_Small_FP16 not imported yet (run tools/setup_depth_model.py & import_depth_model_ue.py); skipping live NNE inference test."));
+		return true;
+	}
+
+	UWanzerDesktopARProvider* Provider = NewObject<UWanzerDesktopARProvider>();
+	Provider->DepthModelData = ModelData;
+	const bool bInitOk = Provider->InitializeDepthModel();
+	TestTrue(TEXT("NNE depth model initialized"), bInitOk);
+	if (!bInitOk)
+	{
+		return false;
+	}
+
+	const FIntPoint Res = Provider->GetModelInputResolution();
+	AddInfo(FString::Printf(TEXT("Active NNE Runtime: %s (%dx%d)"), *Provider->GetActiveNNERuntimeName(), Res.X, Res.Y));
+
+	// Synthesize a tabletop-like RGB gradient frame (darker top wall, warmer bright desk below)
+	TArray<FColor> TestPixels;
+	TestPixels.SetNumUninitialized(Res.X * Res.Y);
+	for (int32 y = 0; y < Res.Y; ++y)
+	{
+		const uint8 Lum = static_cast<uint8>(40 + (180 * y) / FMath::Max(Res.Y - 1, 1));
+		for (int32 x = 0; x < Res.X; ++x)
+		{
+			TestPixels[y * Res.X + x] = FColor(Lum, static_cast<uint8>(Lum * 0.9f), static_cast<uint8>(Lum * 0.8f), 255);
+		}
+	}
+
+	FWanzerDepthFrame OutFrame;
+	float WarmupMs = 0.0f;
+	const bool bInferOk = Provider->RunSynchronousDepthOnPixels(TestPixels, Res.X, Res.Y, OutFrame, WarmupMs);
+	TestTrue(TEXT("Synchronous NNE depth inference succeeded"), bInferOk);
+	TestEqual(TEXT("Output depth pixel count"), OutFrame.DepthMeters.Num(), Res.X * Res.Y);
+
+	// Measure steady-state warm inference latency after DirectML first-run graph compilation
+	float WarmSumMs = 0.0f;
+	constexpr int32 WarmIters = 3;
+	for (int32 Iter = 0; Iter < WarmIters; ++Iter)
+	{
+		float IterMs = 0.0f;
+		Provider->RunSynchronousDepthOnPixels(TestPixels, Res.X, Res.Y, OutFrame, IterMs);
+		WarmSumMs += IterMs;
+	}
+	const float AvgWarmMs = WarmSumMs / static_cast<float>(WarmIters);
+
+	float MinD = 999.0f, MaxD = 0.0f;
+	int32 ValidCount = 0;
+	for (float D : OutFrame.DepthMeters)
+	{
+		if (D > 0.0f)
+		{
+			MinD = FMath::Min(MinD, D);
+			MaxD = FMath::Max(MaxD, D);
+			++ValidCount;
+		}
+	}
+	TestTrue(TEXT("Majority of output depth pixels are valid metric meters"), ValidCount > (Res.X * Res.Y) / 2);
+	TestTrue(TEXT("Output metric depth within indoor range (0.05m..15m)"), MinD >= 0.05f && MaxD <= 15.0f);
+	AddInfo(FString::Printf(TEXT("NNE Inference on %s: warmup=%.1f ms | steady_avg=%.2f ms (%.1f Hz) | Valid=%d/%d | Range=[%.3f m, %.3f m]"),
+		*Provider->GetActiveNNERuntimeName(), WarmupMs, AvgWarmMs, 1000.0f / FMath::Max(AvgWarmMs, 0.1f), ValidCount, Res.X * Res.Y, MinD, MaxD));
+
 	return true;
 }
 
