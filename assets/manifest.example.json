@@ -1,0 +1,49 @@
+{
+  "$comment": "Copy to assets/manifest.json (gitignored) and point sourceRoot to your local LeftAlive-Remake checkout.",
+  "sourceRoot": "E:/Games/LeftAlive/LeftAlive-Remake/web/assets",
+  "blenderRoot": "E:/Games/LeftAlive/LeftAlive-Remake/blender",
+  "defaultMech": "wap002",
+  "mechs": {
+    "wap001": {
+      "label": "Wanzer Type-01 (wap001)",
+      "glbMeshopt": "wap001.meshopt.glb",
+      "glbPlain": "wap001.glb",
+      "usdz": "local/usdz/wap001.usdz",
+      "nativeHeightMeters": 9.3,
+      "joints": 126,
+      "clips": 110
+    },
+    "wap002": {
+      "label": "Wanzer Type-02 (wap002)",
+      "glbMeshopt": "wap002.meshopt.glb",
+      "glbPlain": "wap002.glb",
+      "usdz": "local/usdz/wap002.usdz",
+      "nativeHeightMeters": 9.3,
+      "joints": 131,
+      "clips": 110
+    },
+    "wap004": {
+      "label": "Wanzer Type-04 (wap004 - Airborne/Jump Donor)",
+      "glbMeshopt": "wap004.meshopt.glb",
+      "glbPlain": "wap004.glb",
+      "usdz": "local/usdz/wap004.usdz",
+      "nativeHeightMeters": 9.3,
+      "joints": 138,
+      "clips": 77
+    }
+  },
+  "scalePresets": {
+    "tabletop": {
+      "label": "桌面比例 (~23 cm)",
+      "arScale": 0.025
+    },
+    "room": {
+      "label": "室内比例 (~1.2 m)",
+      "arScale": 0.13
+    },
+    "outdoor": {
+      "label": "1:1 真实机甲比例 (~9.3 m)",
+      "arScale": 1.0
+    }
+  }
+}

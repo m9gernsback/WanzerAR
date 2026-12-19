@@ -1,0 +1,72 @@
+# Copyrighted / derived game assets (mount locally via assets/manifest.json)
+*.glb
+*.gltf
+*.bin
+*.blend
+*.blend1
+*.usdz
+*.usd
+*.usdc
+*.obj
+*.mtl
+*.dds
+assets/manifest.json
+assets/local/
+
+# AI model weights & caches
+models/
+weights/
+*.safetensors
+*.onnx
+*.engine
+*.pt
+*.pth
+*.gguf
+*.mlpackage
+*.mlmodelc
+
+# Recorded AR / video eval datasets
+datasets/
+recordings/
+*.mp4
+*.mov
+*.mkv
+*.ply
+
+# Node / TypeScript / Web
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Rust / Tauri
+target/
+
+# macOS / iOS / Xcode
+.DS_Store
+DerivedData/
+*.xcarchive
+*.ipa
+*.xcuserstate
+xcuserdata/
+.swiftpm/
+
+# Env & local secrets
+.env
+.env.local
+*.local.yaml
+*.local.json
+
+# Logs
+*.log
+logs/

@@ -1,0 +1,314 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wanzer-ar.local/schemas/protocol.schema.json",
+  "title": "WanzerAR Client-Brain Wire Protocol",
+  "description": "Single source of truth for WebSocket JSON control messages exchanged between AR Clients (Windows/macOS/iOS) and the Embodied Brain Server.",
+  "type": "object",
+  "required": ["protocolVersion", "type", "msgId", "timestampMs", "payload"],
+  "properties": {
+    "protocolVersion": {
+      "type": "string",
+      "const": "0.1.0"
+    },
+    "msgId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "timestampMs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "session_hello",
+        "session_ack",
+        "wanzer_state",
+        "scene_graph_update",
+        "user_command",
+        "skill_plan",
+        "skill_feedback",
+        "vla_action_chunk",
+        "heartbeat"
+      ]
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "session_hello" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/SessionHelloPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "session_ack" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/SessionAckPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "wanzer_state" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/WanzerStatePayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "scene_graph_update" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/SceneGraphPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "user_command" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/UserCommandPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "skill_plan" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/SkillPlanPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "skill_feedback" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/SkillFeedbackPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "vla_action_chunk" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/VlaActionChunkPayload" } } }
+    }
+  ],
+  "$defs": {
+    "Vec3": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "BBox3D": {
+      "type": "object",
+      "required": ["min", "max"],
+      "properties": {
+        "min": { "$ref": "#/$defs/Vec3" },
+        "max": { "$ref": "#/$defs/Vec3" }
+      },
+      "additionalProperties": false
+    },
+    "Ray3D": {
+      "type": "object",
+      "required": ["origin", "direction"],
+      "properties": {
+        "origin": { "$ref": "#/$defs/Vec3" },
+        "direction": { "$ref": "#/$defs/Vec3" }
+      },
+      "additionalProperties": false
+    },
+    "SessionHelloPayload": {
+      "type": "object",
+      "required": ["platform", "mechId", "arScale", "capabilities"],
+      "properties": {
+        "platform": { "type": "string", "enum": ["windows", "macos", "ios", "headless"] },
+        "mechId": { "type": "string", "enum": ["wap001", "wap002", "wap004"] },
+        "arScale": { "type": "number", "minimum": 0.01, "maximum": 2.0 },
+        "capabilities": {
+          "type": "object",
+          "required": ["hasLidarDepth", "hasNativeVio", "hasSceneMesh"],
+          "properties": {
+            "hasLidarDepth": { "type": "boolean" },
+            "hasNativeVio": { "type": "boolean" },
+            "hasSceneMesh": { "type": "boolean" }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionAckPayload": {
+      "type": "object",
+      "required": ["sessionId", "activeDepthBackend", "activePlannerBackend", "recommendedKeyframeHz"],
+      "properties": {
+        "sessionId": { "type": "string" },
+        "activeDepthBackend": { "type": "string" },
+        "activePlannerBackend": { "type": "string" },
+        "recommendedKeyframeHz": { "type": "number", "minimum": 0.5, "maximum": 30 }
+      },
+      "additionalProperties": false
+    },
+    "WanzerStatePayload": {
+      "type": "object",
+      "required": ["position", "yaw", "arScale", "heightMeters", "grounded", "stance"],
+      "properties": {
+        "position": { "$ref": "#/$defs/Vec3" },
+        "yaw": { "type": "number" },
+        "arScale": { "type": "number", "exclusiveMinimum": 0 },
+        "heightMeters": { "type": "number", "exclusiveMinimum": 0 },
+        "grounded": { "type": "boolean" },
+        "stance": {
+          "type": "string",
+          "enum": ["idle", "walking", "dashing", "climbing", "in_cover", "attacking", "guarding", "staggered"]
+        },
+        "activeSkillId": { "type": ["string", "null"] },
+        "resources": {
+          "type": "object",
+          "properties": {
+            "hp": { "type": "number" },
+            "boost": { "type": "number" },
+            "heat": { "type": "number" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "SceneObject": {
+      "type": "object",
+      "required": ["id", "label", "bbox3d", "centroid", "topSurfaceY", "confidence", "affordances"],
+      "properties": {
+        "id": { "type": "string" },
+        "somId": { "type": "string" },
+        "label": { "type": "string" },
+        "bbox3d": { "$ref": "#/$defs/BBox3D" },
+        "centroid": { "$ref": "#/$defs/Vec3" },
+        "topSurfaceY": { "type": "number" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "affordances": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["walkable", "climbable", "cover", "obstacle", "target"]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "LedgeAnchor": {
+      "type": "object",
+      "required": ["id", "start", "end", "normal", "topY", "bottomY", "heightRatioH"],
+      "properties": {
+        "id": { "type": "string" },
+        "objectId": { "type": ["string", "null"] },
+        "start": { "$ref": "#/$defs/Vec3" },
+        "end": { "$ref": "#/$defs/Vec3" },
+        "normal": { "$ref": "#/$defs/Vec3" },
+        "topY": { "type": "number" },
+        "bottomY": { "type": "number" },
+        "heightRatioH": { "type": "number", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "SceneGraphPayload": {
+      "type": "object",
+      "required": ["revision", "floorY", "objects", "ledges"],
+      "properties": {
+        "revision": { "type": "integer", "minimum": 0 },
+        "floorY": { "type": "number" },
+        "objects": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SceneObject" }
+        },
+        "ledges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LedgeAnchor" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "UserCommandPayload": {
+      "type": "object",
+      "required": ["commandId", "text"],
+      "properties": {
+        "commandId": { "type": "string" },
+        "text": { "type": "string", "minLength": 1 },
+        "pointingRay": {
+          "oneOf": [{ "$ref": "#/$defs/Ray3D" }, { "type": "null" }]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["normal", "interrupt"],
+          "default": "normal"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SkillDirective": {
+      "type": "object",
+      "required": ["skillId", "skill", "params"],
+      "properties": {
+        "skillId": { "type": "string" },
+        "skill": {
+          "type": "string",
+          "enum": [
+            "navigate_to",
+            "climb_ledge",
+            "take_cover",
+            "attack_target",
+            "defend",
+            "interact_pickup",
+            "patrol",
+            "stop"
+          ]
+        },
+        "params": { "type": "object" },
+        "timeoutSec": { "type": "number", "exclusiveMinimum": 0, "default": 15 },
+        "onFailure": { "type": "string", "enum": ["replan", "skip", "abort"], "default": "replan" }
+      },
+      "additionalProperties": false
+    },
+    "SkillPlanPayload": {
+      "type": "object",
+      "required": ["planId", "commandId", "reasoningSummary", "replaceQueue", "steps"],
+      "properties": {
+        "planId": { "type": "string" },
+        "commandId": { "type": "string" },
+        "reasoningSummary": { "type": "string" },
+        "replaceQueue": { "type": "boolean" },
+        "steps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SkillDirective" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SkillFeedbackPayload": {
+      "type": "object",
+      "required": ["planId", "skillId", "status"],
+      "properties": {
+        "planId": { "type": "string" },
+        "skillId": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["started", "running", "succeeded", "failed", "cancelled"]
+        },
+        "progress": { "type": "number", "minimum": 0, "maximum": 1 },
+        "failureCode": {
+          "type": ["string", "null"],
+          "enum": [
+            "PATH_BLOCKED",
+            "TARGET_UNREACHABLE",
+            "LEDGE_TOO_HIGH",
+            "TARGET_LOST",
+            "TIMEOUT",
+            "PHYSICS_STUCK",
+            "INTERRUPTED",
+            null
+          ]
+        },
+        "detail": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "VlaActionChunkPayload": {
+      "type": "object",
+      "required": ["chunkId", "horizonSteps", "rateHz", "controlSpace", "actions"],
+      "properties": {
+        "chunkId": { "type": "string" },
+        "horizonSteps": { "type": "integer", "minimum": 1 },
+        "rateHz": { "type": "number", "exclusiveMinimum": 0 },
+        "controlSpace": {
+          "type": "string",
+          "enum": ["root_vel_and_ee", "joint_targets"]
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "type": "number" }
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
