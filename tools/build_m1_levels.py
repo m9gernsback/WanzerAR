@@ -28,35 +28,55 @@ def get_level_subsystems():
 
 
 def build_studio_lighting(actor_sub):
-    # Key Directional Light (warm military daylight matching reference hero render)
-    key = actor_sub.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 500), unreal.Rotator(-42, -38, 0))
+    # Key Directional Light (front-3/4 warm studio daylight matching Zenith hero render)
+    key = actor_sub.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 500), unreal.Rotator(-35, -168, 0))
     key.set_actor_label("KeyLight_Sun")
     key_comp = key.get_component_by_class(unreal.DirectionalLightComponent)
     key_comp.set_editor_property("intensity", 4.5)
-    key_comp.set_editor_property("light_color", unreal.Color(255, 246, 232, 255))
+    key_comp.set_editor_property("light_color", unreal.Color(255, 250, 242, 255))
     key_comp.set_editor_property("cast_shadows", True)
+    key_comp.set_editor_property("forward_shading_priority", 1)
     key_comp.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
 
-    # Cool Rim / Fill Light to catch gunmetal joints & bronze shoulder rings
-    rim = actor_sub.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 400), unreal.Rotator(-20, 145, 0))
-    rim.set_actor_label("RimLight_CoolFill")
-    rim_comp = rim.get_component_by_class(unreal.DirectionalLightComponent)
-    rim_comp.set_editor_property("intensity", 1.4)
-    rim_comp.set_editor_property("light_color", unreal.Color(195, 218, 255, 255))
+    # Neutral Fill/Rim PointLight (avoids dual DirectionalLight forward-shading conflict warning)
+    rim = actor_sub.spawn_actor_from_class(unreal.PointLight, unreal.Vector(140, -140, 120), unreal.Rotator(0, 0, 0))
+    rim.set_actor_label("Studio_RimPointLight")
+    rim_comp = rim.get_component_by_class(unreal.PointLightComponent)
+    rim_comp.set_editor_property("intensity_units", unreal.LightUnits.UNITLESS)
+    rim_comp.set_editor_property("intensity", 14.0)
+    rim_comp.set_editor_property("attenuation_radius", 1200.0)
+    rim_comp.set_editor_property("light_color", unreal.Color(235, 240, 255, 255))
     rim_comp.set_editor_property("cast_shadows", False)
-    rim_comp.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
 
-    # SkyLight IBL (real-time capture so metallic gunmetal & bronze shoulders reflect properly)
+    # Neutral Studio Cubemap SkyLight IBL (prevents outdoor blue sky tint on gunmetal joints)
     sky = actor_sub.spawn_actor_from_class(unreal.SkyLight, unreal.Vector(0, 0, 600), unreal.Rotator(0, 0, 0))
     sky.set_actor_label("Studio_SkyLight_IBL")
     sky_comp = sky.get_component_by_class(unreal.SkyLightComponent)
+    sky_comp.set_editor_property("real_time_capture", False)
+    sky_comp.set_editor_property("source_type", unreal.SkyLightSourceType.SLS_SPECIFIED_CUBEMAP)
+    cube = unreal.EditorAssetLibrary.load_asset("/Engine/EditorMaterials/AssetViewer/EpicQuadPanorama_CC+EV1")
+    if cube:
+        sky_comp.set_editor_property("cubemap", cube)
     sky_comp.set_editor_property("intensity", 1.35)
-    sky_comp.set_editor_property("real_time_capture", True)
+    sky_comp.set_editor_property("light_color", unreal.Color(255, 252, 246, 255))
     sky_comp.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
 
-    # SkyAtmosphere so real-time SkyLight has a clean physical studio sky dome
-    atmo = actor_sub.spawn_actor_from_class(unreal.SkyAtmosphere, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0))
-    atmo.set_actor_label("Studio_SkyAtmosphere")
+    # Unbound PostProcessVolume locking studio exposure & crisp emissive bloom
+    ppv = actor_sub.spawn_actor_from_class(unreal.PostProcessVolume, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0))
+    ppv.set_actor_label("Studio_PostProcess")
+    ppv.set_editor_property("unbound", True)
+    s = ppv.get_editor_property("settings")
+    s.set_editor_property("override_auto_exposure_min_brightness", True)
+    s.set_editor_property("override_auto_exposure_max_brightness", True)
+    s.set_editor_property("override_auto_exposure_bias", True)
+    s.set_editor_property("auto_exposure_min_brightness", 1.0)
+    s.set_editor_property("auto_exposure_max_brightness", 1.0)
+    s.set_editor_property("auto_exposure_bias", 0.65)
+    s.set_editor_property("override_bloom_intensity", True)
+    s.set_editor_property("override_bloom_threshold", True)
+    s.set_editor_property("bloom_intensity", 0.35)
+    s.set_editor_property("bloom_threshold", 1.5)
+    ppv.set_editor_property("settings", s)
 
 
 def build_lookdev_level():

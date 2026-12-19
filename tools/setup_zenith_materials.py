@@ -142,7 +142,8 @@ def build_wanzer_master_material():
     mat = create_or_reset_material(PROJECT_MATS_DIR, "M_Wanzer_Master")
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
-    mat.set_editor_property("two_sided", False)
+    # Zenith HW2 has 44.2% open single-sided armor shell edges & matches Blender/glTF doubleSided=true
+    mat.set_editor_property("two_sided", True)
     mat.set_editor_property("used_with_skeletal_mesh", True)
 
     # --- Texture Parameters ---
@@ -179,7 +180,7 @@ def build_wanzer_master_material():
     # --- BaseColor: BaseColorMap * BaseColorTint * Lerp(1.0, AO.R, AOAlbedoStrength) ---
     base_tint = add_expr(mat, unreal.MaterialExpressionVectorParameter, -640, -560)
     base_tint.set_editor_property("parameter_name", "BaseColorTint")
-    base_tint.set_editor_property("default_value", unreal.LinearColor(1.0, 1.0, 1.0, 1.0))
+    base_tint.set_editor_property("default_value", unreal.LinearColor(1.08, 1.05, 0.98, 1.0))
 
     mul_tint = add_expr(mat, unreal.MaterialExpressionMultiply, -420, -440)
     connect(tex_base, "RGB", mul_tint, "A")
@@ -190,7 +191,7 @@ def build_wanzer_master_material():
 
     ao_albedo_str = add_expr(mat, unreal.MaterialExpressionScalarParameter, -640, -140)
     ao_albedo_str.set_editor_property("parameter_name", "AOAlbedoStrength")
-    ao_albedo_str.set_editor_property("default_value", 0.65)
+    ao_albedo_str.set_editor_property("default_value", 0.22)
 
     lerp_ao_albedo = add_expr(mat, unreal.MaterialExpressionLinearInterpolate, -420, -200)
     connect(const_one, "", lerp_ao_albedo, "A")
@@ -205,7 +206,7 @@ def build_wanzer_master_material():
     # --- Ambient Occlusion: Lerp(1.0, AO.R, AOIndirectStrength) ---
     ao_ind_str = add_expr(mat, unreal.MaterialExpressionScalarParameter, -640, -20)
     ao_ind_str.set_editor_property("parameter_name", "AOIndirectStrength")
-    ao_ind_str.set_editor_property("default_value", 0.75)
+    ao_ind_str.set_editor_property("default_value", 0.45)
 
     lerp_ao_ind = add_expr(mat, unreal.MaterialExpressionLinearInterpolate, -320, -40)
     connect(const_one, "", lerp_ao_ind, "A")
@@ -213,16 +214,16 @@ def build_wanzer_master_material():
     connect(ao_ind_str, "", lerp_ao_ind, "Alpha")
     connect_prop(lerp_ao_ind, "", mat, unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
 
-    # --- Roughness: Lerp(RoughnessMax=0.88, RoughnessMin=0.36, SMAL.R) ---
+    # --- Roughness: Lerp(RoughnessMax=0.86, RoughnessMin=0.34, SMAL.R) ---
     # Left Alive _smal.R encodes smoothness/gloss; inverting via Lerp(Max, Min, R)
-    # yields matte desert armor (~0.82) and satin bare-metal joints/bronze rings (~0.38).
+    # yields matte desert armor (~0.80) and satin bare-metal joints/bronze rings (~0.36).
     rough_max = add_expr(mat, unreal.MaterialExpressionScalarParameter, -640, 120)
     rough_max.set_editor_property("parameter_name", "RoughnessMax")
-    rough_max.set_editor_property("default_value", 0.88)
+    rough_max.set_editor_property("default_value", 0.86)
 
     rough_min = add_expr(mat, unreal.MaterialExpressionScalarParameter, -640, 200)
     rough_min.set_editor_property("parameter_name", "RoughnessMin")
-    rough_min.set_editor_property("default_value", 0.36)
+    rough_min.set_editor_property("default_value", 0.34)
 
     lerp_rough = add_expr(mat, unreal.MaterialExpressionLinearInterpolate, -320, 160)
     connect(rough_max, "", lerp_rough, "A")
@@ -233,7 +234,7 @@ def build_wanzer_master_material():
     # --- Metallic: Saturate(SMAL.G * MetallicScale) ---
     met_scale = add_expr(mat, unreal.MaterialExpressionScalarParameter, -640, 320)
     met_scale.set_editor_property("parameter_name", "MetallicScale")
-    met_scale.set_editor_property("default_value", 0.62)
+    met_scale.set_editor_property("default_value", 0.55)
 
     mul_met = add_expr(mat, unreal.MaterialExpressionMultiply, -420, 300)
     connect(tex_smal, "G", mul_met, "A")
@@ -526,7 +527,7 @@ def create_zenith_material_instances(master_mat, textures):
                 mi, "EmissiveMap", textures[f"{part_key}_e"]
             )
             unreal.MaterialEditingLibrary.set_material_instance_scalar_parameter_value(
-                mi, "EmissiveStrength", 2.5
+                mi, "EmissiveStrength", 4.5
             )
         else:
             unreal.MaterialEditingLibrary.set_material_instance_scalar_parameter_value(
