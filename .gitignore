@@ -19,7 +19,8 @@ ue/*.xcodeproj/
 *.pdb
 *.obj
 
-# Copyrighted / derived LEFT ALIVE game assets (import locally via tools/scripts & manifest)
+# Intermediate / raw LEFT ALIVE source exports (UE imported .uasset files under
+# ue/Content/Wanzer/Imported/ are intentionally committed in this private repo)
 *.glb
 *.gltf
 *.fbx
@@ -30,7 +31,6 @@ ue/*.xcodeproj/
 *.usdc
 *.dds
 *.tga
-ue/Content/Wanzer/Imported/
 assets/manifest.json
 assets/local/
 
