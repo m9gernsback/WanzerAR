@@ -26,25 +26,36 @@
 
 ---
 
-## M2 — 具身大脑与 VLM 闭环控制（Embodied AI MVP）
+## M2 — 具身大脑、完整 Locomotion AnimBP 与 VLM 闭环控制（Embodied AI MVP）
+- [ ] **完整 Locomotion `ABP_Zenith_HW2`（40 段 `AnimSequence`，替换 M1 SingleNode 兜底）**：
+  - **助推滑步与斜向 Dash 链（10 段）**：接通 `wap_IDO_dash_st → dash_lp → dash_pre_ed / dash_ed`；利用 `wap_IDO_dash_L_st / L_ed` 与 `wap_IDO_dash_swing_L_lp / R_lp` 按速度-朝向夹角驱动左右斜向漂移 BlendSpace，高速停稳衔接轮滑制动 `wap_IDO_dash_roller[_L]_ed`
+  - **步态起停、后退与转向链（17 段）**：前进三段（`walk_f0_R → walk_f1_L/R → walk_f2_L/R`）、锁定目标后撤三段（`walk_b0_L → walk_b1_L/R → walk_b2_L/R`）以及行进/原地转向（`walk_turn0/90/180_L/R`、`turn_around`）
+  - **四向微步与基础交互（13 段）**：`wap_IDO_step_F/B/L/R`（精准贴边与近距对位）、`wap_IDO_wait_lp / wait_sit_lp`（`stop` 待机/蹲坐）、`wap_BTN_pickup_L/R_st/ed`（`interact_pickup` 拾取）、`wap_BTN_wap_in_ed`（AR 桌面放置启动演出），以及 `wap_IDO_landing` / `wap_IDO_ik_foot` 预接入
 - [ ] **UE ↔ Brain WebSocket 协议打通**：实现 `UWanzerBrainClientSubsystem`（控制通道 + 二进制 RGB-D 关键帧通道 + 断线保护 + UMG 思维链/指令输入框）
 - [ ] **3D Scene Graph + Set-of-Mark（SoM）**：`brain/` 结合开放词汇 Grounding（Qwen3-VL / Grounded-SAM2）与 UE 上传的深度帧反投影生成 3D 物体节点（`walkable`/`climbable`/`cover`/`target`）
 - [ ] **System 2 Planner（可插拔后端）**：打通本地 RTX 5080 `Qwen3-VL-8B`（OpenAI 兼容接口 / vLLM / Ollama）与云端 VLM API 切换
 - [ ] **UE `StateTree` 技能闭环与重规划**：输入自然语言指令（如“绕过杯子走到键盘旁边，然后朝那个玩偶开肩炮”），UE 顺序执行 `SkillPlan`；途中伸手挡路时客户端回报 `PATH_BLOCKED` 触发大脑自动重规划
 
-**DoD**：在 5 段固定录制视频（L2 Replay Benchmark）上，10 条标准指令端到端任务成功率 ≥ 80%，VLM 推理期间 UE 客户端渲染稳定 60 FPS 无卡顿。
+**DoD**：`ABP_Zenith_HW2` 在步行起停、后撤、转身、斜向 Dash 与微步对位中全程零滑步且无硬切；在 5 段固定录制视频（L2 Replay Benchmark）上，10 条标准指令端到端任务成功率 ≥ 80%，VLM 推理期间 UE 客户端渲染稳定 60 FPS 无卡顿。
 
 ---
 
-## M3 — Control Rig 攀爬（Climb/Mantle）、掩体与 Niagara 战斗交互
+## M3 — Control Rig 攀爬（Climb/Mantle）、战斗 AimOffset、掩体与 AR 物理反馈
 - [ ] **Svarog (`wap004`) 跳跃动画重定向**：通过 UE `IKRig` / `IKRetargeter` 将 `wap_IDO_jump_*` 重定向至 Zenith 骨架
 - [ ] **三级攀爬系统**：
-  - `≤ 0.25 H`：Autostep + Control Rig Foot Placement IK 贴地抬脚
-  - `0.25 H ~ 1.2 H`：自动提取 `LedgeAnchor` 与动态 NavLink → **Motion Warping + Control Rig FBIK 双手抓缘 + 背部 Niagara 喷射跃升 + `IDO_landing` 着陆**
+  - `≤ 0.25 H`：Autostep + Control Rig Foot Placement IK 贴地抬脚（结合 `wap_IDO_ik_foot` 基准）
+  - `0.25 H ~ 1.2 H`：自动提取 `LedgeAnchor` 与动态 NavLink → **Motion Warping + Control Rig FBIK 双手抓缘 + 背部 Niagara 喷射跃升 + `wap_IDO_landing` 着陆**
   - `> 1.2 H`：多级跳板路径搜索与超限智能拒答
-- [ ] **掩体与物理级 AR 战斗特效**：`take_cover` 障碍背面隐蔽探头；AnimBP 上下身 61/70 骨骼分层实现移动瞄准；多武器（机枪/肩炮/双炮/轨炮/近战打桩机）命中真实深度网格法线触发 **Niagara 碰撞火花 + DBuffer 灼痕 Decal + 空间音效**
+- [ ] **战斗分层、原生 AimOffset 与掩体防御（46 段 `AnimSequence`）**：
+  - **上下身 61/70 骨骼分层 + 原生 AimOffset**：基于 `wap_ATK_shot_hand_downup` / `rightleft`、`wap_ATK_bothshot_atk_downup`、`wap_ATK_railgun_downup` 构建 UE AimOffset，实现移动/斜向 Dash 中实时瞄准 3D 目标
+  - **全远程与近战/冲刺近战蒙太奇（37 段，含上述 4 段 AimOffset）**：接入单手速射（`ATK_shot_*`）、肩炮（`ATK_shoulder_*`）、双炮齐射（`ATK_bothshot_*`）、轨炮（`ATK_railgun_*`）以及徒手/打桩机/电击棒的常规与冲刺近战链（`ATK_strike[_pile|_rod][_dash|_hit]_L/R`、`ATK_tackle_ed`）
+  - **掩体与举盾（9 段）**：`take_cover` 障碍背面隐蔽探头与左右滑移（`wap_CVR_move_L/R_st/lp/ed`）及 `defend` 举盾（`wap_DEF_hand_st/lp/ed`）
+  - **物理级 AR 战斗特效**：武器射线命中真实深度网格法线触发 **Niagara 碰撞火花 + DBuffer 灼痕 Decal + 空间音效**
+- [ ] **AR 现实物理交互与受击反馈系统（24 段 `AnimSequence`）**：
+  - **动态障碍撞击与受击硬直**：冲刺中遇人手/物体突发阻挡触发 `wap_DMG_wall_F/B`；支持轻击退/头部受击（`DMG_knockback_small_F/B`、`DMG_S_head`）、冲撞受击（`DMG_tackle_F/B_st/lp/ed`）与 EMP 瘫痪演出（`DMG_EMP_st/lp/ed`）
+  - **部位破损与战损残缺态**：接入 `DMG_break_hand_L/R` / `break_leg`、`DMG_defect_body/hand_L/hand_R/leg` 叠加层与 `DMG_destroy_F / F_air / PC_F` 击毁演出
 
-**DoD**：在真实桌面上用自然语言完成“爬上书堆/收纳盒 → 在物体后隐蔽 → 用肩炮/轨炮攻击指定目标 → 跳下返回”连续复合演示。
+**DoD**：全部 110 段 Zenith 原生动画在 `ABP_Zenith_HW2` 状态机与蒙太奇槽位均有清晰调用路径；在真实桌面上用自然语言完成“斜向滑步绕障 → 爬上书堆/收纳盒 → 在物体后掩体探头 → 移动瞄准用肩炮/轨炮或冲刺近战攻击指定目标 → 跳下返回”连续复合演示。
 
 ---
 

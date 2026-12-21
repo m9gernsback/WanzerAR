@@ -86,23 +86,29 @@ UE 5.9 工程内部屏蔽平台差异，向上游统一输出 **相机背景纹�
 
 ## 4. UE 5.9 内 Zenith 关键具身技能实现
 
-### 4.1 避障与动态导航（`navigate_to`）
+### 4.1 避障、动态导航与全量 Locomotion `ABP_Zenith_HW2`（`navigate_to` / `patrol` / `interact_pickup` / `stop`）
 - 真实场景重建出的 `UDynamicMeshComponent` / ARKit Mesh 实时标记为 NavMesh 影响体，启用 **Runtime Dynamic Recast NavMesh**；
-- 路径跟随结合 `UCharacterMovementComponent`（或自定义机甲移动组件）与局部障碍预测（Capsule Sweep 检测动态手部/物体插入）；
-- 原生 In-Place 步行动画通过 **Stride Warping + Distance Matching** 按当前 `ARScale` 精确匹配移动速度，保证桌面比例（23 cm）和室内比例（1.2 m）下**严格零滑步**。
+- 路径跟随结合 `UCharacterMovementComponent` 与动态卡死重规划（`0.45 s` 进度监测 + 自动重算）；
+- **完整 Locomotion 状态机（40 段原生动画，M2 替换 M1 SingleNode 兜底）**：
+  - **步行起停与后撤（10 段）**：前进 `walk_f0_R → walk_f1_L/R → walk_f2_L/R` 与锁定目标后撤 `walk_b0_L → walk_b1_L/R → walk_b2_L/R`，配合 **Stride Warping + Distance Matching** 按 `ARScale` 精确匹配步幅，确保桌面比例（23 cm）和室内比例（1.2 m）下严格零滑步；
+  - **转向与四向微步（11 段）**：行进/原地转向（`walk_turn0/90/180_L/R`、`turn_around`）与四向微调步进（`step_F/B/L/R`，用于精准对位与贴齐攀爬边缘法线）；
+  - **助推滑步与斜向 Dash 链（10 段）**：标准起止 `dash_st → dash_lp → dash_pre_ed / dash_ed`、左斜向起止 `dash_L_st / L_ed`、**按速度与朝向夹角驱动的左右斜向漂移 BlendSpace**（`dash_swing_L_lp / R_lp`）以及轮滑急停制动（`dash_roller[_L]_ed`）；
+  - **待机、着陆与拾取入场（9 段）**：`wait_lp / wait_sit_lp`、`IDO_landing`、`IDO_ik_foot`、`BTN_pickup_L/R_st/ed`、`BTN_wap_in_ed`（AR 出场启动演出）。
 
 ### 4.2 攀爬与越障（`climb_ledge`）—— UE Control Rig + Motion Warping 方案
 针对障碍物高度（以 Zenith 当前有效身高 `H = 930cm * ARScale` 归一化）实施三级策略：
 
 | 高度区间 | 桌面比例 (`H≈23cm`) 实例 | UE 5.9 实现机制 |
 |---|---|---|
-| **低矮障碍** `≤ 0.25 H` | 手机、薄书、键盘边沿 | `MaxStepHeight = 0.25 * H` + **Control Rig Foot Placement IK**（射线检测真实高度场，动态抬脚与脚踝贴合坡面） |
+| **低矮障碍** `≤ 0.25 H` | 手机、薄书、键盘边沿 | `MaxStepHeight = 0.25 * H` + **Control Rig Foot Placement IK**（结合 `wap_IDO_ik_foot` 基准与高度场射线检测，动态抬脚与脚踝贴合坡面） |
 | **中高障碍攀爬** `0.25 H ~ 1.2 H` | 厚书堆、纸巾盒、音箱、收纳盒 | **机甲「抓缘 + 短距助推翻越（Thruster-Boost Mantle）」**：<br>1. 场景几何分析器在高度差 `[0.25H, 1.2H]` 且顶部平台宽度 ≥ `0.65H` 的边缘自动生成 `LedgeAnchor` 与动态 `NavLink`；<br>2. Zenith 走至边缘对齐法线，**Motion Warping** 将起跳/跃升根运动精准对齐到真实边缘与顶部落脚点（优先使用从 Svarog `wap004` 重定向的 `wap_IDO_jump_rise_*`，兜底 `wap_IDO_dash_st` + Niagara 背部喷射尾焰）；<br>3. 攀附阶段 **Control Rig Full-Body IK** 将 `J_L_wrist_304`、`J_R_wrist_204` 锁定在 `LedgeAnchor` 真实边缘两点，随骨盆质心平滑翻越；<br>4. 触顶切换 `wap_IDO_landing` 播放着陆缓冲与地面震尘粒子 |
 | **超高障碍** `> 1.2 H` | 显示器顶端、高隔板 | Dynamic NavMesh + Ledge NavLink 自动搜索多级跳板（桌面 → 书本 → 音箱 → 顶层）；若仍不可达则返回 `LEDGE_TOO_HIGH`，由 VLM 向用户解释原因 |
 
-### 4.3 掩体、多武器攻击与真实表面物理特效（`take_cover` / `attack_target` / `defend`）
-- **上下身分层**：在 Zenith `AnimBlueprint` 中使用 `Layered Blend Per Bone`（以 `J_chest` / `J_neck` / 双肩骨骼为界，严格划分上身 61 骨与下身 70 骨），实现移动/侧移中实时瞄准 3D 目标；
-- **多武器技能**：映射 Zenith 原生 `ATK_shot_comboatk_L/R`（速射）、`ATK_shoulder_*`（肩炮）、`ATK_bothshot_ready_*`（双炮齐射）、`ATK_railgun_*`（轨炮）、`ATK_strike[_pile|_rod]*`（近战突刺/打桩机/电击棒）与 `DEF_hand_*`（举盾）；
+### 4.3 掩体、战斗 AimOffset、AR 物理反馈与表面特效（`take_cover` / `attack_target` / `defend`，70 段原生动画）
+- **上下身分层与原生 AimOffset**：在 Zenith `AnimBlueprint` 中使用 `Layered Blend Per Bone`（以 `J_chest` / `J_neck` / 双肩骨骼为界，严格划分上身 61 骨与下身 70 骨），并直接使用原生 `ATK_shot_hand_downup / rightleft`、`ATK_bothshot_atk_downup`、`ATK_railgun_downup` 构建 UE AimOffset，实现步行与斜向 Dash 过程中实时瞄准 3D 目标；
+- **全武器与冲刺近战蒙太奇（37 段，含上述 4 段 AimOffset）**：映射 Zenith 原生单手速射（`ATK_shot_*`）、肩炮（`ATK_shoulder_*`）、双炮齐射（`ATK_bothshot_*`）、轨炮（`ATK_railgun_*`）及徒手/打桩机/电击棒的常规与冲刺近战（`ATK_strike[_pile|_rod][_dash|_hit]_L/R`、`ATK_tackle_ed`）；
+- **掩体与防御（9 段）**：`CVR_move_L/R_st/lp/ed`（贴障碍背面左右滑移探头）与 `DEF_hand_st/lp/ed`（举盾）；
+- **AR 现实物理受击与战损反馈（24 段）**：高速滑步遭遇人手/物体突发阻挡时触发 `DMG_wall_F/B`；配合 `DMG_knockback_small_F/B`、`DMG_S_head`、`DMG_tackle_F/B_*`、`DMG_EMP_*`、`DMG_break_*`、`DMG_defect_*` 与 `DMG_destroy_*` 构成完整的物理碰撞与战损演出层；
 - **真实表面交互 VFX**：武器射线与真实场景 `UDynamicMeshComponent` / ARKit Mesh 求交，命中点直接生成 **Niagara 碰撞火花粒子（沿真实深度法线反弹）+ DBuffer 临时灼痕贴花 + 空间音效**。
 
 ---
