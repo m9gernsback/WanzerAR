@@ -1,0 +1,113 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DataAsset.h"
+#include "WanzerInputConfigDataAsset.generated.h"
+
+class UInputAction;
+class UInputMappingContext;
+
+/**
+ * Data-driven Enhanced Input configuration for WanzerAR (Desktop / macOS / iOS).
+ *
+ * Splits bindings cleanly into 3 priority-layered UInputMappingContexts so:
+ * - Core actions can be remapped per-platform (e.g. IMC_Wanzer_Touch on iOS) with zero C++ edits.
+ * - Locomotion action shortcuts use native Enhanced Input 1D Modifiers & Chord Triggers (no IsInputKeyDown).
+ * - AR Debug shortcuts live in their own IMC and can be disabled cleanly in Shipping builds or UI modes.
+ */
+UCLASS(BlueprintType)
+class WANZERAR_API UWanzerInputConfigDataAsset : public UPrimaryDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	// --- Layered Mapping Contexts ---
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
+	TObjectPtr<UInputMappingContext> CoreMappingContext;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
+	int32 CoreMappingPriority = 0;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
+	TObjectPtr<UInputMappingContext> LocomotionActionsMappingContext;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
+	int32 LocomotionActionsMappingPriority = 5;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
+	TObjectPtr<UInputMappingContext> ARDebugMappingContext;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
+	int32 ARDebugMappingPriority = 10;
+
+	// --- Core Actions ---
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Core")
+	TObjectPtr<UInputAction> IA_Navigate;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Core")
+	TObjectPtr<UInputAction> IA_FaceLockNavigate;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Core")
+	TObjectPtr<UInputAction> IA_Dash;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Core")
+	TObjectPtr<UInputAction> IA_ScaleTabletop;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Core")
+	TObjectPtr<UInputAction> IA_ScaleRoom;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Core")
+	TObjectPtr<UInputAction> IA_ScaleOutdoor;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Core")
+	TObjectPtr<UInputAction> IA_ConnectBrain;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Core")
+	TObjectPtr<UInputAction> IA_ToggleCommandInput;
+
+	// --- Locomotion Test / Action Shortcuts ---
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Locomotion")
+	TObjectPtr<UInputAction> IA_ToggleSit;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Locomotion")
+	TObjectPtr<UInputAction> IA_Pickup;
+
+	/** Axis1D: -1 = Micro-Step Left, +1 = Micro-Step Right (blocked while IA_Dash chord is held). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Locomotion")
+	TObjectPtr<UInputAction> IA_MicroStepLateral;
+
+	/** Axis1D: -1 = Turn 90 Left, +1 = Turn 90 Right (chorded with IA_Dash). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Locomotion")
+	TObjectPtr<UInputAction> IA_TurnInPlace;
+
+	// --- AR Sandbox & Debug Actions ---
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|ARDebug")
+	TObjectPtr<UInputAction> IA_ToggleVideoReplay;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|ARDebug")
+	TObjectPtr<UInputAction> IA_StartWebcam;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|ARDebug")
+	TObjectPtr<UInputAction> IA_ToggleOcclusion;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|ARDebug")
+	TObjectPtr<UInputAction> IA_ToggleDebugHUD;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|ARDebug")
+	TObjectPtr<UInputAction> IA_CycleMeshMode;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|ARDebug")
+	TObjectPtr<UInputAction> IA_CalibratePlane;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|ARDebug")
+	TObjectPtr<UInputAction> IA_DemoCommand1;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|ARDebug")
+	TObjectPtr<UInputAction> IA_DemoCommand2;
+
+	/** Returns true when all 3 IMCs and all 20 InputActions are assigned. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Input")
+	bool IsComplete() const;
+
+	virtual FPrimaryAssetId GetPrimaryAssetId() const override;
+};

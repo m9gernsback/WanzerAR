@@ -12,6 +12,7 @@ public class WanzerAR : ModuleRules
 			"CoreUObject",
 			"Engine",
 			"InputCore",
+			"EnhancedInput",
 			"Json",
 			"JsonUtilities",
 			"WebSockets",
@@ -22,7 +23,11 @@ public class WanzerAR : ModuleRules
 			"GeometryFramework",
 			"NNE",
 			"RenderCore",
-			"RHI"
+			"RHI",
+			"ImageWrapper",
+			"Slate",
+			"SlateCore",
+			"UMG"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]

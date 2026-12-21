@@ -2,20 +2,137 @@
 #include "AR/WanzerSceneMeshActor.h"
 #include "AR/WanzerDesktopARProvider.h"
 #include "AR/WanzerARCameraRig.h"
+#include "Core/WanzerCoordConvert.h"
 #include "Mech/WanzerCharacter.h"
+#include "Mech/WanzerAnimInstance.h"
+#include "Network/WanzerBrainClientSubsystem.h"
+#include "Skills/WanzerSkillController.h"
+
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
 #include "Engine/Texture2D.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/SOverlay.h"
+#include "Widgets/Text/STextBlock.h"
+#include "Widgets/Input/SEditableTextBox.h"
+
+void AWanzerARHUD::BeginPlay()
+{
+	Super::BeginPlay();
+}
+
+void AWanzerARHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	DestroyCommandInputWidget();
+	Super::EndPlay(EndPlayReason);
+}
 
 void AWanzerARHUD::SetStatusToast(const FString& Message, float DurationSeconds)
 {
 	StatusToastMessage = Message;
 	const double NowSec = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	StatusToastExpireTimeSec = NowSec + static_cast<double>(FMath::Max(DurationSeconds, 0.5f));
+}
+
+void AWanzerARHUD::BuildCommandInputWidget()
+{
+	if (CommandBarRootWidget.IsValid() || !GEngine || !GEngine->GameViewport)
+	{
+		return;
+	}
+
+	TWeakObjectPtr<AWanzerARHUD> WeakThis(this);
+	CommandBarRootWidget =
+		SNew(SOverlay)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Bottom)
+		.Padding(FMargin(24.0f, 0.0f, 24.0f, 28.0f))
+		[
+			SNew(SBox)
+			.WidthOverride(680.0f)
+			[
+				SNew(SBorder)
+				.Padding(FMargin(12.0f, 8.0f))
+				.BorderBackgroundColor(FLinearColor(0.04f, 0.06f, 0.10f, 0.92f))
+				[
+					SAssignNew(CommandTextBox, SEditableTextBox)
+					.HintText(FText::FromString(TEXT("输入自然语言指令 (如: 绕过杯子走到右侧，然后开肩炮) — Enter 发送 / Esc 关闭")))
+					.OnTextCommitted_Lambda([WeakThis](const FText& Text, ETextCommit::Type CommitType)
+					{
+						if (AWanzerARHUD* Self = WeakThis.Get())
+						{
+							Self->HandleCommandTextCommitted(Text, CommitType);
+						}
+					})
+				]
+			]
+		];
+
+	GEngine->GameViewport->AddViewportWidgetContent(CommandBarRootWidget.ToSharedRef(), 50);
+}
+
+void AWanzerARHUD::DestroyCommandInputWidget()
+{
+	if (CommandBarRootWidget.IsValid() && GEngine && GEngine->GameViewport)
+	{
+		GEngine->GameViewport->RemoveViewportWidgetContent(CommandBarRootWidget.ToSharedRef());
+	}
+	CommandBarRootWidget.Reset();
+	CommandTextBox.Reset();
+	bCommandInputOpen = false;
+}
+
+void AWanzerARHUD::ToggleCommandInputBar()
+{
+	if (bCommandInputOpen)
+	{
+		DestroyCommandInputWidget();
+		if (APlayerController* PC = GetOwningPlayerController())
+		{
+			FInputModeGameAndUI Mode;
+			Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+			Mode.SetHideCursorDuringCapture(false);
+			PC->SetInputMode(Mode);
+		}
+		return;
+	}
+
+	BuildCommandInputWidget();
+	if (CommandTextBox.IsValid())
+	{
+		bCommandInputOpen = true;
+		CommandTextBox->SetText(FText::GetEmpty());
+		FSlateApplication::Get().SetKeyboardFocus(CommandTextBox);
+	}
+}
+
+void AWanzerARHUD::HandleCommandTextCommitted(const FText& InText, ETextCommit::Type CommitMethod)
+{
+	if (CommitMethod == ETextCommit::OnEnter)
+	{
+		const FString CmdText = InText.ToString().TrimStartAndEnd();
+		if (!CmdText.IsEmpty() && GetWorld() && GetWorld()->GetGameInstance())
+		{
+			if (UWanzerBrainClientSubsystem* Brain = GetWorld()->GetGameInstance()->GetSubsystem<UWanzerBrainClientSubsystem>())
+			{
+				Brain->SendUserCommand(CmdText);
+				SetStatusToast(FString::Printf(TEXT("已发送给 Brain: %s"), *CmdText), 3.5f);
+			}
+		}
+		DestroyCommandInputWidget();
+	}
+	else if (CommitMethod == ETextCommit::OnCleared)
+	{
+		DestroyCommandInputWidget();
+	}
 }
 
 void AWanzerARHUD::DrawHUD()
@@ -38,13 +155,17 @@ void AWanzerARHUD::DrawHUD()
 		UGameplayStatics::GetActorOfClass(GetWorld(), AWanzerCharacter::StaticClass()));
 	AWanzerARCameraRig* CamRig = Cast<AWanzerARCameraRig>(
 		UGameplayStatics::GetActorOfClass(GetWorld(), AWanzerARCameraRig::StaticClass()));
+	UWanzerBrainClientSubsystem* Brain = GetWorld()->GetGameInstance()
+		? GetWorld()->GetGameInstance()->GetSubsystem<UWanzerBrainClientSubsystem>()
+		: nullptr;
+	UWanzerSkillController* SkillCtrl = Wanzer ? Wanzer->SkillController.Get() : nullptr;
 
 	// Top-left telemetry card
 	const float PanelX = 16.0f;
 	const float PanelY = 16.0f;
-	const float PanelW = 470.0f;
-	const float PanelH = 196.0f;
-	DrawRect(FLinearColor(0.03f, 0.04f, 0.06f, 0.72f), PanelX, PanelY, PanelW, PanelH);
+	const float PanelW = 540.0f;
+	const float PanelH = 236.0f;
+	DrawRect(FLinearColor(0.03f, 0.04f, 0.06f, 0.76f), PanelX, PanelY, PanelW, PanelH);
 
 	const FLinearColor FpsColor = (Fps >= 55.0f)
 		? FLinearColor(0.25f, 0.95f, 0.45f)
@@ -55,7 +176,7 @@ void AWanzerARHUD::DrawHUD()
 	const float LineH = 19.0f;
 
 	DrawText(
-		FString::Printf(TEXT("WanzerAR M1 | Zenith HW2  [%.1f FPS / %.1f ms]"), Fps, SmoothedFrameTimeMs),
+		FString::Printf(TEXT("WanzerAR M2 | Zenith HW2  [%.1f FPS / %.1f ms]"), Fps, SmoothedFrameTimeMs),
 		FpsColor, TextX, CursorY, GEngine->GetSmallFont(), 1.05f);
 	CursorY += LineH + 2.0f;
 
@@ -83,28 +204,26 @@ void AWanzerARHUD::DrawHUD()
 	}
 
 	DrawText(
-		FString::Printf(TEXT("Source: %s | Occlusion: %s"),
+		FString::Printf(TEXT("Source: %s | Occlusion: %s | NNE: %s (%.1f ms, %d f)"),
 			*SourceStr,
-			(CamRig && CamRig->IsOcclusionEnabled()) ? TEXT("ON") : TEXT("OFF")),
-		FLinearColor(0.90f, 0.94f, 1.0f), TextX, CursorY, GEngine->GetSmallFont(), 1.0f);
-	CursorY += LineH;
-
-	DrawText(
-		FString::Printf(TEXT("NNE: %s (%dx%d) | %.1f ms | Frames: %d"),
-			*NneStr, ModelRes.X, ModelRes.Y, InferMs, DepthFrames),
-		FLinearColor(0.75f, 0.92f, 1.0f), TextX, CursorY, GEngine->GetSmallFont(), 1.0f);
+			(CamRig && CamRig->IsOcclusionEnabled()) ? TEXT("ON") : TEXT("OFF"),
+			*NneStr, InferMs, DepthFrames),
+		FLinearColor(0.86f, 0.93f, 1.0f), TextX, CursorY, GEngine->GetSmallFont(), 0.96f);
 	CursorY += LineH;
 
 	if (Wanzer)
 	{
 		const FWanzerNormalizedMetrics& M = Wanzer->GetNormalizedMetrics();
+		const UWanzerAnimInstance* AnimInst = Wanzer->GetWanzerAnimInstance();
+		const float DriftDeg = AnimInst ? AnimInst->DashDriftAngleDeg : 0.0f;
+		const FString ClipStr = Wanzer->GetActiveAnimClipName().ToString();
 		DrawText(
-			FString::Printf(TEXT("Zenith: ARScale=%.3f (H=%.1f cm) | Speed=%.1f cm/s | %s"),
-				M.ARScale,
+			FString::Printf(TEXT("Zenith: H=%.1f cm | Spd=%.1f cm/s | Clip: %s (Drift=%.0f deg)"),
 				M.EffectiveHeightCm,
 				Wanzer->GetVelocity().Size2D(),
-				Wanzer->HasActiveNavigationPath() ? TEXT("Navigating") : TEXT("Idle")),
-			FLinearColor(0.95f, 0.90f, 0.72f), TextX, CursorY, GEngine->GetSmallFont(), 1.0f);
+				*ClipStr,
+				DriftDeg),
+			FLinearColor(0.95f, 0.90f, 0.72f), TextX, CursorY, GEngine->GetSmallFont(), 0.98f);
 		CursorY += LineH;
 	}
 
@@ -121,17 +240,64 @@ void AWanzerARHUD::DrawHUD()
 		DrawText(
 			FString::Printf(TEXT("SceneMesh: %d tris | NavTiles: %d | Obs: %d (Step:%d Mantle:%d High:%d)"),
 				SceneActor->GetMeshTriangleCount(), SceneActor->GetActiveNavTileCount(), Obstacles.Num(), NumStep, NumMantle, NumHigh),
-			FLinearColor(0.80f, 0.95f, 0.85f), TextX, CursorY, GEngine->GetSmallFont(), 1.0f);
-		CursorY += LineH + 4.0f;
+			FLinearColor(0.80f, 0.95f, 0.85f), TextX, CursorY, GEngine->GetSmallFont(), 0.96f);
+		CursorY += LineH;
 	}
 
+	// Brain WebSocket + Active Skill telemetry
+	FString BrainConnStr = TEXT("Disconnected");
+	FLinearColor BrainColor(0.92f, 0.55f, 0.45f);
+	if (Brain)
+	{
+		switch (Brain->GetConnectionState())
+		{
+		case EWanzerBrainConnectionState::Connected:
+			BrainConnStr = FString::Printf(TEXT("Connected (%s)"), *Brain->GetActivePlannerBackend());
+			BrainColor = FLinearColor(0.35f, 0.98f, 0.65f);
+			break;
+		case EWanzerBrainConnectionState::Connecting:
+			BrainConnStr = TEXT("Connecting...");
+			BrainColor = FLinearColor(0.98f, 0.85f, 0.35f);
+			break;
+		case EWanzerBrainConnectionState::Reconnecting:
+			BrainConnStr = TEXT("Reconnecting...");
+			BrainColor = FLinearColor(0.98f, 0.65f, 0.25f);
+			break;
+		default:
+			break;
+		}
+	}
+	const FString SkillStr = (SkillCtrl && SkillCtrl->HasActiveSkill())
+		? FString::Printf(TEXT("%s (%.0f%%)"), *FWanzerProtocolCodec::SkillTypeToString(SkillCtrl->GetActiveSkillType()), SkillCtrl->GetActiveSkillProgress() * 100.0f)
+		: TEXT("Idle");
 	DrawText(
-		TEXT("LMB: Navigate | 1/2/3: Scale | Shift: Dash | V: Video Replay | W: Webcam"),
-		FLinearColor(0.70f, 0.75f, 0.82f), TextX, CursorY, GEngine->GetSmallFont(), 0.92f);
+		FString::Printf(TEXT("Brain: %s | Skill: %s"), *BrainConnStr, *SkillStr),
+		BrainColor, TextX, CursorY, GEngine->GetSmallFont(), 0.98f);
+	CursorY += LineH + 3.0f;
+
+	DrawText(
+		TEXT("LMB: Nav | RMB: Face-Lock Nav | Shift: Dash | 1/2/3: Scale | X: Sit | P: Pickup | Q/E: Step/Turn"),
+		FLinearColor(0.70f, 0.76f, 0.84f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
 	CursorY += LineH - 2.0f;
 	DrawText(
-		TEXT("O: Depth Occlusion | D: Debug/Depth PIP | M: Mesh View | C: Calibrate Plane"),
-		FLinearColor(0.70f, 0.75f, 0.82f), TextX, CursorY, GEngine->GetSmallFont(), 0.92f);
+		TEXT("B: Connect Brain | T: Command Input | F1/F2: Demo Cmds | V/W: Video/Cam | O/D/M/C: AR"),
+		FLinearColor(0.70f, 0.76f, 0.84f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
+
+	// Top-right Brain CoT (Reasoning Summary) card
+	if (Brain && (!Brain->GetLastReasoningSummary().IsEmpty() || !Brain->GetLastCommandText().IsEmpty()))
+	{
+		const float CotW = 430.0f;
+		const float CotH = 74.0f;
+		const float CotX = Canvas->SizeX - CotW - 16.0f;
+		const float CotY = 16.0f;
+		DrawRect(FLinearColor(0.04f, 0.06f, 0.11f, 0.80f), CotX, CotY, CotW, CotH);
+		DrawText(
+			FString::Printf(TEXT("Cmd: %s"), *Brain->GetLastCommandText()),
+			FLinearColor(0.65f, 0.88f, 1.0f), CotX + 10.0f, CotY + 8.0f, GEngine->GetSmallFont(), 0.95f);
+		DrawText(
+			FString::Printf(TEXT("Brain: %s"), *Brain->GetLastReasoningSummary()),
+			FLinearColor(0.96f, 0.95f, 0.82f), CotX + 10.0f, CotY + 32.0f, GEngine->GetSmallFont(), 0.95f);
+	}
 
 	// Optional transient status toast
 	const double NowSec = GetWorld()->GetTimeSeconds();
@@ -147,7 +313,24 @@ void AWanzerARHUD::DrawHUD()
 		return;
 	}
 
-	// Bottom-right Depth Map PIP preview (normalized via M_AR_DepthPreview so 0.35m..3.2m is readable grayscale/cyan)
+	// Project Set-of-Mark (SoM) 3D Scene Graph labels from Brain onto screen
+	if (Brain)
+	{
+		const FWanzerSceneGraphPayload& SemGraph = Brain->GetLatestSemanticSceneGraph();
+		for (const FWanzerSceneObject& Obj : SemGraph.Objects)
+		{
+			const FVector WorldCm = UWanzerCoordConvert::BrainMetersToUEPosition(Obj.CentroidBrainM) + FVector(0, 0, 8.0);
+			const FVector ScreenPos = Project(WorldCm);
+			if (ScreenPos.Z > 0.0f)
+			{
+				const FString Tag = FString::Printf(TEXT("[%s] %s"), *Obj.SomId, *Obj.Label);
+				DrawRect(FLinearColor(0.02f, 0.08f, 0.14f, 0.78f), ScreenPos.X - 4.0f, ScreenPos.Y - 2.0f, Tag.Len() * 7.5f + 12.0f, 20.0f);
+				DrawText(Tag, FLinearColor(0.35f, 0.95f, 1.0f), ScreenPos.X + 2.0f, ScreenPos.Y + 1.0f, GEngine->GetSmallFont(), 0.95f);
+			}
+		}
+	}
+
+	// Bottom-right Depth Map PIP preview
 	if (Provider)
 	{
 		if (UTexture2D* DepthTex = Provider->GetDepthTexture())

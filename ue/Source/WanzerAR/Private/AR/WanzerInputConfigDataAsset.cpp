@@ -1,0 +1,35 @@
+#include "AR/WanzerInputConfigDataAsset.h"
+#include "InputAction.h"
+#include "InputMappingContext.h"
+
+bool UWanzerInputConfigDataAsset::IsComplete() const
+{
+	return CoreMappingContext != nullptr
+		&& LocomotionActionsMappingContext != nullptr
+		&& ARDebugMappingContext != nullptr
+		&& IA_Navigate != nullptr
+		&& IA_FaceLockNavigate != nullptr
+		&& IA_Dash != nullptr
+		&& IA_ScaleTabletop != nullptr
+		&& IA_ScaleRoom != nullptr
+		&& IA_ScaleOutdoor != nullptr
+		&& IA_ConnectBrain != nullptr
+		&& IA_ToggleCommandInput != nullptr
+		&& IA_ToggleSit != nullptr
+		&& IA_Pickup != nullptr
+		&& IA_MicroStepLateral != nullptr
+		&& IA_TurnInPlace != nullptr
+		&& IA_ToggleVideoReplay != nullptr
+		&& IA_StartWebcam != nullptr
+		&& IA_ToggleOcclusion != nullptr
+		&& IA_ToggleDebugHUD != nullptr
+		&& IA_CycleMeshMode != nullptr
+		&& IA_CalibratePlane != nullptr
+		&& IA_DemoCommand1 != nullptr
+		&& IA_DemoCommand2 != nullptr;
+}
+
+FPrimaryAssetId UWanzerInputConfigDataAsset::GetPrimaryAssetId() const
+{
+	return FPrimaryAssetId(FPrimaryAssetType(TEXT("WanzerInputConfig")), GetFName());
+}

@@ -3,27 +3,20 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
 #include "Core/WanzerScaleConfig.h"
+#include "Core/WanzerProtocolTypes.h"
+#include "Mech/WanzerAnimInstance.h"
 #include "WanzerCharacter.generated.h"
 
-class UAnimSequence;
-
-UENUM(BlueprintType)
-enum class EWanzerLocomotionState : uint8
-{
-	Idle,
-	Walk,
-	Dash,
-	Landing
-};
+class UWanzerSkillController;
 
 /**
  * Zenith HW2 (wap002) Embodied AR Character.
  *
  * - Automatically synchronizes Capsule, Mesh scale, Foot ground alignment,
  *   MaxStepHeight, Walk/Dash speeds, and NavAgentProps from UWanzerScaleConfig.
- * - Executes zero-slip distance-matched animation playback out of the box,
- *   and seamlessly yields to a custom AnimBlueprint when one is assigned.
- * - Follows Runtime Dynamic Recast NavMesh paths via NavigateToWorldLocation().
+ * - Delegates all animation playback strictly to ABP_Zenith_HW2 / UWanzerAnimInstance
+ *   backed by UWanzerAnimSetDataAsset (no scattered AnimSequence assets on Character).
+ * - Executes Brain SkillPlans via attached UWanzerSkillController & Dynamic Recast NavMesh.
  */
 UCLASS(BlueprintType)
 class WANZERAR_API AWanzerCharacter : public ACharacter
@@ -58,6 +51,38 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Locomotion")
 	bool IsDashing() const { return bDashing; }
 
+	/** Lock Zenith's facing toward a 3D world target (enables backward walk b0..b2 and diagonal Dash drift). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Locomotion")
+	void SetFaceTargetWorldLocation(const FVector& TargetWorldCm);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Locomotion")
+	void ClearFaceTargetWorldLocation();
+
+	// --- M2 Locomotion & Interaction Anim Triggers (forwarded to UWanzerAnimInstance) ---
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
+	void SetSitPose(bool bEnableSit);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
+	void TriggerMicroStep(EWanzerStepDirection Direction);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
+	void TriggerTurnInPlace(float DeltaYawDeg);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
+	void TriggerPickup(bool bRightHand = true);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
+	void TriggerSpawnIntro();
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
+	void TriggerLanding();
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation")
+	FName GetActiveAnimClipName() const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation")
+	UWanzerAnimInstance* GetWanzerAnimInstance() const;
+
 	/** Query Dynamic Recast NavMesh and start moving around obstacles to TargetWorldCm. */
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Navigation")
 	bool NavigateToWorldLocation(const FVector& TargetWorldCm);
@@ -69,7 +94,23 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Navigation")
 	bool HasActiveNavigationPath() const { return ActivePathPoints.IsValidIndex(CurrentPathIndex); }
 
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Navigation")
+	bool IsWaitingForNavBuild() const { return bWaitingForNavBuild; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Navigation")
+	bool DidLastNavigationFailDueToBlock() const { return bLastNavigationFailedDueToBlock; }
+
 	const TArray<FVector>& GetActivePathPoints() const { return ActivePathPoints; }
+
+	/** Build Protocol-compliant proprioception state (RH Z-up meters via UWanzerCoordConvert). */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Protocol")
+	EWanzerStance GetCurrentStance() const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Protocol")
+	FWanzerStatePayload BuildProtocolState(const FString& ActiveSkillId = TEXT("")) const;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Skills")
+	TObjectPtr<UWanzerSkillController> SkillController;
 
 	/** Zenith native walk cycle speed at 1:1 (9.3 m) scale in cm/s (~1.45 m/s). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
@@ -78,28 +119,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Scale")
 	EWanzerScalePreset InitialScalePreset = EWanzerScalePreset::Tabletop;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Assets")
+	/** Optional default SkeletalMesh applied if Mesh component has none assigned on the Blueprint/Level actor. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Assets")
 	TSoftObjectPtr<USkeletalMesh> ZenithMeshAsset;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Assets")
-	TSoftObjectPtr<UAnimSequence> IdleAnimAsset;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Assets")
-	TSoftObjectPtr<UAnimSequence> WalkAnimAsset;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Assets")
-	TSoftObjectPtr<UAnimSequence> WalkRightAnimAsset;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Assets")
-	TSoftObjectPtr<UAnimSequence> DashAnimAsset;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Assets")
-	TSoftObjectPtr<UAnimSequence> LandingAnimAsset;
+	/** Default AnimBlueprint class bound to Mesh when no AnimClass is overridden on the Blueprint/Level actor. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Assets")
+	TSoftClassPtr<UAnimInstance> DefaultAnimBlueprintClass;
 
 protected:
 	void ApplyScaleMetricsToComponents();
 	void UpdateNavigationFollow(float DeltaSeconds);
-	void UpdateFallbackSingleNodeAnimation();
+	void UpdateFaceTargetRotation(float DeltaSeconds);
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Scale")
 	FWanzerNormalizedMetrics CurrentMetrics;
@@ -108,21 +139,10 @@ protected:
 	bool bDashing = false;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Locomotion")
-	EWanzerLocomotionState FallbackAnimState = EWanzerLocomotionState::Idle;
+	bool bHasFaceTarget = false;
 
-	UPROPERTY(Transient)
-	TObjectPtr<UAnimSequence> LoadedIdleAnim;
-
-	UPROPERTY(Transient)
-	TObjectPtr<UAnimSequence> LoadedWalkAnim;
-
-	UPROPERTY(Transient)
-	TObjectPtr<UAnimSequence> LoadedWalkRightAnim;
-
-	UPROPERTY(Transient)
-	TObjectPtr<UAnimSequence> LoadedDashAnim;
-
-	bool bWalkRightStrideNext = false;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Locomotion")
+	FVector FaceTargetWorldCm = FVector::ZeroVector;
 
 	TArray<FVector> ActivePathPoints;
 	int32 CurrentPathIndex = INDEX_NONE;
@@ -131,6 +151,7 @@ protected:
 	FVector ActiveNavigationTargetCm = FVector::ZeroVector;
 	bool bHasPendingNavTarget = false;
 	bool bWaitingForNavBuild = false;
+	bool bLastNavigationFailedDueToBlock = false;
 
 	/** Progress monitoring to automatically replan if a dynamic obstacle or corner blocks Zenith. */
 	FVector LastProgressLocationCm = FVector::ZeroVector;

@@ -1,19 +1,96 @@
 #include "AR/WanzerARPlayerController.h"
+#include "AR/WanzerInputConfigDataAsset.h"
 #include "AR/WanzerSceneMeshActor.h"
 #include "AR/WanzerDesktopARProvider.h"
 #include "AR/WanzerARCameraRig.h"
 #include "AR/WanzerARHUD.h"
 #include "Mech/WanzerCharacter.h"
+#include "Network/WanzerBrainClientSubsystem.h"
+
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "InputMappingContext.h"
 #include "Camera/CameraActor.h"
+#include "Engine/GameInstance.h"
+#include "Engine/LocalPlayer.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/Paths.h"
-#include "InputCoreTypes.h"
 
 AWanzerARPlayerController::AWanzerARPlayerController()
 {
 	bShowMouseCursor = true;
 	bEnableClickEvents = true;
 	bEnableMouseOverEvents = true;
+
+#if UE_BUILD_SHIPPING
+	bEnableARDebugInput = false;
+#endif
+
+	DefaultInputConfigAsset = TSoftObjectPtr<UWanzerInputConfigDataAsset>(
+		FSoftObjectPath(TEXT("/Game/Wanzer/Input/DA_Wanzer_InputConfig.DA_Wanzer_InputConfig")));
+}
+
+void AWanzerARPlayerController::EnsureInputConfigResolved()
+{
+	if (!InputConfig && !DefaultInputConfigAsset.IsNull())
+	{
+		InputConfig = DefaultInputConfigAsset.LoadSynchronous();
+	}
+}
+
+void AWanzerARPlayerController::RegisterInputMappingContexts()
+{
+	EnsureInputConfigResolved();
+	if (!InputConfig)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[WanzerARController] No UWanzerInputConfigDataAsset assigned; run tools/build_m2_input_assets.py"));
+		return;
+	}
+
+	ULocalPlayer* LocalPlayer = GetLocalPlayer();
+	UEnhancedInputLocalPlayerSubsystem* InputSubsystem = LocalPlayer
+		? LocalPlayer->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>()
+		: nullptr;
+	if (!InputSubsystem)
+	{
+		return;
+	}
+
+	if (InputConfig->CoreMappingContext)
+	{
+		InputSubsystem->AddMappingContext(InputConfig->CoreMappingContext, InputConfig->CoreMappingPriority);
+	}
+	if (InputConfig->LocomotionActionsMappingContext)
+	{
+		InputSubsystem->AddMappingContext(InputConfig->LocomotionActionsMappingContext, InputConfig->LocomotionActionsMappingPriority);
+	}
+	if (bEnableARDebugInput && InputConfig->ARDebugMappingContext)
+	{
+		InputSubsystem->AddMappingContext(InputConfig->ARDebugMappingContext, InputConfig->ARDebugMappingPriority);
+	}
+}
+
+void AWanzerARPlayerController::SetARDebugInputEnabled(bool bEnabled)
+{
+	bEnableARDebugInput = bEnabled;
+	if (!InputConfig || !InputConfig->ARDebugMappingContext)
+	{
+		return;
+	}
+	if (ULocalPlayer* LocalPlayer = GetLocalPlayer())
+	{
+		if (UEnhancedInputLocalPlayerSubsystem* InputSubsystem = LocalPlayer->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>())
+		{
+			if (bEnabled)
+			{
+				InputSubsystem->AddMappingContext(InputConfig->ARDebugMappingContext, InputConfig->ARDebugMappingPriority);
+			}
+			else
+			{
+				InputSubsystem->RemoveMappingContext(InputConfig->ARDebugMappingContext);
+			}
+		}
+	}
 }
 
 void AWanzerARPlayerController::BeginPlay()
@@ -24,6 +101,8 @@ void AWanzerARPlayerController::BeginPlay()
 	InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
 	InputMode.SetHideCursorDuringCapture(false);
 	SetInputMode(InputMode);
+
+	RegisterInputMappingContexts();
 
 	// Frame viewport immediately through our AR Camera Rig (or fallback level CameraActor)
 	if (AActor* CamRig = FindActiveCameraRig())
@@ -39,21 +118,53 @@ void AWanzerARPlayerController::BeginPlay()
 void AWanzerARPlayerController::SetupInputComponent()
 {
 	Super::SetupInputComponent();
-	if (InputComponent)
+	EnsureInputConfigResolved();
+
+	UEnhancedInputComponent* EnhancedInput = Cast<UEnhancedInputComponent>(InputComponent);
+	if (!EnhancedInput || !InputConfig)
 	{
-		InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AWanzerARPlayerController::OnClickNavigate);
-		InputComponent->BindKey(EKeys::One, IE_Pressed, this, &AWanzerARPlayerController::OnPresetTabletop);
-		InputComponent->BindKey(EKeys::Two, IE_Pressed, this, &AWanzerARPlayerController::OnPresetRoom);
-		InputComponent->BindKey(EKeys::Three, IE_Pressed, this, &AWanzerARPlayerController::OnPresetOutdoor);
-		InputComponent->BindKey(EKeys::LeftShift, IE_Pressed, this, &AWanzerARPlayerController::OnDashPressed);
-		InputComponent->BindKey(EKeys::LeftShift, IE_Released, this, &AWanzerARPlayerController::OnDashReleased);
-		InputComponent->BindKey(EKeys::V, IE_Pressed, this, &AWanzerARPlayerController::ToggleOfflineVideoReplay);
-		InputComponent->BindKey(EKeys::W, IE_Pressed, this, &AWanzerARPlayerController::StartLiveWebcam);
-		InputComponent->BindKey(EKeys::O, IE_Pressed, this, &AWanzerARPlayerController::ToggleDepthOcclusion);
-		InputComponent->BindKey(EKeys::D, IE_Pressed, this, &AWanzerARPlayerController::ToggleDebugOverlay);
-		InputComponent->BindKey(EKeys::M, IE_Pressed, this, &AWanzerARPlayerController::CycleSceneMeshVisualMode);
-		InputComponent->BindKey(EKeys::C, IE_Pressed, this, &AWanzerARPlayerController::RecalibrateTabletopPlane);
+		return;
 	}
+
+	auto BindStarted = [this, EnhancedInput](const UInputAction* Action, void (AWanzerARPlayerController::*Func)(const FInputActionValue&))
+	{
+		if (Action)
+		{
+			EnhancedInput->BindAction(Action, ETriggerEvent::Started, this, Func);
+		}
+	};
+
+	// Core actions
+	BindStarted(InputConfig->IA_Navigate,           &AWanzerARPlayerController::OnClickNavigate);
+	BindStarted(InputConfig->IA_FaceLockNavigate,   &AWanzerARPlayerController::OnRightClickFaceLockNavigate);
+	BindStarted(InputConfig->IA_ScaleTabletop,      &AWanzerARPlayerController::OnPresetTabletop);
+	BindStarted(InputConfig->IA_ScaleRoom,          &AWanzerARPlayerController::OnPresetRoom);
+	BindStarted(InputConfig->IA_ScaleOutdoor,       &AWanzerARPlayerController::OnPresetOutdoor);
+	BindStarted(InputConfig->IA_ConnectBrain,       &AWanzerARPlayerController::OnConnectBrainAction);
+	BindStarted(InputConfig->IA_ToggleCommandInput, &AWanzerARPlayerController::OnToggleCommandInputAction);
+
+	if (InputConfig->IA_Dash)
+	{
+		EnhancedInput->BindAction(InputConfig->IA_Dash, ETriggerEvent::Started, this, &AWanzerARPlayerController::OnDashStarted);
+		EnhancedInput->BindAction(InputConfig->IA_Dash, ETriggerEvent::Completed, this, &AWanzerARPlayerController::OnDashCompleted);
+		EnhancedInput->BindAction(InputConfig->IA_Dash, ETriggerEvent::Canceled, this, &AWanzerARPlayerController::OnDashCompleted);
+	}
+
+	// Locomotion action shortcuts (1D Axis + Chorded TurnInPlace, zero IsInputKeyDown hacks)
+	BindStarted(InputConfig->IA_ToggleSit,         &AWanzerARPlayerController::OnToggleSit);
+	BindStarted(InputConfig->IA_Pickup,            &AWanzerARPlayerController::OnTriggerPickup);
+	BindStarted(InputConfig->IA_MicroStepLateral,  &AWanzerARPlayerController::OnMicroStepLateral);
+	BindStarted(InputConfig->IA_TurnInPlace,       &AWanzerARPlayerController::OnTurnInPlace);
+
+	// AR Sandbox & Debug actions
+	BindStarted(InputConfig->IA_ToggleVideoReplay, &AWanzerARPlayerController::OnToggleVideoReplayAction);
+	BindStarted(InputConfig->IA_StartWebcam,       &AWanzerARPlayerController::OnStartWebcamAction);
+	BindStarted(InputConfig->IA_ToggleOcclusion,   &AWanzerARPlayerController::OnToggleOcclusionAction);
+	BindStarted(InputConfig->IA_ToggleDebugHUD,    &AWanzerARPlayerController::OnToggleDebugHudAction);
+	BindStarted(InputConfig->IA_CycleMeshMode,     &AWanzerARPlayerController::OnCycleMeshModeAction);
+	BindStarted(InputConfig->IA_CalibratePlane,    &AWanzerARPlayerController::OnCalibratePlaneAction);
+	BindStarted(InputConfig->IA_DemoCommand1,      &AWanzerARPlayerController::OnSendDemoCommandF1);
+	BindStarted(InputConfig->IA_DemoCommand2,      &AWanzerARPlayerController::OnSendDemoCommandF2);
 }
 
 AWanzerCharacter* AWanzerARPlayerController::FindActiveWanzer() const
@@ -80,7 +191,7 @@ void AWanzerARPlayerController::ShowToast(const FString& Message) const
 	UE_LOG(LogTemp, Log, TEXT("[WanzerARController] %s"), *Message);
 }
 
-void AWanzerARPlayerController::CommandMoveToCursor()
+void AWanzerARPlayerController::CommandMoveToCursor(bool bKeepFacingOrigin)
 {
 	FHitResult Hit;
 	if (!GetHitResultUnderCursor(ECC_Visibility, true, Hit) || !Hit.bBlockingHit)
@@ -90,6 +201,16 @@ void AWanzerARPlayerController::CommandMoveToCursor()
 
 	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
 	{
+		if (bKeepFacingOrigin)
+		{
+			// Lock facing toward current forward point to showcase backward walk & diagonal Dash drift
+			const FVector LockPt = Wanzer->GetActorLocation() + Wanzer->GetActorForwardVector() * 120.0;
+			Wanzer->SetFaceTargetWorldLocation(LockPt);
+		}
+		else
+		{
+			Wanzer->ClearFaceTargetWorldLocation();
+		}
 		Wanzer->NavigateToWorldLocation(Hit.ImpactPoint);
 	}
 }
@@ -225,12 +346,70 @@ void AWanzerARPlayerController::RecalibrateTabletopPlane()
 	}
 }
 
-void AWanzerARPlayerController::OnClickNavigate()
+void AWanzerARPlayerController::ConnectOrReconnectBrain()
 {
-	CommandMoveToCursor();
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UWanzerBrainClientSubsystem* Brain = GI->GetSubsystem<UWanzerBrainClientSubsystem>())
+		{
+			Brain->ConnectToBrain(DefaultBrainServerUrl);
+			ShowToast(FString::Printf(TEXT("Connecting to Brain: %s"), *DefaultBrainServerUrl));
+		}
+	}
 }
 
-void AWanzerARPlayerController::OnDashPressed()
+void AWanzerARPlayerController::ToggleBrainCommandInput()
+{
+	if (AWanzerARHUD* ArHud = Cast<AWanzerARHUD>(GetHUD()))
+	{
+		ArHud->ToggleCommandInputBar();
+	}
+}
+
+void AWanzerARPlayerController::SendBrainDemoCommand(const FString& CommandText)
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UWanzerBrainClientSubsystem* Brain = GI->GetSubsystem<UWanzerBrainClientSubsystem>())
+		{
+			if (!Brain->IsConnected())
+			{
+				Brain->ConnectToBrain(DefaultBrainServerUrl);
+			}
+			Brain->SendUserCommand(CommandText);
+			ShowToast(FString::Printf(TEXT("Brain Cmd: %s"), *CommandText));
+		}
+	}
+}
+
+// --- Enhanced Input Action Callbacks ---
+
+void AWanzerARPlayerController::OnClickNavigate(const FInputActionValue&)
+{
+	CommandMoveToCursor(false);
+}
+
+void AWanzerARPlayerController::OnRightClickFaceLockNavigate(const FInputActionValue&)
+{
+	CommandMoveToCursor(true);
+}
+
+void AWanzerARPlayerController::OnPresetTabletop(const FInputActionValue&)
+{
+	ApplyScalePresetToWanzer(EWanzerScalePreset::Tabletop);
+}
+
+void AWanzerARPlayerController::OnPresetRoom(const FInputActionValue&)
+{
+	ApplyScalePresetToWanzer(EWanzerScalePreset::Room);
+}
+
+void AWanzerARPlayerController::OnPresetOutdoor(const FInputActionValue&)
+{
+	ApplyScalePresetToWanzer(EWanzerScalePreset::Outdoor);
+}
+
+void AWanzerARPlayerController::OnDashStarted(const FInputActionValue&)
 {
 	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
 	{
@@ -238,10 +417,70 @@ void AWanzerARPlayerController::OnDashPressed()
 	}
 }
 
-void AWanzerARPlayerController::OnDashReleased()
+void AWanzerARPlayerController::OnDashCompleted(const FInputActionValue&)
 {
 	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
 	{
 		Wanzer->SetDashing(false);
 	}
+}
+
+void AWanzerARPlayerController::OnToggleSit(const FInputActionValue&)
+{
+	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+	{
+		bSitToggleState = !bSitToggleState;
+		Wanzer->SetSitPose(bSitToggleState);
+		ShowToast(bSitToggleState ? TEXT("Pose: Sit (wap_IDO_wait_sit_lp)") : TEXT("Pose: Stand (wap_IDO_wait_lp)"));
+	}
+}
+
+void AWanzerARPlayerController::OnTriggerPickup(const FInputActionValue&)
+{
+	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+	{
+		Wanzer->TriggerPickup(true);
+		ShowToast(TEXT("Action: Pickup Right (wap_BTN_pickup_R_st -> ed)"));
+	}
+}
+
+void AWanzerARPlayerController::OnMicroStepLateral(const FInputActionValue& Value)
+{
+	const float Axis = Value.Get<float>();
+	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+	{
+		const bool bRight = Axis >= 0.0f;
+		Wanzer->TriggerMicroStep(bRight ? EWanzerStepDirection::Right : EWanzerStepDirection::Left);
+		ShowToast(bRight ? TEXT("Action: Micro-Step Right (wap_IDO_step_R)") : TEXT("Action: Micro-Step Left (wap_IDO_step_L)"));
+	}
+}
+
+void AWanzerARPlayerController::OnTurnInPlace(const FInputActionValue& Value)
+{
+	const float Axis = Value.Get<float>();
+	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+	{
+		const bool bRight = Axis >= 0.0f;
+		Wanzer->TriggerTurnInPlace(bRight ? 90.0f : -90.0f);
+		ShowToast(bRight ? TEXT("Action: Turn 90 Right (wap_IDO_walk_turn90_R)") : TEXT("Action: Turn 90 Left (wap_IDO_walk_turn90_L)"));
+	}
+}
+
+void AWanzerARPlayerController::OnConnectBrainAction(const FInputActionValue&) { ConnectOrReconnectBrain(); }
+void AWanzerARPlayerController::OnToggleCommandInputAction(const FInputActionValue&) { ToggleBrainCommandInput(); }
+void AWanzerARPlayerController::OnToggleVideoReplayAction(const FInputActionValue&) { ToggleOfflineVideoReplay(); }
+void AWanzerARPlayerController::OnStartWebcamAction(const FInputActionValue&) { StartLiveWebcam(); }
+void AWanzerARPlayerController::OnToggleOcclusionAction(const FInputActionValue&) { ToggleDepthOcclusion(); }
+void AWanzerARPlayerController::OnToggleDebugHudAction(const FInputActionValue&) { ToggleDebugOverlay(); }
+void AWanzerARPlayerController::OnCycleMeshModeAction(const FInputActionValue&) { CycleSceneMeshVisualMode(); }
+void AWanzerARPlayerController::OnCalibratePlaneAction(const FInputActionValue&) { RecalibrateTabletopPlane(); }
+
+void AWanzerARPlayerController::OnSendDemoCommandF1(const FInputActionValue&)
+{
+	SendBrainDemoCommand(TEXT("绕过杯子走到右侧"));
+}
+
+void AWanzerARPlayerController::OnSendDemoCommandF2(const FInputActionValue&)
+{
+	SendBrainDemoCommand(TEXT("冲刺到左侧然后朝目标开肩炮"));
 }

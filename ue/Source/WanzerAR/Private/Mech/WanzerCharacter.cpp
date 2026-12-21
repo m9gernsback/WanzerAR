@@ -1,6 +1,8 @@
 #include "Mech/WanzerCharacter.h"
 #include "Mech/WanzerAnimInstance.h"
+#include "Core/WanzerCoordConvert.h"
 #include "AR/WanzerSceneMeshActor.h"
+#include "Skills/WanzerSkillController.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -8,7 +10,6 @@
 #include "NavigationSystem.h"
 #include "NavigationPath.h"
 #include "NavMesh/RecastNavMesh.h"
-#include "Animation/AnimSequence.h"
 
 AWanzerCharacter::AWanzerCharacter()
 {
@@ -17,6 +18,8 @@ AWanzerCharacter::AWanzerCharacter()
 	bUseControllerRotationPitch = false;
 	bUseControllerRotationYaw = false;
 	bUseControllerRotationRoll = false;
+
+	SkillController = CreateDefaultSubobject<UWanzerSkillController>(TEXT("SkillController"));
 
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
@@ -29,19 +32,11 @@ AWanzerCharacter::AWanzerCharacter()
 		MoveComp->GroundFriction = 8.0f;
 	}
 
-	// Default soft paths matching our organized Content layout
+	// Single entry points for Mesh & AnimBP (all 40+ AnimSequences live strictly inside DA_Zenith_AnimSet)
 	ZenithMeshAsset = TSoftObjectPtr<USkeletalMesh>(
 		FSoftObjectPath(TEXT("/Game/Wanzer/Imported/Zenith_wap002/Meshes/SK_Zenith_HW2.SK_Zenith_HW2")));
-	IdleAnimAsset = TSoftObjectPtr<UAnimSequence>(
-		FSoftObjectPath(TEXT("/Game/Wanzer/Imported/Zenith_wap002/Animations/wap_IDO_wait_lp.wap_IDO_wait_lp")));
-	WalkAnimAsset = TSoftObjectPtr<UAnimSequence>(
-		FSoftObjectPath(TEXT("/Game/Wanzer/Imported/Zenith_wap002/Animations/wap_IDO_walk_f1_L.wap_IDO_walk_f1_L")));
-	WalkRightAnimAsset = TSoftObjectPtr<UAnimSequence>(
-		FSoftObjectPath(TEXT("/Game/Wanzer/Imported/Zenith_wap002/Animations/wap_IDO_walk_f1_R.wap_IDO_walk_f1_R")));
-	DashAnimAsset = TSoftObjectPtr<UAnimSequence>(
-		FSoftObjectPath(TEXT("/Game/Wanzer/Imported/Zenith_wap002/Animations/wap_IDO_dash_lp.wap_IDO_dash_lp")));
-	LandingAnimAsset = TSoftObjectPtr<UAnimSequence>(
-		FSoftObjectPath(TEXT("/Game/Wanzer/Imported/Zenith_wap002/Animations/wap_IDO_landing.wap_IDO_landing")));
+	DefaultAnimBlueprintClass = TSoftClassPtr<UAnimInstance>(
+		FSoftObjectPath(TEXT("/Game/Wanzer/Animations/ABP_Zenith_HW2.ABP_Zenith_HW2_C")));
 
 	CurrentMetrics = UWanzerScaleConfig::ComputeMetrics(
 		UWanzerScaleConfig::GetPresetScale(InitialScalePreset));
@@ -85,29 +80,21 @@ void AWanzerCharacter::BeginPlay()
 				MeshComp->SetSkeletalMeshAsset(LoadedMesh);
 			}
 		}
-		// Ensure existing level instances also align mesh +Y forward to Actor +X
 		MeshComp->SetRelativeRotation(FRotator(0.0, -90.0, 0.0));
 		MeshComp->SetRenderCustomDepth(true);
 		MeshComp->SetCustomDepthStencilValue(1);
-	}
 
-	LoadedIdleAnim = IdleAnimAsset.LoadSynchronous();
-	LoadedWalkAnim = WalkAnimAsset.LoadSynchronous();
-	LoadedWalkRightAnim = WalkRightAnimAsset.LoadSynchronous();
-	LoadedDashAnim = DashAnimAsset.LoadSynchronous();
-
-	ApplyScaleMetricsToComponents();
-
-	// If no AnimBlueprint class was assigned, initialize SingleNode Idle playback immediately.
-	if (USkeletalMeshComponent* MeshComp = GetMesh())
-	{
-		if (MeshComp->GetAnimClass() == nullptr && LoadedIdleAnim)
+		if (MeshComp->GetAnimClass() == nullptr && !DefaultAnimBlueprintClass.IsNull())
 		{
-			MeshComp->SetAnimationMode(EAnimationMode::AnimationSingleNode);
-			MeshComp->PlayAnimation(LoadedIdleAnim, true);
-			FallbackAnimState = EWanzerLocomotionState::Idle;
+			if (UClass* LoadedAbpClass = DefaultAnimBlueprintClass.LoadSynchronous())
+			{
+				MeshComp->SetAnimationMode(EAnimationMode::AnimationBlueprint);
+				MeshComp->SetAnimInstanceClass(LoadedAbpClass);
+			}
 		}
 	}
+
+	ApplyScaleMetricsToComponents();
 }
 
 void AWanzerCharacter::SetARScale(float NewARScale)
@@ -135,6 +122,120 @@ void AWanzerCharacter::SetDashing(bool bEnableDash)
 {
 	bDashing = bEnableDash;
 	ApplyScaleMetricsToComponents();
+}
+
+void AWanzerCharacter::SetFaceTargetWorldLocation(const FVector& TargetWorldCm)
+{
+	bHasFaceTarget = true;
+	FaceTargetWorldCm = TargetWorldCm;
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		// Unlock movement-driven yaw so Zenith can walk backward (b0..b2) or drift diagonally (dash_swing_L/R)
+		MoveComp->bOrientRotationToMovement = false;
+	}
+}
+
+void AWanzerCharacter::ClearFaceTargetWorldLocation()
+{
+	bHasFaceTarget = false;
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->bOrientRotationToMovement = true;
+	}
+}
+
+UWanzerAnimInstance* AWanzerCharacter::GetWanzerAnimInstance() const
+{
+	if (const USkeletalMeshComponent* MeshComp = GetMesh())
+	{
+		return Cast<UWanzerAnimInstance>(MeshComp->GetAnimInstance());
+	}
+	return nullptr;
+}
+
+void AWanzerCharacter::SetSitPose(bool bEnableSit)
+{
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		AnimInst->SetSitPose(bEnableSit);
+	}
+}
+
+void AWanzerCharacter::TriggerMicroStep(EWanzerStepDirection Direction)
+{
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		AnimInst->TriggerMicroStep(Direction);
+	}
+}
+
+void AWanzerCharacter::TriggerTurnInPlace(float DeltaYawDeg)
+{
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		AnimInst->TriggerTurnInPlace(DeltaYawDeg);
+	}
+}
+
+void AWanzerCharacter::TriggerPickup(bool bRightHand)
+{
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		AnimInst->TriggerPickup(bRightHand);
+	}
+}
+
+void AWanzerCharacter::TriggerSpawnIntro()
+{
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		AnimInst->TriggerSpawnIntro();
+	}
+}
+
+void AWanzerCharacter::TriggerLanding()
+{
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		AnimInst->TriggerLanding();
+	}
+}
+
+FName AWanzerCharacter::GetActiveAnimClipName() const
+{
+	if (const UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		return AnimInst->GetActiveClipName();
+	}
+	return NAME_None;
+}
+
+EWanzerStance AWanzerCharacter::GetCurrentStance() const
+{
+	if (SkillController && SkillController->HasSkillStanceOverride())
+	{
+		return SkillController->GetSkillStanceOverride();
+	}
+	const float Speed2D = GetVelocity().Size2D();
+	const float ScaledWalk = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
+	if (Speed2D > ScaledWalk * 0.08f)
+	{
+		return bDashing ? EWanzerStance::Dashing : EWanzerStance::Walking;
+	}
+	return EWanzerStance::Idle;
+}
+
+FWanzerStatePayload AWanzerCharacter::BuildProtocolState(const FString& ActiveSkillId) const
+{
+	FWanzerStatePayload Payload;
+	Payload.PositionBrainM = UWanzerCoordConvert::UEPositionToBrainMeters(GetActorLocation());
+	Payload.YawBrainRad = UWanzerCoordConvert::UEYawDegToBrainRad(GetActorRotation().Yaw);
+	Payload.ARScale = CurrentMetrics.ARScale;
+	Payload.HeightMeters = static_cast<float>(CurrentMetrics.EffectiveHeightCm * UWanzerCoordConvert::CmToMeters);
+	Payload.bGrounded = GetCharacterMovement() ? !GetCharacterMovement()->IsFalling() : true;
+	Payload.Stance = GetCurrentStance();
+	Payload.ActiveSkillId = ActiveSkillId;
+	return Payload;
 }
 
 void AWanzerCharacter::ApplyScaleMetricsToComponents()
@@ -182,6 +283,7 @@ bool AWanzerCharacter::NavigateToWorldLocation(const FVector& TargetWorldCm)
 	ActiveNavigationTargetCm = TargetWorldCm;
 	bHasPendingNavTarget = true;
 	bWaitingForNavBuild = false;
+	bLastNavigationFailedDueToBlock = false;
 	ConsecutiveReplanCount = 0;
 	StuckProgressTimerSec = 0.0f;
 	LastProgressLocationCm = GetActorLocation();
@@ -242,6 +344,7 @@ bool AWanzerCharacter::QueryPathOnNavMesh(const FVector& TargetWorldCm, bool bAl
 			ActivePathPoints = NavPath->PathPoints;
 			CurrentPathIndex = 1;
 			bWaitingForNavBuild = false;
+			bLastNavigationFailedDueToBlock = false;
 			LastProgressLocationCm = GetActorLocation();
 			StuckProgressTimerSec = 0.0f;
 			return true;
@@ -250,6 +353,7 @@ bool AWanzerCharacter::QueryPathOnNavMesh(const FVector& TargetWorldCm, bool bAl
 		// When active NavMesh tiles exist but no path is possible, do not brute-force walk into walls
 		if (RecastNav->GetNumActiveTiles() > 0)
 		{
+			bLastNavigationFailedDueToBlock = true;
 			StopNavigation();
 			return false;
 		}
@@ -257,6 +361,7 @@ bool AWanzerCharacter::QueryPathOnNavMesh(const FVector& TargetWorldCm, bool bAl
 
 	if (!bAllowDirectFallback)
 	{
+		bLastNavigationFailedDueToBlock = true;
 		return false;
 	}
 
@@ -343,6 +448,7 @@ void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
 					return;
 				}
 			}
+			bLastNavigationFailedDueToBlock = true;
 			StopNavigation();
 			return;
 		}
@@ -356,78 +462,27 @@ void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
 	AddMovementInput(Direction, 1.0f);
 }
 
-void AWanzerCharacter::UpdateFallbackSingleNodeAnimation()
+void AWanzerCharacter::UpdateFaceTargetRotation(float DeltaSeconds)
 {
-	USkeletalMeshComponent* MeshComp = GetMesh();
-	if (!MeshComp || MeshComp->GetAnimationMode() != EAnimationMode::AnimationSingleNode)
+	if (!bHasFaceTarget)
 	{
 		return;
 	}
-
-	const float GroundSpeed = GetVelocity().Size2D();
-	const float ScaledWalk = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
-	const bool bMoving = GroundSpeed > (ScaledWalk * 0.08f);
-
-	EWanzerLocomotionState DesiredState = EWanzerLocomotionState::Idle;
-	if (bMoving)
+	FVector Delta = FaceTargetWorldCm - GetActorLocation();
+	Delta.Z = 0.0;
+	if (Delta.SizeSquared() < 1.0)
 	{
-		DesiredState = bDashing ? EWanzerLocomotionState::Dash : EWanzerLocomotionState::Walk;
+		return;
 	}
-
-	if (DesiredState != FallbackAnimState)
-	{
-		FallbackAnimState = DesiredState;
-		if (DesiredState == EWanzerLocomotionState::Walk && LoadedWalkAnim)
-		{
-			// LEFT ALIVE splits continuous walking into alternating half-stride clips (f1_L <-> f1_R)
-			const bool bHasAlternatingPair = (LoadedWalkRightAnim != nullptr);
-			UAnimSequence* StartWalkClip = (bHasAlternatingPair && bWalkRightStrideNext)
-				? LoadedWalkRightAnim.Get()
-				: LoadedWalkAnim.Get();
-			bWalkRightStrideNext = !bWalkRightStrideNext;
-			MeshComp->PlayAnimation(StartWalkClip, !bHasAlternatingPair);
-		}
-		else
-		{
-			UAnimSequence* TargetAnim = (DesiredState == EWanzerLocomotionState::Dash && LoadedDashAnim)
-				? LoadedDashAnim.Get()
-				: LoadedIdleAnim.Get();
-			if (TargetAnim)
-			{
-				MeshComp->PlayAnimation(TargetAnim, true);
-			}
-		}
-	}
-
-	if (DesiredState == EWanzerLocomotionState::Walk)
-	{
-		// Seamlessly alternate f1_L <-> f1_R at the end of each 1.333s half-stride (end/start poses match < 1 deg)
-		if (LoadedWalkAnim && LoadedWalkRightAnim)
-		{
-			const float CurPos = MeshComp->GetPosition();
-			const UAnimSequence* CurSeq = bWalkRightStrideNext ? LoadedWalkAnim.Get() : LoadedWalkRightAnim.Get();
-			const float CurLen = CurSeq ? CurSeq->GetPlayLength() : 1.333f;
-			if (!MeshComp->IsPlaying() || CurPos >= (CurLen - 0.02f))
-			{
-				UAnimSequence* NextClip = bWalkRightStrideNext ? LoadedWalkRightAnim.Get() : LoadedWalkAnim.Get();
-				bWalkRightStrideNext = !bWalkRightStrideNext;
-				MeshComp->PlayAnimation(NextClip, false);
-			}
-		}
-
-		const float PlayRate = UWanzerAnimInstance::ComputeDistanceMatchedPlayRate(
-			GroundSpeed, CurrentMetrics.ARScale, NativeWalkSpeedCmPerSec);
-		MeshComp->SetPlayRate(PlayRate);
-	}
-	else
-	{
-		MeshComp->SetPlayRate(1.0f);
-	}
+	const FRotator CurrentRot = GetActorRotation();
+	const FRotator DesiredRot(0.0, Delta.Rotation().Yaw, 0.0);
+	const FRotator NewRot = FMath::RInterpTo(CurrentRot, DesiredRot, DeltaSeconds, 7.5f);
+	SetActorRotation(NewRot);
 }
 
 void AWanzerCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	UpdateNavigationFollow(DeltaSeconds);
-	UpdateFallbackSingleNodeAnimation();
+	UpdateFaceTargetRotation(DeltaSeconds);
 }

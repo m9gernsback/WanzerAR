@@ -60,6 +60,63 @@ enum class EWanzerFailureCode : uint8
 };
 
 USTRUCT(BlueprintType)
+struct WANZERAR_API FWanzerClientCapabilities
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	bool bHasLidarDepth = false;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	bool bHasLocalNneDepth = true;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	bool bHasNativeVio = false;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	bool bHasSceneMesh = true;
+};
+
+USTRUCT(BlueprintType)
+struct WANZERAR_API FWanzerSessionHello
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString Platform = TEXT("windows");
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString ClientEngine = TEXT("ue5.9");
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString MechId = TEXT("wap002");
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	float ARScale = 0.025f;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FWanzerClientCapabilities Capabilities;
+};
+
+USTRUCT(BlueprintType)
+struct WANZERAR_API FWanzerSessionAck
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString SessionId;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString ActiveDepthBackend;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString ActivePlannerBackend;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	float RecommendedKeyframeHz = 2.0f;
+};
+
+USTRUCT(BlueprintType)
 struct WANZERAR_API FWanzerStatePayload
 {
 	GENERATED_BODY()
@@ -86,6 +143,112 @@ struct WANZERAR_API FWanzerStatePayload
 
 	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
 	FString ActiveSkillId;
+};
+
+USTRUCT(BlueprintType)
+struct WANZERAR_API FWanzerSceneObject
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString Id;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString SomId;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString Label;
+
+	/** Axis-aligned 3D bounding box in Protocol RH Z-up meters. */
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FVector BBoxMinBrainM = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FVector BBoxMaxBrainM = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FVector CentroidBrainM = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	float TopSurfaceZBrainM = 0.0f;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	float Confidence = 1.0f;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	TArray<FString> Affordances;
+};
+
+USTRUCT(BlueprintType)
+struct WANZERAR_API FWanzerLedgeAnchor
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString Id;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString ObjectId;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FVector StartBrainM = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FVector EndBrainM = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FVector NormalBrain = FVector::BackwardVector;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	float TopZBrainM = 0.0f;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	float BottomZBrainM = 0.0f;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	float HeightRatioH = 0.0f;
+};
+
+USTRUCT(BlueprintType)
+struct WANZERAR_API FWanzerSceneGraphPayload
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	int32 Revision = 0;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	float FloorZBrainM = 0.0f;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	TArray<FWanzerSceneObject> Objects;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	TArray<FWanzerLedgeAnchor> Ledges;
+};
+
+USTRUCT(BlueprintType)
+struct WANZERAR_API FWanzerUserCommand
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString CommandId;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString Text;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	bool bHasPointingRay = false;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FVector RayOriginBrainM = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FVector RayDirectionBrain = FVector::ForwardVector;
+
+	UPROPERTY(BlueprintReadWrite, Category = "WanzerAR|Protocol")
+	FString Priority = TEXT("normal");
 };
 
 USTRUCT(BlueprintType)
@@ -164,7 +327,16 @@ public:
 	static FString SkillStatusToString(EWanzerSkillStatus Status);
 	static FString FailureCodeToString(EWanzerFailureCode Code);
 
+	static bool PeekEnvelopeType(const FString& JsonStr, FString& OutType);
+
+	static FString SerializeSessionHelloEnvelope(const FWanzerSessionHello& Hello, const FString& MsgId, int64 TimestampMs);
 	static FString SerializeWanzerStateEnvelope(const FWanzerStatePayload& State, const FString& MsgId, int64 TimestampMs);
+	static FString SerializeSceneGraphEnvelope(const FWanzerSceneGraphPayload& Graph, const FString& MsgId, int64 TimestampMs);
+	static FString SerializeUserCommandEnvelope(const FWanzerUserCommand& Command, const FString& MsgId, int64 TimestampMs);
 	static FString SerializeSkillFeedbackEnvelope(const FWanzerSkillFeedback& Feedback, const FString& MsgId, int64 TimestampMs);
+	static FString SerializeHeartbeatEnvelope(const FString& MsgId, int64 TimestampMs);
+
+	static bool DeserializeSessionAckEnvelope(const FString& JsonStr, FWanzerSessionAck& OutAck, FString& OutError);
+	static bool DeserializeSceneGraphEnvelope(const FString& JsonStr, FWanzerSceneGraphPayload& OutGraph, FString& OutError);
 	static bool DeserializeSkillPlanEnvelope(const FString& JsonStr, FWanzerSkillPlan& OutPlan, FString& OutError);
 };

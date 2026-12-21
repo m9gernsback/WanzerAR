@@ -37,6 +37,55 @@ namespace
 		Arr.Add(MakeShared<FJsonValueNumber>(V.Z));
 		return Arr;
 	}
+
+	bool ParseVec3Field(const TSharedPtr<FJsonObject>& Obj, const TCHAR* FieldName, FVector& OutVec)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+		if (!Obj.IsValid() || !Obj->TryGetArrayField(FieldName, Arr) || !Arr || Arr->Num() != 3)
+		{
+			return false;
+		}
+		double X = 0.0, Y = 0.0, Z = 0.0;
+		if (!(*Arr)[0]->TryGetNumber(X) || !(*Arr)[1]->TryGetNumber(Y) || !(*Arr)[2]->TryGetNumber(Z))
+		{
+			return false;
+		}
+		OutVec = FVector(X, Y, Z);
+		return true;
+	}
+
+	bool ParseEnvelopePayload(const FString& JsonStr, const TCHAR* ExpectedType, TSharedPtr<FJsonObject>& OutPayload, FString& OutError)
+	{
+		TSharedPtr<FJsonObject> Root;
+		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonStr);
+		if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
+		{
+			OutError = TEXT("Invalid JSON envelope");
+			return false;
+		}
+
+		FString Version, Type;
+		if (!Root->TryGetStringField(TEXT("protocolVersion"), Version) || Version != WanzerProtocol::Version)
+		{
+			OutError = FString::Printf(TEXT("Unsupported protocolVersion: %s"), *Version);
+			return false;
+		}
+		if (!Root->TryGetStringField(TEXT("type"), Type) || Type != ExpectedType)
+		{
+			OutError = FString::Printf(TEXT("Expected type=%s, got: %s"), ExpectedType, *Type);
+			return false;
+		}
+
+		const TSharedPtr<FJsonObject>* PayloadPtr = nullptr;
+		if (!Root->TryGetObjectField(TEXT("payload"), PayloadPtr) || !PayloadPtr || !PayloadPtr->IsValid())
+		{
+			OutError = TEXT("Missing payload object");
+			return false;
+		}
+
+		OutPayload = *PayloadPtr;
+		return true;
+	}
 }
 
 FString FWanzerProtocolCodec::StanceToString(EWanzerStance Stance)
@@ -112,6 +161,35 @@ FString FWanzerProtocolCodec::FailureCodeToString(EWanzerFailureCode Code)
 	}
 }
 
+bool FWanzerProtocolCodec::PeekEnvelopeType(const FString& JsonStr, FString& OutType)
+{
+	TSharedPtr<FJsonObject> Root;
+	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonStr);
+	if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
+	{
+		return false;
+	}
+	return Root->TryGetStringField(TEXT("type"), OutType);
+}
+
+FString FWanzerProtocolCodec::SerializeSessionHelloEnvelope(const FWanzerSessionHello& Hello, const FString& MsgId, int64 TimestampMs)
+{
+	TSharedRef<FJsonObject> Caps = MakeShared<FJsonObject>();
+	Caps->SetBoolField(TEXT("hasLidarDepth"), Hello.Capabilities.bHasLidarDepth);
+	Caps->SetBoolField(TEXT("hasLocalNneDepth"), Hello.Capabilities.bHasLocalNneDepth);
+	Caps->SetBoolField(TEXT("hasNativeVio"), Hello.Capabilities.bHasNativeVio);
+	Caps->SetBoolField(TEXT("hasSceneMesh"), Hello.Capabilities.bHasSceneMesh);
+
+	TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("platform"), Hello.Platform);
+	Payload->SetStringField(TEXT("clientEngine"), Hello.ClientEngine);
+	Payload->SetStringField(TEXT("mechId"), Hello.MechId);
+	Payload->SetNumberField(TEXT("arScale"), Hello.ARScale);
+	Payload->SetObjectField(TEXT("capabilities"), Caps);
+
+	return ToCompactJson(MakeEnvelope(TEXT("session_hello"), MsgId, TimestampMs, Payload));
+}
+
 FString FWanzerProtocolCodec::SerializeWanzerStateEnvelope(const FWanzerStatePayload& State, const FString& MsgId, int64 TimestampMs)
 {
 	TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
@@ -131,6 +209,90 @@ FString FWanzerProtocolCodec::SerializeWanzerStateEnvelope(const FWanzerStatePay
 	}
 
 	return ToCompactJson(MakeEnvelope(TEXT("wanzer_state"), MsgId, TimestampMs, Payload));
+}
+
+FString FWanzerProtocolCodec::SerializeSceneGraphEnvelope(const FWanzerSceneGraphPayload& Graph, const FString& MsgId, int64 TimestampMs)
+{
+	TArray<TSharedPtr<FJsonValue>> ObjectsArr;
+	ObjectsArr.Reserve(Graph.Objects.Num());
+	for (const FWanzerSceneObject& Obj : Graph.Objects)
+	{
+		TSharedRef<FJsonObject> BBoxObj = MakeShared<FJsonObject>();
+		BBoxObj->SetArrayField(TEXT("min"), MakeVec3Array(Obj.BBoxMinBrainM));
+		BBoxObj->SetArrayField(TEXT("max"), MakeVec3Array(Obj.BBoxMaxBrainM));
+
+		TArray<TSharedPtr<FJsonValue>> AffArr;
+		for (const FString& Aff : Obj.Affordances)
+		{
+			AffArr.Add(MakeShared<FJsonValueString>(Aff));
+		}
+
+		TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
+		Entry->SetStringField(TEXT("id"), Obj.Id);
+		if (!Obj.SomId.IsEmpty())
+		{
+			Entry->SetStringField(TEXT("somId"), Obj.SomId);
+		}
+		Entry->SetStringField(TEXT("label"), Obj.Label);
+		Entry->SetObjectField(TEXT("bbox3d"), BBoxObj);
+		Entry->SetArrayField(TEXT("centroid"), MakeVec3Array(Obj.CentroidBrainM));
+		Entry->SetNumberField(TEXT("topSurfaceZ"), Obj.TopSurfaceZBrainM);
+		Entry->SetNumberField(TEXT("confidence"), FMath::Clamp(Obj.Confidence, 0.0f, 1.0f));
+		Entry->SetArrayField(TEXT("affordances"), AffArr);
+		ObjectsArr.Add(MakeShared<FJsonValueObject>(Entry));
+	}
+
+	TArray<TSharedPtr<FJsonValue>> LedgesArr;
+	LedgesArr.Reserve(Graph.Ledges.Num());
+	for (const FWanzerLedgeAnchor& Ledge : Graph.Ledges)
+	{
+		TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
+		Entry->SetStringField(TEXT("id"), Ledge.Id);
+		if (Ledge.ObjectId.IsEmpty())
+		{
+			Entry->SetField(TEXT("objectId"), MakeShared<FJsonValueNull>());
+		}
+		else
+		{
+			Entry->SetStringField(TEXT("objectId"), Ledge.ObjectId);
+		}
+		Entry->SetArrayField(TEXT("start"), MakeVec3Array(Ledge.StartBrainM));
+		Entry->SetArrayField(TEXT("end"), MakeVec3Array(Ledge.EndBrainM));
+		Entry->SetArrayField(TEXT("normal"), MakeVec3Array(Ledge.NormalBrain));
+		Entry->SetNumberField(TEXT("topZ"), Ledge.TopZBrainM);
+		Entry->SetNumberField(TEXT("bottomZ"), Ledge.BottomZBrainM);
+		Entry->SetNumberField(TEXT("heightRatioH"), FMath::Max(Ledge.HeightRatioH, 0.0f));
+		LedgesArr.Add(MakeShared<FJsonValueObject>(Entry));
+	}
+
+	TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetNumberField(TEXT("revision"), Graph.Revision);
+	Payload->SetNumberField(TEXT("floorZ"), Graph.FloorZBrainM);
+	Payload->SetArrayField(TEXT("objects"), ObjectsArr);
+	Payload->SetArrayField(TEXT("ledges"), LedgesArr);
+
+	return ToCompactJson(MakeEnvelope(TEXT("scene_graph_update"), MsgId, TimestampMs, Payload));
+}
+
+FString FWanzerProtocolCodec::SerializeUserCommandEnvelope(const FWanzerUserCommand& Command, const FString& MsgId, int64 TimestampMs)
+{
+	TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("commandId"), Command.CommandId);
+	Payload->SetStringField(TEXT("text"), Command.Text);
+	if (Command.bHasPointingRay)
+	{
+		TSharedRef<FJsonObject> RayObj = MakeShared<FJsonObject>();
+		RayObj->SetArrayField(TEXT("origin"), MakeVec3Array(Command.RayOriginBrainM));
+		RayObj->SetArrayField(TEXT("direction"), MakeVec3Array(Command.RayDirectionBrain));
+		Payload->SetObjectField(TEXT("pointingRay"), RayObj);
+	}
+	else
+	{
+		Payload->SetField(TEXT("pointingRay"), MakeShared<FJsonValueNull>());
+	}
+	Payload->SetStringField(TEXT("priority"), Command.Priority.IsEmpty() ? TEXT("normal") : Command.Priority);
+
+	return ToCompactJson(MakeEnvelope(TEXT("user_command"), MsgId, TimestampMs, Payload));
 }
 
 FString FWanzerProtocolCodec::SerializeSkillFeedbackEnvelope(const FWanzerSkillFeedback& Feedback, const FString& MsgId, int64 TimestampMs)
@@ -156,35 +318,136 @@ FString FWanzerProtocolCodec::SerializeSkillFeedbackEnvelope(const FWanzerSkillF
 	return ToCompactJson(MakeEnvelope(TEXT("skill_feedback"), MsgId, TimestampMs, Payload));
 }
 
+FString FWanzerProtocolCodec::SerializeHeartbeatEnvelope(const FString& MsgId, int64 TimestampMs)
+{
+	TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetBoolField(TEXT("ok"), true);
+	return ToCompactJson(MakeEnvelope(TEXT("heartbeat"), MsgId, TimestampMs, Payload));
+}
+
+bool FWanzerProtocolCodec::DeserializeSessionAckEnvelope(const FString& JsonStr, FWanzerSessionAck& OutAck, FString& OutError)
+{
+	TSharedPtr<FJsonObject> Payload;
+	if (!ParseEnvelopePayload(JsonStr, TEXT("session_ack"), Payload, OutError))
+	{
+		return false;
+	}
+
+	FWanzerSessionAck Parsed;
+	double KeyframeHz = 2.0;
+	if (!Payload->TryGetStringField(TEXT("sessionId"), Parsed.SessionId) ||
+		!Payload->TryGetStringField(TEXT("activeDepthBackend"), Parsed.ActiveDepthBackend) ||
+		!Payload->TryGetStringField(TEXT("activePlannerBackend"), Parsed.ActivePlannerBackend) ||
+		!Payload->TryGetNumberField(TEXT("recommendedKeyframeHz"), KeyframeHz))
+	{
+		OutError = TEXT("Missing required session_ack fields");
+		return false;
+	}
+	Parsed.RecommendedKeyframeHz = static_cast<float>(KeyframeHz);
+	OutAck = MoveTemp(Parsed);
+	return true;
+}
+
+bool FWanzerProtocolCodec::DeserializeSceneGraphEnvelope(const FString& JsonStr, FWanzerSceneGraphPayload& OutGraph, FString& OutError)
+{
+	TSharedPtr<FJsonObject> Payload;
+	if (!ParseEnvelopePayload(JsonStr, TEXT("scene_graph_update"), Payload, OutError))
+	{
+		return false;
+	}
+
+	FWanzerSceneGraphPayload Parsed;
+	double RevisionD = 0.0, FloorZD = 0.0;
+	if (!Payload->TryGetNumberField(TEXT("revision"), RevisionD) ||
+		!Payload->TryGetNumberField(TEXT("floorZ"), FloorZD))
+	{
+		OutError = TEXT("Missing revision/floorZ in scene_graph_update");
+		return false;
+	}
+	Parsed.Revision = static_cast<int32>(RevisionD);
+	Parsed.FloorZBrainM = static_cast<float>(FloorZD);
+
+	const TArray<TSharedPtr<FJsonValue>>* ObjArr = nullptr;
+	if (Payload->TryGetArrayField(TEXT("objects"), ObjArr) && ObjArr)
+	{
+		for (const TSharedPtr<FJsonValue>& Val : *ObjArr)
+		{
+			const TSharedPtr<FJsonObject> Obj = Val.IsValid() ? Val->AsObject() : nullptr;
+			if (!Obj.IsValid())
+			{
+				continue;
+			}
+			FWanzerSceneObject Entry;
+			Obj->TryGetStringField(TEXT("id"), Entry.Id);
+			Obj->TryGetStringField(TEXT("somId"), Entry.SomId);
+			Obj->TryGetStringField(TEXT("label"), Entry.Label);
+			ParseVec3Field(Obj, TEXT("centroid"), Entry.CentroidBrainM);
+			double TopZD = 0.0, ConfD = 1.0;
+			Obj->TryGetNumberField(TEXT("topSurfaceZ"), TopZD);
+			Obj->TryGetNumberField(TEXT("confidence"), ConfD);
+			Entry.TopSurfaceZBrainM = static_cast<float>(TopZD);
+			Entry.Confidence = static_cast<float>(ConfD);
+
+			const TSharedPtr<FJsonObject>* BBoxPtr = nullptr;
+			if (Obj->TryGetObjectField(TEXT("bbox3d"), BBoxPtr) && BBoxPtr && BBoxPtr->IsValid())
+			{
+				ParseVec3Field(*BBoxPtr, TEXT("min"), Entry.BBoxMinBrainM);
+				ParseVec3Field(*BBoxPtr, TEXT("max"), Entry.BBoxMaxBrainM);
+			}
+			const TArray<TSharedPtr<FJsonValue>>* AffArr = nullptr;
+			if (Obj->TryGetArrayField(TEXT("affordances"), AffArr) && AffArr)
+			{
+				for (const TSharedPtr<FJsonValue>& AffVal : *AffArr)
+				{
+					FString AffStr;
+					if (AffVal.IsValid() && AffVal->TryGetString(AffStr))
+					{
+						Entry.Affordances.Add(AffStr);
+					}
+				}
+			}
+			Parsed.Objects.Add(MoveTemp(Entry));
+		}
+	}
+
+	const TArray<TSharedPtr<FJsonValue>>* LedgeArr = nullptr;
+	if (Payload->TryGetArrayField(TEXT("ledges"), LedgeArr) && LedgeArr)
+	{
+		for (const TSharedPtr<FJsonValue>& Val : *LedgeArr)
+		{
+			const TSharedPtr<FJsonObject> LObj = Val.IsValid() ? Val->AsObject() : nullptr;
+			if (!LObj.IsValid())
+			{
+				continue;
+			}
+			FWanzerLedgeAnchor Entry;
+			LObj->TryGetStringField(TEXT("id"), Entry.Id);
+			LObj->TryGetStringField(TEXT("objectId"), Entry.ObjectId);
+			ParseVec3Field(LObj, TEXT("start"), Entry.StartBrainM);
+			ParseVec3Field(LObj, TEXT("end"), Entry.EndBrainM);
+			ParseVec3Field(LObj, TEXT("normal"), Entry.NormalBrain);
+			double TopZD = 0.0, BotZD = 0.0, RatioD = 0.0;
+			LObj->TryGetNumberField(TEXT("topZ"), TopZD);
+			LObj->TryGetNumberField(TEXT("bottomZ"), BotZD);
+			LObj->TryGetNumberField(TEXT("heightRatioH"), RatioD);
+			Entry.TopZBrainM = static_cast<float>(TopZD);
+			Entry.BottomZBrainM = static_cast<float>(BotZD);
+			Entry.HeightRatioH = static_cast<float>(RatioD);
+			Parsed.Ledges.Add(MoveTemp(Entry));
+		}
+	}
+
+	OutGraph = MoveTemp(Parsed);
+	return true;
+}
+
 bool FWanzerProtocolCodec::DeserializeSkillPlanEnvelope(const FString& JsonStr, FWanzerSkillPlan& OutPlan, FString& OutError)
 {
-	TSharedPtr<FJsonObject> Root;
-	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonStr);
-	if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
+	TSharedPtr<FJsonObject> Payload;
+	if (!ParseEnvelopePayload(JsonStr, TEXT("skill_plan"), Payload, OutError))
 	{
-		OutError = TEXT("Invalid JSON envelope");
 		return false;
 	}
-
-	FString Version, Type;
-	if (!Root->TryGetStringField(TEXT("protocolVersion"), Version) || Version != WanzerProtocol::Version)
-	{
-		OutError = FString::Printf(TEXT("Unsupported protocolVersion: %s"), *Version);
-		return false;
-	}
-	if (!Root->TryGetStringField(TEXT("type"), Type) || Type != TEXT("skill_plan"))
-	{
-		OutError = FString::Printf(TEXT("Expected type=skill_plan, got: %s"), *Type);
-		return false;
-	}
-
-	const TSharedPtr<FJsonObject>* PayloadPtr = nullptr;
-	if (!Root->TryGetObjectField(TEXT("payload"), PayloadPtr) || !PayloadPtr || !PayloadPtr->IsValid())
-	{
-		OutError = TEXT("Missing payload object");
-		return false;
-	}
-	const TSharedPtr<FJsonObject>& Payload = *PayloadPtr;
 
 	FWanzerSkillPlan Parsed;
 	if (!Payload->TryGetStringField(TEXT("planId"), Parsed.PlanId) ||

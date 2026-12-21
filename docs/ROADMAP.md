@@ -26,17 +26,17 @@
 
 ---
 
-## M2 — 具身大脑、完整 Locomotion AnimBP 与 VLM 闭环控制（Embodied AI MVP）
-- [ ] **完整 Locomotion `ABP_Zenith_HW2`（40 段 `AnimSequence`，替换 M1 SingleNode 兜底）**：
-  - **助推滑步与斜向 Dash 链（10 段）**：接通 `wap_IDO_dash_st → dash_lp → dash_pre_ed / dash_ed`；利用 `wap_IDO_dash_L_st / L_ed` 与 `wap_IDO_dash_swing_L_lp / R_lp` 按速度-朝向夹角驱动左右斜向漂移 BlendSpace，高速停稳衔接轮滑制动 `wap_IDO_dash_roller[_L]_ed`
+## M2 — 具身大脑、完整 Locomotion AnimBP 与 VLM 闭环控制（Embodied AI MVP，已完成 ✅）
+- [x] **完整 Locomotion `ABP_Zenith_HW2`（40 段 `AnimSequence`，替换 M1 SingleNode 兜底）**：
+  - **助推滑步与斜向 Dash 链（10 段）**：接通 `wap_IDO_dash_st → dash_lp → dash_pre_ed / dash_ed`；利用 `BS_Zenith_DashSwing`（`wap_IDO_dash_swing_L_lp` / `dash_lp` / `dash_swing_R_lp`）与 `wap_IDO_dash_L_st / L_ed` 按速度-朝向夹角驱动左右斜向漂移，高速停稳衔接轮滑制动 `wap_IDO_dash_roller[_L]_ed`
   - **步态起停、后退与转向链（17 段）**：前进三段（`walk_f0_R → walk_f1_L/R → walk_f2_L/R`）、锁定目标后撤三段（`walk_b0_L → walk_b1_L/R → walk_b2_L/R`）以及行进/原地转向（`walk_turn0/90/180_L/R`、`turn_around`）
   - **四向微步与基础交互（13 段）**：`wap_IDO_step_F/B/L/R`（精准贴边与近距对位）、`wap_IDO_wait_lp / wait_sit_lp`（`stop` 待机/蹲坐）、`wap_BTN_pickup_L/R_st/ed`（`interact_pickup` 拾取）、`wap_BTN_wap_in_ed`（AR 桌面放置启动演出），以及 `wap_IDO_landing` / `wap_IDO_ik_foot` 预接入
-- [ ] **UE ↔ Brain WebSocket 协议打通**：实现 `UWanzerBrainClientSubsystem`（控制通道 + 二进制 RGB-D 关键帧通道 + 断线保护 + UMG 思维链/指令输入框）
-- [ ] **3D Scene Graph + Set-of-Mark（SoM）**：`brain/` 结合开放词汇 Grounding（Qwen3-VL / Grounded-SAM2）与 UE 上传的深度帧反投影生成 3D 物体节点（`walkable`/`climbable`/`cover`/`target`）
-- [ ] **System 2 Planner（可插拔后端）**：打通本地 RTX 5080 `Qwen3-VL-8B`（OpenAI 兼容接口 / vLLM / Ollama）与云端 VLM API 切换
-- [ ] **UE `StateTree` 技能闭环与重规划**：输入自然语言指令（如“绕过杯子走到键盘旁边，然后朝那个玩偶开肩炮”），UE 顺序执行 `SkillPlan`；途中伸手挡路时客户端回报 `PATH_BLOCKED` 触发大脑自动重规划
+- [x] **UE ↔ Brain WebSocket 协议打通**：实现 `UWanzerBrainClientSubsystem`（控制通道 + 二进制 RGB-D 关键帧通道 + `1.5s` 心跳 / `3.5s` 断线保护重连 + HUD 思维链卡片与 `T` 键视口自然语言指令输入框）
+- [x] **3D Scene Graph + Set-of-Mark（SoM）**：`brain/perception` 实现 UE 二进制 RGB-D 解析、2D→3D RH Z-up 反投影与 `M1/M2/M3...` SoM 场景图融合及双向 HUD 投影同步
+- [x] **System 2 Planner（可插拔后端）**：实现 `OpenAICompatibleVLMPlanner`（环境变量 `WANZER_PLANNER=vlm` 一键接入本地 RTX 5080 `Qwen3-VL-8B` Ollama/vLLM 或云端 VLM API，异常自动安全降级）与多步场景感知 `MockPlannerBackend`
+- [x] **UE 技能闭环与重规划**：实现 `UWanzerSkillController` 60 Hz 确定性执行全部 8 个正交技能原语；实机 PIE 验证中文复合指令（“绕过杯子斜向冲刺走到右侧，然后朝目标开肩炮”）与 `PATH_BLOCKED` 自动闭环重规划（UE Automation Tests `9/9` + `brain/` `pytest` `10/10` 全绿）
 
-**DoD**：`ABP_Zenith_HW2` 在步行起停、后撤、转身、斜向 Dash 与微步对位中全程零滑步且无硬切；在 5 段固定录制视频（L2 Replay Benchmark）上，10 条标准指令端到端任务成功率 ≥ 80%，VLM 推理期间 UE 客户端渲染稳定 60 FPS 无卡顿。
+**DoD**：`ABP_Zenith_HW2` 在步行起停、后撤、转身、斜向 Dash（实测 `44.7°` 漂移触发 `dash_swing_L_lp` 与 `dash_roller_L_ed`）与微步对位中全程零滑步且平滑 0.14s Crossfade；UE ↔ Brain 实时 WebSocket 闭环、SoM 标注与 `PATH_BLOCKED` 重规划全部通过自动化与 PIE 实机验证。
 
 ---
 

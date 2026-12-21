@@ -4,21 +4,26 @@
 #include "GameFramework/HUD.h"
 #include "WanzerARHUD.generated.h"
 
+class UMaterialInstanceDynamic;
+class SWidget;
+class SEditableTextBox;
+
 /**
- * Lightweight pure-C++ M1 Desktop AR Telemetry & Spatial Debug HUD:
+ * M1+M2 Desktop AR Telemetry, Brain CoT HUD & Spatial Debug Overlay:
  * - Real-time FPS / frame time budget monitor (60 FPS green indicator)
  * - Active AR source mode, NNE runtime name, inference latency (ms), depth resolution
- * - Zenith HW2 ARScale, effective height H, locomotion & navigation status
- * - Toggleable Depth Map PIP preview, 3D obstacle classification overlays, and NavPath polyline
+ * - Zenith HW2 ARScale, effective height H, active 40-clip AnimSequence & DashDriftAngle
+ * - Brain WebSocket connection state, active Planner backend, VLM reasoningSummary & Skill progress
+ * - Set-of-Mark (SoM) 3D object projections, Depth Map PIP, and Slate command input bar (press T)
  */
-class UMaterialInstanceDynamic;
-
 UCLASS()
 class WANZERAR_API AWanzerARHUD : public AHUD
 {
 	GENERATED_BODY()
 
 public:
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void DrawHUD() override;
 
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|HUD")
@@ -30,9 +35,24 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|HUD")
 	void SetStatusToast(const FString& Message, float DurationSeconds = 3.0f);
 
+	/** Open or close the in-viewport Slate command input box for sending natural-language instructions to Brain. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|HUD")
+	void ToggleCommandInputBar();
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|HUD")
+	bool IsCommandInputOpen() const { return bCommandInputOpen; }
+
 protected:
+	void BuildCommandInputWidget();
+	void DestroyCommandInputWidget();
+	void HandleCommandTextCommitted(const FText& InText, ETextCommit::Type CommitMethod);
+
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> DepthPreviewMID;
+
+	TSharedPtr<SWidget> CommandBarRootWidget;
+	TSharedPtr<SEditableTextBox> CommandTextBox;
+	bool bCommandInputOpen = false;
 
 	bool bShowDebugOverlay = true;
 	float SmoothedFrameTimeMs = 16.6f;

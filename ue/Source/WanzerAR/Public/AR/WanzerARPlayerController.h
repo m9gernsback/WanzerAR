@@ -2,20 +2,22 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
+#include "InputActionValue.h"
 #include "Core/WanzerScaleConfig.h"
 #include "WanzerARPlayerController.generated.h"
 
 class AWanzerCharacter;
 class AWanzerSceneMeshActor;
 class AWanzerARCameraRig;
+class UWanzerInputConfigDataAsset;
 
 /**
- * M1 Desktop AR sandbox controller:
- * - Auto-binds viewport to AWanzerARCameraRig on BeginPlay.
- * - Left-click any tabletop point -> click-to-navigate Zenith HW2 via Dynamic Recast NavMesh.
- * - 1/2/3 -> scale presets (Tabletop / Room / Outdoor), Shift -> Dash.
- * - V -> toggle L2 offline video replay, W -> webcam, O -> depth occlusion, D -> debug PIP,
- *   M -> cycle SceneMesh shading, C -> recalibrate tabletop plane.
+ * M1+M2 Desktop / Cross-Platform AR & Embodied Brain Controller.
+ *
+ * Uses UE 5.9 Enhanced Input exclusively via UWanzerInputConfigDataAsset:
+ * - Zero hardcoded EKeys / Legacy BindKey calls in C++.
+ * - 3 priority-layered UInputMappingContexts (Core, LocomotionActions, ARDebug)
+ *   for effortless platform remapping (Desktop/macOS/iOS Touch) and Shipping debug stripping.
  */
 UCLASS()
 class WANZERAR_API AWanzerARPlayerController : public APlayerController
@@ -29,7 +31,7 @@ public:
 	virtual void SetupInputComponent() override;
 
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Input")
-	void CommandMoveToCursor();
+	void CommandMoveToCursor(bool bKeepFacingOrigin = false);
 
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Scale")
 	void ApplyScalePresetToWanzer(EWanzerScalePreset Preset);
@@ -52,20 +54,69 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Scene")
 	void RecalibrateTabletopPlane();
 
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Brain")
+	void ConnectOrReconnectBrain();
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Brain")
+	void ToggleBrainCommandInput();
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Brain")
+	void SendBrainDemoCommand(const FString& CommandText);
+
+	/** Enable or disable the ARDebug InputMappingContext dynamically at runtime. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Input")
+	void SetARDebugInputEnabled(bool bEnabled);
+
+	/** Data-driven Enhanced Input asset (assign directly on Blueprint subclass or auto-resolved from DefaultInputConfigAsset). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input")
+	TObjectPtr<UWanzerInputConfigDataAsset> InputConfig;
+
+	/** Soft path fallback so pure-C++ GameMode uses DA_Wanzer_InputConfig automatically. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input")
+	TSoftObjectPtr<UWanzerInputConfigDataAsset> DefaultInputConfigAsset;
+
+	/** Mount IMC_Wanzer_ARDebug on BeginPlay (automatically false in Shipping builds unless enabled). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Input")
+	bool bEnableARDebugInput = true;
+
 	/** Relative to repo root (or absolute path) for L2 offline video replay benchmark. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Media")
 	FString DefaultReplayVideoRelativePath = TEXT("../assets/local/videos/tabletop_replay_m1.mp4");
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Brain")
+	FString DefaultBrainServerUrl = TEXT("ws://127.0.0.1:8765");
+
 protected:
+	void EnsureInputConfigResolved();
+	void RegisterInputMappingContexts();
+
 	AWanzerCharacter* FindActiveWanzer() const;
 	AWanzerSceneMeshActor* FindActiveSceneMesh() const;
 	AWanzerARCameraRig* FindActiveCameraRig() const;
 	void ShowToast(const FString& Message) const;
 
-	void OnClickNavigate();
-	void OnPresetTabletop() { ApplyScalePresetToWanzer(EWanzerScalePreset::Tabletop); }
-	void OnPresetRoom() { ApplyScalePresetToWanzer(EWanzerScalePreset::Room); }
-	void OnPresetOutdoor() { ApplyScalePresetToWanzer(EWanzerScalePreset::Outdoor); }
-	void OnDashPressed();
-	void OnDashReleased();
+	// Enhanced Input callbacks
+	void OnClickNavigate(const FInputActionValue& Value);
+	void OnRightClickFaceLockNavigate(const FInputActionValue& Value);
+	void OnPresetTabletop(const FInputActionValue& Value);
+	void OnPresetRoom(const FInputActionValue& Value);
+	void OnPresetOutdoor(const FInputActionValue& Value);
+	void OnDashStarted(const FInputActionValue& Value);
+	void OnDashCompleted(const FInputActionValue& Value);
+	void OnToggleSit(const FInputActionValue& Value);
+	void OnTriggerPickup(const FInputActionValue& Value);
+	void OnMicroStepLateral(const FInputActionValue& Value);
+	void OnTurnInPlace(const FInputActionValue& Value);
+	void OnConnectBrainAction(const FInputActionValue& Value);
+	void OnToggleCommandInputAction(const FInputActionValue& Value);
+	void OnToggleVideoReplayAction(const FInputActionValue& Value);
+	void OnStartWebcamAction(const FInputActionValue& Value);
+	void OnToggleOcclusionAction(const FInputActionValue& Value);
+	void OnToggleDebugHudAction(const FInputActionValue& Value);
+	void OnCycleMeshModeAction(const FInputActionValue& Value);
+	void OnCalibratePlaneAction(const FInputActionValue& Value);
+	void OnSendDemoCommandF1(const FInputActionValue& Value);
+	void OnSendDemoCommandF2(const FInputActionValue& Value);
+
+	bool bSitToggleState = false;
 };
