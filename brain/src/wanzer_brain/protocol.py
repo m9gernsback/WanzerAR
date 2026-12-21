@@ -6,6 +6,7 @@ All spatial coordinates use Right-Handed Z-up meters (RH Z-up m).
 from __future__ import annotations
 
 from typing import Any, Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 PROTOCOL_VERSION: Literal["0.1.0"] = "0.1.0"

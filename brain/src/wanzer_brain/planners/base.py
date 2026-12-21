@@ -5,8 +5,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
+from wanzer_brain.perception.keyframe import ParsedKeyframe
 from wanzer_brain.protocol import (
     SceneGraphPayload,
+    SkillFeedbackPayload,
     SkillPlanPayload,
     UserCommandPayload,
     WanzerStatePayload,
@@ -20,6 +22,9 @@ class PlannerContext:
     state: WanzerStatePayload | None
     scene_graph: SceneGraphPayload | None
     latest_rgb_jpeg: bytes | None = None
+    latest_keyframe: ParsedKeyframe | None = None
+    failed_feedback: SkillFeedbackPayload | None = None
+    replan_attempt: int = 0
 
 
 class PlannerBackend(ABC):

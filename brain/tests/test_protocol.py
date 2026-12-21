@@ -8,12 +8,12 @@ from pathlib import Path
 import jsonschema
 
 from wanzer_brain.protocol import (
+    BBox3D,
     ClientCapabilities,
     LedgeAnchor,
     ProtocolEnvelope,
     SceneGraphPayload,
     SceneObject,
-    BBox3D,
     SessionHelloPayload,
     SkillDirective,
     SkillFeedbackPayload,
