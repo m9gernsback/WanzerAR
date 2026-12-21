@@ -6,6 +6,8 @@
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/Texture2D.h"
+#include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
 
@@ -145,7 +147,7 @@ void AWanzerARHUD::DrawHUD()
 		return;
 	}
 
-	// Bottom-right Depth Map PIP preview
+	// Bottom-right Depth Map PIP preview (normalized via M_AR_DepthPreview so 0.35m..3.2m is readable grayscale/cyan)
 	if (Provider)
 	{
 		if (UTexture2D* DepthTex = Provider->GetDepthTexture())
@@ -156,8 +158,25 @@ void AWanzerARHUD::DrawHUD()
 			const float PipY = Canvas->SizeY - PipH - 16.0f;
 
 			DrawRect(FLinearColor(0.02f, 0.03f, 0.05f, 0.82f), PipX - 4.0f, PipY - 22.0f, PipW + 8.0f, PipH + 26.0f);
-			DrawText(TEXT("Metric Depth (PF_R32_FLOAT, m)"), FLinearColor::White, PipX + 2.0f, PipY - 19.0f, GEngine->GetSmallFont(), 0.9f);
-			DrawTextureSimple(DepthTex, PipX, PipY, PipW / FMath::Max(static_cast<float>(DepthTex->GetSizeX()), 1.0f));
+			DrawText(TEXT("Metric Depth (0.35m near -> 3.2m far)"), FLinearColor::White, PipX + 2.0f, PipY - 19.0f, GEngine->GetSmallFont(), 0.9f);
+
+			if (!DepthPreviewMID)
+			{
+				if (UMaterialInterface* BasePreview = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_AR_DepthPreview.M_AR_DepthPreview")))
+				{
+					DepthPreviewMID = UMaterialInstanceDynamic::Create(BasePreview, this);
+				}
+			}
+
+			if (DepthPreviewMID)
+			{
+				DepthPreviewMID->SetTextureParameterValue(TEXT("MetricDepthTexture"), DepthTex);
+				DrawMaterialSimple(DepthPreviewMID, PipX, PipY, PipW, PipH);
+			}
+			else
+			{
+				DrawTextureSimple(DepthTex, PipX, PipY, PipW / FMath::Max(static_cast<float>(DepthTex->GetSizeX()), 1.0f));
+			}
 		}
 	}
 

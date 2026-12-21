@@ -11,6 +11,8 @@
  * - Zenith HW2 ARScale, effective height H, locomotion & navigation status
  * - Toggleable Depth Map PIP preview, 3D obstacle classification overlays, and NavPath polyline
  */
+class UMaterialInstanceDynamic;
+
 UCLASS()
 class WANZERAR_API AWanzerARHUD : public AHUD
 {
@@ -29,6 +31,9 @@ public:
 	void SetStatusToast(const FString& Message, float DurationSeconds = 3.0f);
 
 protected:
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> DepthPreviewMID;
+
 	bool bShowDebugOverlay = true;
 	float SmoothedFrameTimeMs = 16.6f;
 	FString StatusToastMessage;

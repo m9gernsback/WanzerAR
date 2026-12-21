@@ -1,6 +1,11 @@
 #include "AR/WanzerSceneMeshActor.h"
 #include "AR/WanzerDesktopARProvider.h"
 #include "Components/DynamicMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/BoxComponent.h"
+#include "Engine/StaticMesh.h"
+#include "UObject/ConstructorHelpers.h"
+#include "Camera/CameraComponent.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "DynamicMesh/MeshNormals.h"
@@ -27,6 +32,33 @@ AWanzerSceneMeshActor::AWanzerSceneMeshActor()
 	DynamicMeshComp->SetCastShadow(false);
 	DynamicMeshComp->SetRenderCustomDepth(false);
 
+	// Flat Z=0 ShadowCatcher plane catches crisp Zenith contact shadows in AR mode without depth-mesh N*L stripe artifacts
+	ShadowCatcherPlaneComp = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("ARShadowCatcherPlane"));
+	ShadowCatcherPlaneComp->SetupAttachment(RootComponent);
+	ShadowCatcherPlaneComp->SetRelativeLocation(FVector(0.0, 0.0, 0.1));
+	ShadowCatcherPlaneComp->SetRelativeScale3D(FVector(1.8, 1.4, 1.0));
+	ShadowCatcherPlaneComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	ShadowCatcherPlaneComp->SetCastShadow(false);
+	ShadowCatcherPlaneComp->SetRenderCustomDepth(false);
+	ShadowCatcherPlaneComp->SetHiddenInGame(true);
+	ShadowCatcherPlaneComp->SetVisibility(false);
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> PlaneMeshFinder(TEXT("/Engine/BasicShapes/Plane.Plane"));
+	if (PlaneMeshFinder.Succeeded())
+	{
+		ShadowCatcherPlaneComp->SetStaticMesh(PlaneMeshFinder.Object);
+	}
+
+	// Permanent solid tabletop base floor (top surface at Z = 0, thickness 10 cm) so Zenith never falls
+	// through the zero-thickness DynamicMesh during 5 Hz Chaos collision recooking
+	TabletopBaseFloorComp = CreateDefaultSubobject<UBoxComponent>(TEXT("TabletopBaseFloor"));
+	TabletopBaseFloorComp->SetupAttachment(RootComponent);
+	TabletopBaseFloorComp->SetBoxExtent(FVector(90.0, 70.0, 5.0));
+	TabletopBaseFloorComp->SetRelativeLocation(FVector(0.0, 0.0, -5.0));
+	TabletopBaseFloorComp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	TabletopBaseFloorComp->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+	TabletopBaseFloorComp->SetCanEverAffectNavigation(true);
+	TabletopBaseFloorComp->SetHiddenInGame(true);
+
 	DesktopARProvider = CreateDefaultSubobject<UWanzerDesktopARProvider>(TEXT("DesktopARProvider"));
 
 	ShadowCatcherMaterialAsset = TSoftObjectPtr<UMaterialInterface>(
@@ -43,7 +75,7 @@ void AWanzerSceneMeshActor::BeginPlay()
 		LoadedShadowCatcherMaterial = ShadowCatcherMaterialAsset.LoadSynchronous();
 	}
 
-	if (bBuildDefaultSandboxOnBeginPlay && GetMeshTriangleCount() == 0)
+	if (bBuildDefaultSandboxOnBeginPlay && (GetMeshTriangleCount() == 0 || CachedObstacles.Num() == 0))
 	{
 		BuildDefaultTabletopSandbox();
 	}
@@ -72,17 +104,37 @@ void AWanzerSceneMeshActor::SetVisualMode(EWanzerSceneMeshVisualMode NewMode)
 	case EWanzerSceneMeshVisualMode::SandboxSolid:
 		DynamicMeshComp->SetHiddenInGame(false);
 		DynamicMeshComp->SetMaterial(0, DefaultSandboxMaterial);
+		if (ShadowCatcherPlaneComp)
+		{
+			ShadowCatcherPlaneComp->SetHiddenInGame(true);
+			ShadowCatcherPlaneComp->SetVisibility(false);
+		}
 		break;
 	case EWanzerSceneMeshVisualMode::ARShadowCatcher:
-		DynamicMeshComp->SetHiddenInGame(false);
+		// Keep DynamicMeshComp invisible for pure Chaos collision + Dynamic NavMesh;
+		// render only the flat Z=0 ShadowCatcherPlaneComp for crisp contact shadows on real video!
+		DynamicMeshComp->SetHiddenInGame(true);
 		if (!LoadedShadowCatcherMaterial && !ShadowCatcherMaterialAsset.IsNull())
 		{
 			LoadedShadowCatcherMaterial = ShadowCatcherMaterialAsset.LoadSynchronous();
 		}
-		DynamicMeshComp->SetMaterial(0, LoadedShadowCatcherMaterial ? LoadedShadowCatcherMaterial.Get() : DefaultSandboxMaterial.Get());
+		if (ShadowCatcherPlaneComp)
+		{
+			if (LoadedShadowCatcherMaterial)
+			{
+				ShadowCatcherPlaneComp->SetMaterial(0, LoadedShadowCatcherMaterial);
+			}
+			ShadowCatcherPlaneComp->SetVisibility(true);
+			ShadowCatcherPlaneComp->SetHiddenInGame(false);
+		}
 		break;
 	case EWanzerSceneMeshVisualMode::Hidden:
 		DynamicMeshComp->SetHiddenInGame(true);
+		if (ShadowCatcherPlaneComp)
+		{
+			ShadowCatcherPlaneComp->SetHiddenInGame(true);
+			ShadowCatcherPlaneComp->SetVisibility(false);
+		}
 		break;
 	}
 }
@@ -150,19 +202,33 @@ bool AWanzerSceneMeshActor::UpdateFromDepthFrame(
 		return false;
 	}
 
-	// Scale camera intrinsics to the depth frame resolution (depth model runs at e.g. 518x392)
+	// Match pinhole focal length to active UE camera FOV so depth unprojection aligns 1:1 with the viewport
 	FWanzerCameraIntrinsics DepthIntrinsics = Intrinsics;
-	if (Intrinsics.Width > 0 && Intrinsics.Height > 0
-		&& (Intrinsics.Width != DepthFrame.Width || Intrinsics.Height != DepthFrame.Height))
+	DepthIntrinsics.Width = DepthFrame.Width;
+	DepthIntrinsics.Height = DepthFrame.Height;
+	DepthIntrinsics.Cx = 0.5f * static_cast<float>(DepthFrame.Width);
+	DepthIntrinsics.Cy = 0.5f * static_cast<float>(DepthFrame.Height);
+
+	float HorizontalFovDeg = 55.0f;
+	if (const ACameraActor* CamActor = Cast<ACameraActor>(ReferenceCameraActor))
+	{
+		if (const UCameraComponent* CamComp = CamActor->GetCameraComponent())
+		{
+			HorizontalFovDeg = FMath::Clamp(CamComp->FieldOfView, 20.0f, 120.0f);
+		}
+	}
+	const float FocalPx = (0.5f * static_cast<float>(DepthFrame.Width)) / FMath::Tan(FMath::DegreesToRadians(HorizontalFovDeg * 0.5f));
+	if (Intrinsics.Width <= 0 || Intrinsics.Height <= 0 || ReferenceCameraActor != nullptr)
+	{
+		DepthIntrinsics.Fx = FocalPx;
+		DepthIntrinsics.Fy = FocalPx;
+	}
+	else if (Intrinsics.Width != DepthFrame.Width || Intrinsics.Height != DepthFrame.Height)
 	{
 		const float ScaleX = static_cast<float>(DepthFrame.Width) / static_cast<float>(Intrinsics.Width);
 		const float ScaleY = static_cast<float>(DepthFrame.Height) / static_cast<float>(Intrinsics.Height);
-		DepthIntrinsics.Width = DepthFrame.Width;
-		DepthIntrinsics.Height = DepthFrame.Height;
 		DepthIntrinsics.Fx *= ScaleX;
 		DepthIntrinsics.Fy *= ScaleY;
-		DepthIntrinsics.Cx *= ScaleX;
-		DepthIntrinsics.Cy *= ScaleY;
 	}
 
 	const int32 NumCells = LiveGridWidth * LiveGridHeight;
@@ -181,7 +247,8 @@ bool AWanzerSceneMeshActor::UpdateFromDepthFrame(
 		for (int32 x = 0; x < DepthFrame.Width; x += Stride)
 		{
 			const float DepthM = DepthFrame.DepthMeters[RowOffset + x];
-			if (DepthM <= 0.05f || DepthM > 6.0f)
+			// Filter to tabletop interaction band (skip close airborne hand < 0.55m and distant room walls > 2.6m)
+			if (DepthM <= 0.55f || DepthM > 2.60f)
 			{
 				continue;
 			}
@@ -230,7 +297,7 @@ bool AWanzerSceneMeshActor::UpdateFromDepthFrame(
 		if (HasSample[i])
 		{
 			const float RelZ = MaxCellZ[i] - CalibratedPlaneOffsetZCm;
-			HeightsCm[i] = FMath::Clamp(RelZ, -4.0f, 60.0f);
+			HeightsCm[i] = FMath::Clamp(RelZ, -2.0f, 38.0f);
 		}
 	}
 

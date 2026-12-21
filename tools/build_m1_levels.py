@@ -29,7 +29,12 @@ def get_level_subsystems():
 
 def build_studio_lighting(actor_sub):
     # Key Directional Light (front-3/4 warm studio daylight matching Zenith hero render)
-    key = actor_sub.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 500), unreal.Rotator(-35, -168, 0))
+    # NOTE: UE Python unreal.Rotator positional args are (roll, pitch, yaw); always use keywords!
+    key = actor_sub.spawn_actor_from_class(
+        unreal.DirectionalLight,
+        unreal.Vector(0, 0, 500),
+        unreal.Rotator(roll=0.0, pitch=-35.0, yaw=-168.0),
+    )
     key.set_actor_label("KeyLight_Sun")
     key_comp = key.get_component_by_class(unreal.DirectionalLightComponent)
     key_comp.set_editor_property("intensity", 4.5)
@@ -120,7 +125,11 @@ def build_lookdev_level():
         unreal.log_warning("[build_m1_levels] WanzerCharacter class not found; compile WanzerAREditor first.")
 
     # Hero 3/4 Lookdev Camera framed cleanly at Zenith chest height
-    cam = actor_sub.spawn_actor_from_class(unreal.CameraActor, unreal.Vector(190, 145, 92), unreal.Rotator(-11, -142, 0))
+    cam = actor_sub.spawn_actor_from_class(
+        unreal.CameraActor,
+        unreal.Vector(190, 145, 92),
+        unreal.Rotator(roll=0.0, pitch=-11.0, yaw=-142.0),
+    )
     cam.set_actor_label("Lookdev_HeroCamera")
 
     # Set World GameMode override
@@ -147,10 +156,15 @@ def build_desktop_sandbox_level():
         scene_actor.set_actor_label("AR_SceneMesh_Tabletop")
         scene_actor.build_default_tabletop_sandbox()
 
-    # Tabletop Zenith HW2 (~23.2 cm tall) standing on tabletop Z=0
+    # Tabletop Zenith HW2 (~23.2 cm tall) standing center-stage on desk mat at Z=0
+    # Distance from camera (0,-118,68) to (-8,-10,9) is ~124 cm (behind 0.44m foreground hand, ahead of 1.8m desk)
     wanzer_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerCharacter")
     if wanzer_cls:
-        zenith = actor_sub.spawn_actor_from_class(wanzer_cls, unreal.Vector(-55, -35, 9.0), unreal.Rotator(0, 25, 0))
+        zenith = actor_sub.spawn_actor_from_class(
+            wanzer_cls,
+            unreal.Vector(-8, -10, 9.0),
+            unreal.Rotator(roll=0.0, pitch=0.0, yaw=-65.0),
+        )
         zenith.set_actor_label("Zenith_HW2_Tabletop")
         zenith.set_editor_property("initial_scale_preset", unreal.WanzerScalePreset.TABLETOP)
         zenith.set_scale_preset(unreal.WanzerScalePreset.TABLETOP)
@@ -164,7 +178,11 @@ def build_desktop_sandbox_level():
     # Desktop AR Camera Rig (PostProcess Depth Occlusion + Camera Background + Shadow Catcher)
     cam_rig_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerARCameraRig")
     cam_cls = cam_rig_cls if cam_rig_cls else unreal.CameraActor
-    cam = actor_sub.spawn_actor_from_class(cam_cls, unreal.Vector(0, -115, 78), unreal.Rotator(-32, 90, 0))
+    cam = actor_sub.spawn_actor_from_class(
+        cam_cls,
+        unreal.Vector(0, -118, 68),
+        unreal.Rotator(roll=0.0, pitch=-28.0, yaw=90.0),
+    )
     cam.set_actor_label("AR_DesktopCameraRig")
     if scene_cls and scene_actor and cam:
         scene_actor.set_editor_property("reference_camera_actor", cam)

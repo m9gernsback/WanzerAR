@@ -297,7 +297,9 @@ def build_wanzer_master_material():
 def build_ar_utility_materials():
     """Build M1 AR utility materials under /Game/Materials/."""
     default_black = unreal.EditorAssetLibrary.load_asset(f"{PROJECT_MATS_DIR}/T_Default_ColorBlack")
-    default_mask_black = unreal.EditorAssetLibrary.load_asset(f"{PROJECT_MATS_DIR}/T_Default_MaskBlack")
+    default_linear_black = ensure_default_mask_texture(
+        "T_Default_LinearBlack", (0, 0, 0), unreal.TextureCompressionSettings.TC_DEFAULT, False
+    )
 
     # 1. M_AR_CameraBackground: Unlit MediaTexture camera feed background
     cam_mat = create_or_reset_material(PROJECT_MATS_DIR, "M_AR_CameraBackground")
@@ -363,8 +365,8 @@ def build_ar_utility_materials():
     tex_depth = add_expr(occ_mat, unreal.MaterialExpressionTextureSampleParameter2D, -800, 380)
     tex_depth.set_editor_property("parameter_name", "MetricDepthTexture")
     tex_depth.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
-    if default_mask_black:
-        tex_depth.set_editor_property("texture", default_mask_black)
+    if default_linear_black:
+        tex_depth.set_editor_property("texture", default_linear_black)
     connect(screen_pos, "ViewportUV", tex_depth, "UVs")
 
     def make_scalar(name, val, y):
@@ -466,7 +468,37 @@ return CameraRGB;""",
     unreal.MaterialEditingLibrary.recompile_material(occ_mat)
     unreal.EditorAssetLibrary.save_loaded_asset(occ_mat)
 
-    unreal.log("[setup_zenith_materials] Built M_AR_CameraBackground, M_AR_ShadowCatcher, M_AR_DepthOcclusion")
+    # 4. M_AR_DepthPreview: UI Material mapping PF_R32_FLOAT meters [0.35m..3.2m] -> readable near-bright / far-dark PIP
+    prev_mat = create_or_reset_material(PROJECT_MATS_DIR, "M_AR_DepthPreview")
+    prev_mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_UI)
+
+    p_tex = add_expr(prev_mat, unreal.MaterialExpressionTextureSampleParameter2D, -700, 0)
+    p_tex.set_editor_property("parameter_name", "MetricDepthTexture")
+    p_tex.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    if default_linear_black:
+        p_tex.set_editor_property("texture", default_linear_black)
+
+    p_custom = add_expr(prev_mat, unreal.MaterialExpressionCustom, -320, 0)
+    p_custom.set_editor_property("description", "WanzerAR_DepthRamp")
+    p_custom.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    ci_d = unreal.CustomInput()
+    ci_d.set_editor_property("input_name", unreal.Name("DepthM"))
+    p_custom.set_editor_property("inputs", [ci_d])
+    p_custom.set_editor_property(
+        "code",
+        """float t = saturate(1.0 - (DepthM - 0.35) / 2.85);
+float3 nearCol = float3(1.0, 0.92, 0.45);
+float3 midCol  = float3(0.18, 0.72, 0.88);
+float3 farCol  = float3(0.05, 0.08, 0.18);
+return (t > 0.5) ? lerp(midCol, nearCol, (t - 0.5) * 2.0) : lerp(farCol, midCol, t * 2.0);""",
+    )
+    connect(p_tex, "R", p_custom, "DepthM")
+    connect_prop(p_custom, "", prev_mat, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+
+    unreal.MaterialEditingLibrary.recompile_material(prev_mat)
+    unreal.EditorAssetLibrary.save_loaded_asset(prev_mat)
+
+    unreal.log("[setup_zenith_materials] Built M_AR_CameraBackground, M_AR_ShadowCatcher, M_AR_DepthOcclusion, M_AR_DepthPreview")
 
 
 def reorganize_existing_zenith_root():

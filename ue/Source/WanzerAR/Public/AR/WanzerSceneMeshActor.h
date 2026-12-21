@@ -7,6 +7,8 @@
 #include "WanzerSceneMeshActor.generated.h"
 
 class UDynamicMeshComponent;
+class UStaticMeshComponent;
+class UBoxComponent;
 class UWanzerDesktopARProvider;
 class UMaterialInterface;
 
@@ -116,6 +118,14 @@ public:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Scene")
 	TObjectPtr<UDynamicMeshComponent> DynamicMeshComp;
+
+	/** Flat Z=0 shadow-receiving tabletop plane used in AR mode to catch clean contact shadows without bumpy depth-mesh shading artifacts. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Scene")
+	TObjectPtr<UStaticMeshComponent> ShadowCatcherPlaneComp;
+
+	/** Permanent solid Z=0 tabletop base collider preventing fall-through during 5 Hz DynamicMesh Chaos recooking. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Scene")
+	TObjectPtr<UBoxComponent> TabletopBaseFloorComp;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|AR")
 	TObjectPtr<UWanzerDesktopARProvider> DesktopARProvider;
