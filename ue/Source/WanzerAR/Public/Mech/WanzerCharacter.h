@@ -88,6 +88,9 @@ public:
 	TSoftObjectPtr<UAnimSequence> WalkAnimAsset;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Assets")
+	TSoftObjectPtr<UAnimSequence> WalkRightAnimAsset;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Assets")
 	TSoftObjectPtr<UAnimSequence> DashAnimAsset;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Assets")
@@ -114,7 +117,12 @@ protected:
 	TObjectPtr<UAnimSequence> LoadedWalkAnim;
 
 	UPROPERTY(Transient)
+	TObjectPtr<UAnimSequence> LoadedWalkRightAnim;
+
+	UPROPERTY(Transient)
 	TObjectPtr<UAnimSequence> LoadedDashAnim;
+
+	bool bWalkRightStrideNext = false;
 
 	TArray<FVector> ActivePathPoints;
 	int32 CurrentPathIndex = INDEX_NONE;

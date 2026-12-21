@@ -33,6 +33,8 @@ AWanzerCharacter::AWanzerCharacter()
 		FSoftObjectPath(TEXT("/Game/Wanzer/Imported/Zenith_wap002/Animations/wap_IDO_wait_lp.wap_IDO_wait_lp")));
 	WalkAnimAsset = TSoftObjectPtr<UAnimSequence>(
 		FSoftObjectPath(TEXT("/Game/Wanzer/Imported/Zenith_wap002/Animations/wap_IDO_walk_f1_L.wap_IDO_walk_f1_L")));
+	WalkRightAnimAsset = TSoftObjectPtr<UAnimSequence>(
+		FSoftObjectPath(TEXT("/Game/Wanzer/Imported/Zenith_wap002/Animations/wap_IDO_walk_f1_R.wap_IDO_walk_f1_R")));
 	DashAnimAsset = TSoftObjectPtr<UAnimSequence>(
 		FSoftObjectPath(TEXT("/Game/Wanzer/Imported/Zenith_wap002/Animations/wap_IDO_dash_lp.wap_IDO_dash_lp")));
 	LandingAnimAsset = TSoftObjectPtr<UAnimSequence>(
@@ -88,6 +90,7 @@ void AWanzerCharacter::BeginPlay()
 
 	LoadedIdleAnim = IdleAnimAsset.LoadSynchronous();
 	LoadedWalkAnim = WalkAnimAsset.LoadSynchronous();
+	LoadedWalkRightAnim = WalkRightAnimAsset.LoadSynchronous();
 	LoadedDashAnim = DashAnimAsset.LoadSynchronous();
 
 	ApplyScaleMetricsToComponents();
@@ -245,23 +248,44 @@ void AWanzerCharacter::UpdateFallbackSingleNodeAnimation()
 	if (DesiredState != FallbackAnimState)
 	{
 		FallbackAnimState = DesiredState;
-		UAnimSequence* TargetAnim = LoadedIdleAnim;
 		if (DesiredState == EWanzerLocomotionState::Walk && LoadedWalkAnim)
 		{
-			TargetAnim = LoadedWalkAnim;
+			// LEFT ALIVE splits continuous walking into alternating half-stride clips (f1_L <-> f1_R)
+			const bool bHasAlternatingPair = (LoadedWalkRightAnim != nullptr);
+			UAnimSequence* StartWalkClip = (bHasAlternatingPair && bWalkRightStrideNext)
+				? LoadedWalkRightAnim.Get()
+				: LoadedWalkAnim.Get();
+			bWalkRightStrideNext = !bWalkRightStrideNext;
+			MeshComp->PlayAnimation(StartWalkClip, !bHasAlternatingPair);
 		}
-		else if (DesiredState == EWanzerLocomotionState::Dash && LoadedDashAnim)
+		else
 		{
-			TargetAnim = LoadedDashAnim;
-		}
-		if (TargetAnim)
-		{
-			MeshComp->PlayAnimation(TargetAnim, true);
+			UAnimSequence* TargetAnim = (DesiredState == EWanzerLocomotionState::Dash && LoadedDashAnim)
+				? LoadedDashAnim.Get()
+				: LoadedIdleAnim.Get();
+			if (TargetAnim)
+			{
+				MeshComp->PlayAnimation(TargetAnim, true);
+			}
 		}
 	}
 
 	if (DesiredState == EWanzerLocomotionState::Walk)
 	{
+		// Seamlessly alternate f1_L <-> f1_R at the end of each 1.333s half-stride (end/start poses match < 1 deg)
+		if (LoadedWalkAnim && LoadedWalkRightAnim)
+		{
+			const float CurPos = MeshComp->GetPosition();
+			const UAnimSequence* CurSeq = bWalkRightStrideNext ? LoadedWalkAnim.Get() : LoadedWalkRightAnim.Get();
+			const float CurLen = CurSeq ? CurSeq->GetPlayLength() : 1.333f;
+			if (!MeshComp->IsPlaying() || CurPos >= (CurLen - 0.02f))
+			{
+				UAnimSequence* NextClip = bWalkRightStrideNext ? LoadedWalkRightAnim.Get() : LoadedWalkAnim.Get();
+				bWalkRightStrideNext = !bWalkRightStrideNext;
+				MeshComp->PlayAnimation(NextClip, false);
+			}
+		}
+
 		const float PlayRate = UWanzerAnimInstance::ComputeDistanceMatchedPlayRate(
 			GroundSpeed, CurrentMetrics.ARScale, NativeWalkSpeedCmPerSec);
 		MeshComp->SetPlayRate(PlayRate);
