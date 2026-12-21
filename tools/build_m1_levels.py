@@ -117,7 +117,11 @@ def build_lookdev_level():
     # Spawn Zenith HW2 at Room scale (~1.21 m) for crisp PBR inspection
     wanzer_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerCharacter")
     if wanzer_cls:
-        zenith = actor_sub.spawn_actor_from_class(wanzer_cls, unreal.Vector(0, 0, 42.0), unreal.Rotator(0, 0, 0))
+        zenith = actor_sub.spawn_actor_from_class(
+            wanzer_cls,
+            unreal.Vector(0, 0, 42.0),
+            unreal.Rotator(roll=0.0, pitch=0.0, yaw=65.0),
+        )
         zenith.set_actor_label("Zenith_HW2_Lookdev")
         zenith.set_editor_property("initial_scale_preset", unreal.WanzerScalePreset.ROOM)
         zenith.set_scale_preset(unreal.WanzerScalePreset.ROOM)
@@ -163,7 +167,7 @@ def build_desktop_sandbox_level():
         zenith = actor_sub.spawn_actor_from_class(
             wanzer_cls,
             unreal.Vector(-8, -10, 9.0),
-            unreal.Rotator(roll=0.0, pitch=0.0, yaw=-65.0),
+            unreal.Rotator(roll=0.0, pitch=0.0, yaw=-110.0),
         )
         zenith.set_actor_label("Zenith_HW2_Tabletop")
         zenith.set_editor_property("initial_scale_preset", unreal.WanzerScalePreset.TABLETOP)

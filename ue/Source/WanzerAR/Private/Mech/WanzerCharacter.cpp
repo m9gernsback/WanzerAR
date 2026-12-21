@@ -55,8 +55,8 @@ void AWanzerCharacter::OnConstruction(const FTransform& Transform)
 				MeshComp->SetSkeletalMeshAsset(LoadedMesh);
 			}
 		}
-		// Zenith FBX imports facing +X (UE forward), feet at Z = 0
-		MeshComp->SetRelativeRotation(FRotator::ZeroRotator);
+		// SK_Zenith_HW2 natively faces +Y (like UE Mannequin); rotate -90 deg Yaw so mesh front aligns with Actor +X
+		MeshComp->SetRelativeRotation(FRotator(0.0, -90.0, 0.0));
 		// Tag Zenith into CustomDepth (Stencil=1) for pixel-exact real-world AR depth occlusion
 		MeshComp->SetRenderCustomDepth(true);
 		MeshComp->SetCustomDepthStencilValue(1);
@@ -80,6 +80,10 @@ void AWanzerCharacter::BeginPlay()
 				MeshComp->SetSkeletalMeshAsset(LoadedMesh);
 			}
 		}
+		// Ensure existing level instances also align mesh +Y forward to Actor +X
+		MeshComp->SetRelativeRotation(FRotator(0.0, -90.0, 0.0));
+		MeshComp->SetRenderCustomDepth(true);
+		MeshComp->SetCustomDepthStencilValue(1);
 	}
 
 	LoadedIdleAnim = IdleAnimAsset.LoadSynchronous();
