@@ -119,8 +119,8 @@ void AWanzerARHUD::DrawHUD()
 			else { ++NumHigh; }
 		}
 		DrawText(
-			FString::Printf(TEXT("SceneMesh: %d tris | Obstacles: %d (Step:%d Mantle:%d High:%d)"),
-				SceneActor->GetMeshTriangleCount(), Obstacles.Num(), NumStep, NumMantle, NumHigh),
+			FString::Printf(TEXT("SceneMesh: %d tris | NavTiles: %d | Obs: %d (Step:%d Mantle:%d High:%d)"),
+				SceneActor->GetMeshTriangleCount(), SceneActor->GetActiveNavTileCount(), Obstacles.Num(), NumStep, NumMantle, NumHigh),
 			FLinearColor(0.80f, 0.95f, 0.85f), TextX, CursorY, GEngine->GetSmallFont(), 1.0f);
 		CursorY += LineH + 4.0f;
 	}
@@ -199,6 +199,10 @@ void AWanzerARHUD::DrawHUD()
 		for (int32 i = 0; i + 1 < Pts.Num(); ++i)
 		{
 			DrawDebugLine(GetWorld(), Pts[i] + FVector(0, 0, 2.0), Pts[i + 1] + FVector(0, 0, 2.0), FColor::Cyan, false, -1.0f, 0, 0.8f);
+			if (i > 0)
+			{
+				DrawDebugSphere(GetWorld(), Pts[i] + FVector(0, 0, 2.0), 1.8f, 8, FColor::Yellow, false, -1.0f, 0, 0.4f);
+			}
 		}
 		if (Pts.Num() > 0)
 		{

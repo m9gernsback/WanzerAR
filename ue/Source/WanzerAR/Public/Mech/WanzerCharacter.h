@@ -126,4 +126,16 @@ protected:
 
 	TArray<FVector> ActivePathPoints;
 	int32 CurrentPathIndex = INDEX_NONE;
+
+	/** Requested destination stored for automatic replanning when dynamic obstacles or nav builds occur. */
+	FVector ActiveNavigationTargetCm = FVector::ZeroVector;
+	bool bHasPendingNavTarget = false;
+	bool bWaitingForNavBuild = false;
+
+	/** Progress monitoring to automatically replan if a dynamic obstacle or corner blocks Zenith. */
+	FVector LastProgressLocationCm = FVector::ZeroVector;
+	float StuckProgressTimerSec = 0.0f;
+	int32 ConsecutiveReplanCount = 0;
+
+	bool QueryPathOnNavMesh(const FVector& TargetWorldCm, bool bAllowDirectFallback);
 };

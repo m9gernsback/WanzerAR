@@ -1,10 +1,13 @@
 #include "Mech/WanzerCharacter.h"
 #include "Mech/WanzerAnimInstance.h"
+#include "AR/WanzerSceneMeshActor.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Kismet/GameplayStatics.h"
 #include "NavigationSystem.h"
 #include "NavigationPath.h"
+#include "NavMesh/RecastNavMesh.h"
 #include "Animation/AnimSequence.h"
 
 AWanzerCharacter::AWanzerCharacter()
@@ -111,6 +114,15 @@ void AWanzerCharacter::SetARScale(float NewARScale)
 {
 	CurrentMetrics = UWanzerScaleConfig::ComputeMetrics(NewARScale);
 	ApplyScaleMetricsToComponents();
+
+	if (HasActorBegunPlay() && GetWorld())
+	{
+		if (AWanzerSceneMeshActor* SceneActor = Cast<AWanzerSceneMeshActor>(
+			UGameplayStatics::GetActorOfClass(GetWorld(), AWanzerSceneMeshActor::StaticClass())))
+		{
+			SceneActor->ConfigureRecastNavMeshForMetrics(CurrentMetrics, false);
+		}
+	}
 }
 
 void AWanzerCharacter::SetScalePreset(EWanzerScalePreset Preset)
@@ -167,26 +179,88 @@ bool AWanzerCharacter::NavigateToWorldLocation(const FVector& TargetWorldCm)
 {
 	ActivePathPoints.Reset();
 	CurrentPathIndex = INDEX_NONE;
+	ActiveNavigationTargetCm = TargetWorldCm;
+	bHasPendingNavTarget = true;
+	bWaitingForNavBuild = false;
+	ConsecutiveReplanCount = 0;
+	StuckProgressTimerSec = 0.0f;
+	LastProgressLocationCm = GetActorLocation();
 
+	return QueryPathOnNavMesh(TargetWorldCm, true);
+}
+
+bool AWanzerCharacter::QueryPathOnNavMesh(const FVector& TargetWorldCm, bool bAllowDirectFallback)
+{
 	UWorld* World = GetWorld();
 	if (!World)
 	{
 		return false;
 	}
 
-	if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
+	UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	ARecastNavMesh* RecastNav = NavSys
+		? Cast<ARecastNavMesh>(NavSys->GetDefaultNavDataInstance(FNavigationSystem::DontCreate))
+		: nullptr;
+
+	if (NavSys && RecastNav)
 	{
+		// If Dynamic Recast NavMesh is still building its initial tiles, defer instead of walking straight into walls
+		if (RecastNav->GetNumActiveTiles() == 0 && NavSys->IsNavigationBuildInProgress())
+		{
+			bWaitingForNavBuild = true;
+			return true;
+		}
+
+		const FVector RawStart = GetNavAgentLocation();
+		const FVector StartExtent(
+			FMath::Max(CurrentMetrics.EffectiveHeightCm * 0.8f, 15.0f),
+			FMath::Max(CurrentMetrics.EffectiveHeightCm * 0.8f, 15.0f),
+			FMath::Max(CurrentMetrics.EffectiveHeightCm * 1.5f, 35.0f));
+		const FVector TargetExtent(
+			FMath::Max(CurrentMetrics.EffectiveHeightCm * 1.6f, 30.0f),
+			FMath::Max(CurrentMetrics.EffectiveHeightCm * 1.6f, 30.0f),
+			FMath::Max(CurrentMetrics.EffectiveHeightCm * 2.0f, 45.0f));
+
+		FNavLocation ProjectedStart;
+		FVector QueryStart = RawStart;
+		if (NavSys->ProjectPointToNavigation(RawStart, ProjectedStart, StartExtent, RecastNav))
+		{
+			QueryStart = ProjectedStart.Location;
+		}
+
+		FNavLocation ProjectedTarget;
+		FVector QueryTarget = TargetWorldCm;
+		if (NavSys->ProjectPointToNavigation(TargetWorldCm, ProjectedTarget, TargetExtent, RecastNav))
+		{
+			QueryTarget = ProjectedTarget.Location;
+		}
+
 		UNavigationPath* NavPath = NavSys->FindPathToLocationSynchronously(
-			World, GetActorLocation(), TargetWorldCm, this);
+			World, QueryStart, QueryTarget, this);
 		if (NavPath && NavPath->IsValid() && NavPath->PathPoints.Num() >= 2)
 		{
 			ActivePathPoints = NavPath->PathPoints;
 			CurrentPathIndex = 1;
+			bWaitingForNavBuild = false;
+			LastProgressLocationCm = GetActorLocation();
+			StuckProgressTimerSec = 0.0f;
 			return true;
+		}
+
+		// When active NavMesh tiles exist but no path is possible, do not brute-force walk into walls
+		if (RecastNav->GetNumActiveTiles() > 0)
+		{
+			StopNavigation();
+			return false;
 		}
 	}
 
-	// Fallback direct waypoint when no NavMesh is built yet (e.g. Lookdev level)
+	if (!bAllowDirectFallback)
+	{
+		return false;
+	}
+
+	// Fallback direct waypoint only when the level has no NavMesh at all (e.g. Lookdev level)
 	ActivePathPoints.Add(GetActorLocation());
 	ActivePathPoints.Add(TargetWorldCm);
 	CurrentPathIndex = 1;
@@ -197,10 +271,31 @@ void AWanzerCharacter::StopNavigation()
 {
 	ActivePathPoints.Reset();
 	CurrentPathIndex = INDEX_NONE;
+	bHasPendingNavTarget = false;
+	bWaitingForNavBuild = false;
+	StuckProgressTimerSec = 0.0f;
+	ConsecutiveReplanCount = 0;
 }
 
 void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
 {
+	if (bWaitingForNavBuild && bHasPendingNavTarget)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
+			{
+				const ARecastNavMesh* RecastNav = Cast<ARecastNavMesh>(NavSys->GetDefaultNavDataInstance(FNavigationSystem::DontCreate));
+				if ((RecastNav && RecastNav->GetNumActiveTiles() > 0) || !NavSys->IsNavigationBuildInProgress())
+				{
+					bWaitingForNavBuild = false;
+					QueryPathOnNavMesh(ActiveNavigationTargetCm, false);
+				}
+			}
+		}
+		return;
+	}
+
 	if (!ActivePathPoints.IsValidIndex(CurrentPathIndex))
 	{
 		return;
@@ -211,16 +306,50 @@ void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
 	FVector Delta2D = Waypoint - CurrentLoc;
 	Delta2D.Z = 0.0;
 
-	const float AcceptanceRadius = FMath::Max(CurrentMetrics.CapsuleRadiusCm * 0.8f, 1.5f);
+	const bool bIsFinalWaypoint = (CurrentPathIndex == ActivePathPoints.Num() - 1);
+	const float AcceptanceRadius = bIsFinalWaypoint
+		? FMath::Max(CurrentMetrics.CapsuleRadiusCm * 0.75f, 1.5f)
+		: FMath::Max(CurrentMetrics.CapsuleRadiusCm * 1.15f, 2.5f);
+
 	const double Dist2D = Delta2D.Size();
 	if (Dist2D <= AcceptanceRadius)
 	{
 		++CurrentPathIndex;
+		StuckProgressTimerSec = 0.0f;
+		LastProgressLocationCm = CurrentLoc;
 		if (!ActivePathPoints.IsValidIndex(CurrentPathIndex))
 		{
 			StopNavigation();
 		}
 		return;
+	}
+
+	// Dynamic obstacle / corner-snag recovery: replan if Zenith makes negligible progress over 0.45 s
+	StuckProgressTimerSec += DeltaSeconds;
+	if (StuckProgressTimerSec >= 0.45f)
+	{
+		const double Moved2D = FVector::Dist2D(CurrentLoc, LastProgressLocationCm);
+		const double MinExpectedProgress = FMath::Max(static_cast<double>(CurrentMetrics.EffectiveHeightCm) * 0.04, 0.75);
+		StuckProgressTimerSec = 0.0f;
+		LastProgressLocationCm = CurrentLoc;
+
+		if (Moved2D < MinExpectedProgress)
+		{
+			if (bHasPendingNavTarget && ConsecutiveReplanCount < 3)
+			{
+				++ConsecutiveReplanCount;
+				if (QueryPathOnNavMesh(ActiveNavigationTargetCm, false))
+				{
+					return;
+				}
+			}
+			StopNavigation();
+			return;
+		}
+		else
+		{
+			ConsecutiveReplanCount = 0;
+		}
 	}
 
 	const FVector Direction = Delta2D / Dist2D;

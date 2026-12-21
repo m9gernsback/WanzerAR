@@ -1,15 +1,18 @@
 #include "AR/WanzerSceneMeshActor.h"
 #include "AR/WanzerDesktopARProvider.h"
+#include "Mech/WanzerCharacter.h"
 #include "Components/DynamicMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/BoxComponent.h"
 #include "Engine/StaticMesh.h"
+#include "EngineUtils.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Camera/CameraComponent.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "DynamicMesh/MeshNormals.h"
 #include "NavigationSystem.h"
+#include "NavMesh/RecastNavMesh.h"
 #include "Engine/CollisionProfile.h"
 #include "Materials/MaterialInterface.h"
 #include "Camera/CameraActor.h"
@@ -49,14 +52,15 @@ AWanzerSceneMeshActor::AWanzerSceneMeshActor()
 	}
 
 	// Permanent solid tabletop base floor (top surface at Z = 0, thickness 10 cm) so Zenith never falls
-	// through the zero-thickness DynamicMesh during 5 Hz Chaos collision recooking
+	// through the zero-thickness DynamicMesh during 5 Hz Chaos collision recooking.
+	// Keep it out of NavMesh generation so tall obstacles (Z > AgentHeight) never have a ghost walkable layer underneath.
 	TabletopBaseFloorComp = CreateDefaultSubobject<UBoxComponent>(TEXT("TabletopBaseFloor"));
 	TabletopBaseFloorComp->SetupAttachment(RootComponent);
 	TabletopBaseFloorComp->SetBoxExtent(FVector(90.0, 70.0, 5.0));
 	TabletopBaseFloorComp->SetRelativeLocation(FVector(0.0, 0.0, -5.0));
 	TabletopBaseFloorComp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 	TabletopBaseFloorComp->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
-	TabletopBaseFloorComp->SetCanEverAffectNavigation(true);
+	TabletopBaseFloorComp->SetCanEverAffectNavigation(false);
 	TabletopBaseFloorComp->SetHiddenInGame(true);
 
 	DesktopARProvider = CreateDefaultSubobject<UWanzerDesktopARProvider>(TEXT("DesktopARProvider"));
@@ -79,6 +83,16 @@ void AWanzerSceneMeshActor::BeginPlay()
 	{
 		BuildDefaultTabletopSandbox();
 	}
+
+	// Ensure RecastNavMesh uses H-normalized Tabletop/active-Zenith scale parameters right from BeginPlay
+	FWanzerNormalizedMetrics InitialMetrics = UWanzerScaleConfig::ComputeMetrics(
+		UWanzerScaleConfig::GetPresetScale(EWanzerScalePreset::Tabletop));
+	if (const AWanzerCharacter* ActiveWanzer = Cast<AWanzerCharacter>(
+		UGameplayStatics::GetActorOfClass(GetWorld(), AWanzerCharacter::StaticClass())))
+	{
+		InitialMetrics = ActiveWanzer->GetNormalizedMetrics();
+	}
+	ConfigureRecastNavMeshForMetrics(InitialMetrics, true);
 
 	if (DesktopARProvider)
 	{
@@ -550,4 +564,111 @@ int32 AWanzerSceneMeshActor::GetMeshTriangleCount() const
 		return 0;
 	}
 	return DynamicMeshComp->GetMesh()->TriangleCount();
+}
+
+bool AWanzerSceneMeshActor::ConfigureRecastNavMeshForMetrics(const FWanzerNormalizedMetrics& Metrics, bool bForceRebuild)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+
+	UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	ARecastNavMesh* RecastNav = NavSys
+		? Cast<ARecastNavMesh>(NavSys->GetDefaultNavDataInstance(FNavigationSystem::DontCreate))
+		: nullptr;
+	if (!RecastNav)
+	{
+		for (TActorIterator<ARecastNavMesh> It(World); It; ++It)
+		{
+			RecastNav = *It;
+			break;
+		}
+	}
+	if (!RecastNav)
+	{
+		return false;
+	}
+
+	// Derive Recast generation parameters from Zenith's H-normalized metrics (AGENTS.md Section 2.4).
+	// Include a ~0.06 H safety margin past CapsuleRadius so Zenith rounds obstacle corners cleanly without snagging.
+	const float TargetAgentRadius = FMath::Max(
+		Metrics.NavAgentRadiusCm * 1.25f,
+		Metrics.CapsuleRadiusCm + Metrics.EffectiveHeightCm * 0.06f);
+	const float TargetAgentHeight = FMath::Max(Metrics.EffectiveHeightCm, 10.0f);
+	const float TargetMaxStep = FMath::Max(Metrics.MaxStepHeightCm, 1.0f);
+	const float TargetCellSize = FMath::Clamp(Metrics.EffectiveHeightCm * 0.085f, 1.5f, 19.0f);
+	const float TargetCellHeight = FMath::Clamp(Metrics.EffectiveHeightCm * 0.043f, 1.0f, 10.0f);
+	const float TargetTileSizeUU = FMath::Max(300.0f, TargetCellSize * 128.0f);
+	const float TargetMergeRegionSize = FMath::Max(TargetCellSize * 20.0f, 20.0f);
+
+	const bool bParamsChanged =
+		!FMath::IsNearlyEqual(RecastNav->AgentRadius, TargetAgentRadius, 0.25f) ||
+		!FMath::IsNearlyEqual(RecastNav->AgentHeight, TargetAgentHeight, 0.5f) ||
+		!FMath::IsNearlyEqual(RecastNav->GetCellSize(ENavigationDataResolution::Default), TargetCellSize, 0.25f) ||
+		!FMath::IsNearlyEqual(RecastNav->GetCellHeight(ENavigationDataResolution::Default), TargetCellHeight, 0.25f) ||
+		!FMath::IsNearlyEqual(RecastNav->GetAgentMaxStepHeight(ENavigationDataResolution::Default), TargetMaxStep, 0.25f) ||
+		!FMath::IsNearlyEqual(RecastNav->TileSizeUU, TargetTileSizeUU, 1.0f);
+
+	if (!bParamsChanged && !bForceRebuild && RecastNav->GetNumActiveTiles() > 0)
+	{
+		return true;
+	}
+
+	FNavDataConfig NewConfig = RecastNav->GetConfig();
+	NewConfig.AgentRadius = TargetAgentRadius;
+	NewConfig.AgentHeight = TargetAgentHeight;
+	NewConfig.AgentStepHeight = TargetMaxStep;
+	NewConfig.DefaultQueryExtent = FVector(
+		FMath::Max(TargetAgentRadius * 3.0f, 15.0f),
+		FMath::Max(TargetAgentRadius * 3.0f, 15.0f),
+		FMath::Max(TargetAgentHeight * 1.5f, 35.0f));
+	RecastNav->SetConfig(NewConfig);
+
+	RecastNav->AgentMaxSlope = 44.0f;
+	RecastNav->TileSizeUU = TargetTileSizeUU;
+	RecastNav->MinRegionArea = 0.0f;
+	RecastNav->MergeRegionSize = TargetMergeRegionSize;
+	RecastNav->MaxSimplificationError = 1.0f;
+
+	RecastNav->SetCellSize(ENavigationDataResolution::Low, TargetCellSize * 2.0f);
+	RecastNav->SetCellHeight(ENavigationDataResolution::Low, TargetCellHeight);
+	RecastNav->SetAgentMaxStepHeight(ENavigationDataResolution::Low, TargetMaxStep);
+
+	RecastNav->SetCellSize(ENavigationDataResolution::Default, TargetCellSize);
+	RecastNav->SetCellHeight(ENavigationDataResolution::Default, TargetCellHeight);
+	RecastNav->SetAgentMaxStepHeight(ENavigationDataResolution::Default, TargetMaxStep);
+
+	RecastNav->SetCellSize(ENavigationDataResolution::High, FMath::Max(1.0f, TargetCellSize * 0.75f));
+	RecastNav->SetCellHeight(ENavigationDataResolution::High, TargetCellHeight);
+	RecastNav->SetAgentMaxStepHeight(ENavigationDataResolution::High, TargetMaxStep);
+
+	if (DynamicMeshComp)
+	{
+		FNavigationSystem::UpdateComponentData(*DynamicMeshComp);
+	}
+
+	RecastNav->RebuildAll();
+	UE_LOG(LogTemp, Log,
+		TEXT("[WanzerSceneMeshActor] Configured RecastNavMesh for H=%.1f cm (AgentR=%.2f, AgentH=%.2f, Step=%.2f, Cell=%.2f/%.2f, Tile=%.0f)"),
+		Metrics.EffectiveHeightCm, TargetAgentRadius, TargetAgentHeight, TargetMaxStep, TargetCellSize, TargetCellHeight, TargetTileSizeUU);
+	return true;
+}
+
+int32 AWanzerSceneMeshActor::GetActiveNavTileCount() const
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return 0;
+	}
+	if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
+	{
+		if (const ARecastNavMesh* RecastNav = Cast<ARecastNavMesh>(NavSys->GetDefaultNavDataInstance(FNavigationSystem::DontCreate)))
+		{
+			return RecastNav->GetNumActiveTiles();
+		}
+	}
+	return 0;
 }

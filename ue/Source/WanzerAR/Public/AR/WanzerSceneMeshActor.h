@@ -99,6 +99,18 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Scene")
 	void BuildDefaultTabletopSandbox();
 
+	/**
+	 * Synchronize the level's ARecastNavMesh generation parameters strictly from
+	 * Zenith's H-normalized metrics (AgentRadius, AgentHeight, MaxStepHeight, CellSize)
+	 * and trigger a Dynamic NavMesh rebuild when parameters change.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Navigation")
+	bool ConfigureRecastNavMeshForMetrics(const FWanzerNormalizedMetrics& Metrics, bool bForceRebuild = false);
+
+	/** Number of active populated Recast NavMesh tiles in the current world (0 = not built). */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Navigation")
+	int32 GetActiveNavTileCount() const;
+
 	/** Estimate dominant flat support plane Z (in cm) via robust 25th percentile of sample heights. */
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Scene")
 	static float CalibrateSupportPlaneZ(const TArray<float>& SampleHeightsCm);

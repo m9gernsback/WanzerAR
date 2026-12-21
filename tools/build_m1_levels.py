@@ -173,11 +173,11 @@ def build_desktop_sandbox_level():
         zenith.set_editor_property("initial_scale_preset", unreal.WanzerScalePreset.TABLETOP)
         zenith.set_scale_preset(unreal.WanzerScalePreset.TABLETOP)
 
-    # NavMeshBoundsVolume covering the 160x120 cm tabletop sandbox
-    nav_vol = actor_sub.spawn_actor_from_class(unreal.NavMeshBoundsVolume, unreal.Vector(0, 0, 20), unreal.Rotator(0, 0, 0))
+    # NavMeshBoundsVolume covering the 160x120 cm tabletop sandbox with ample vertical headroom (Z: -120..+280 cm)
+    nav_vol = actor_sub.spawn_actor_from_class(unreal.NavMeshBoundsVolume, unreal.Vector(0, 0, 80), unreal.Rotator(0, 0, 0))
     if nav_vol:
         nav_vol.set_actor_label("AR_Tabletop_NavMeshBounds")
-        nav_vol.set_actor_scale3d(unreal.Vector(2.0, 1.6, 1.0))
+        nav_vol.set_actor_scale3d(unreal.Vector(2.0, 1.6, 2.0))
 
     # Desktop AR Camera Rig (PostProcess Depth Occlusion + Camera Background + Shadow Catcher)
     cam_rig_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerARCameraRig")
