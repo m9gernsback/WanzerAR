@@ -1,0 +1,1275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>当具身智能接管游戏 Boss：相对行为树与状态机的真实边界与架构蓝图</title>
+  <style>
+    :root {
+      --bg: #f7f8fa;
+      --surface: #ffffff;
+      --surface-muted: #f0f2f6;
+      --surface-tint: #eef3ff;
+      --text: #161b26;
+      --text-secondary: #4b5565;
+      --text-muted: #697586;
+      --border: #e3e8ef;
+      --border-strong: #cdd5df;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.1);
+      --emerald: #0f766e;
+      --emerald-soft: rgba(15, 118, 110, 0.1);
+      --amber: #b45309;
+      --amber-soft: rgba(180, 83, 9, 0.1);
+      --rose: #be123c;
+      --rose-soft: rgba(190, 18, 60, 0.09);
+      --code-bg: #1e2430;
+      --code-text: #e6edf3;
+      --radius: 12px;
+      --radius-sm: 8px;
+      --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.04);
+      --shadow: 0 8px 24px rgba(16, 24, 40, 0.06);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-muted: #1c232d;
+      --surface-tint: #132036;
+      --text: #e6edf3;
+      --text-secondary: #b1bac4;
+      --text-muted: #8b949e;
+      --border: #2a313c;
+      --border-strong: #3c4654;
+      --accent: #58a6ff;
+      --accent-soft: rgba(88, 166, 255, 0.14);
+      --emerald: #3fb9a8;
+      --emerald-soft: rgba(63, 185, 168, 0.14);
+      --amber: #f0b429;
+      --amber-soft: rgba(240, 180, 41, 0.14);
+      --rose: #ff7b8a;
+      --rose-soft: rgba(255, 123, 138, 0.14);
+      --code-bg: #090d13;
+      --code-text: #e6edf3;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.75;
+      font-size: 16px;
+      -webkit-font-smoothing: antialiased;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    /* Top Bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.02em;
+      color: var(--text);
+    }
+
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent);
+      display: inline-block;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn-ghost {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-secondary);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+    }
+
+    .btn-ghost:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* Layout */
+    .page-shell {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 36px 24px 88px;
+      display: grid;
+      grid-template-columns: 230px minmax(0, 1fr);
+      gap: 44px;
+      align-items: start;
+    }
+
+    /* Sidebar TOC */
+    .toc {
+      position: sticky;
+      top: 76px;
+      padding: 18px 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .toc-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      margin: 0 0 12px;
+    }
+
+    .toc ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .toc a {
+      display: block;
+      text-decoration: none;
+      color: var(--text-secondary);
+      font-size: 13.5px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      line-height: 1.45;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .toc a:hover,
+    .toc a.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* Main Content */
+    .article {
+      min-width: 0;
+    }
+
+    .hero {
+      padding-bottom: 28px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 34px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 16px;
+    }
+
+    h1 {
+      margin: 0 0 16px;
+      font-size: clamp(28px, 3.6vw, 38px);
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+
+    .subtitle {
+      margin: 0;
+      font-size: 17px;
+      color: var(--text-secondary);
+      max-width: 760px;
+    }
+
+    /* Executive Summary Strip */
+    .tldr-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      margin-top: 26px;
+    }
+
+    .tldr-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 18px 16px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .tldr-tag {
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+      display: inline-block;
+    }
+
+    .tag-blue { color: var(--accent); }
+    .tag-emerald { color: var(--emerald); }
+    .tag-rose { color: var(--rose); }
+
+    .tldr-card h3 {
+      margin: 0 0 8px;
+      font-size: 15.5px;
+      line-height: 1.4;
+    }
+
+    .tldr-card p {
+      margin: 0;
+      font-size: 13.8px;
+      color: var(--text-secondary);
+      line-height: 1.65;
+    }
+
+    /* Sections */
+    section {
+      margin-bottom: 48px;
+      scroll-margin-top: 84px;
+    }
+
+    .section-num {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--accent);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 6px;
+      display: block;
+    }
+
+    h2 {
+      margin: 0 0 16px;
+      font-size: 24px;
+      line-height: 1.35;
+      letter-spacing: -0.01em;
+    }
+
+    h3 {
+      margin: 22px 0 10px;
+      font-size: 17.5px;
+      line-height: 1.4;
+    }
+
+    p {
+      margin: 0 0 14px;
+      color: var(--text-secondary);
+    }
+
+    strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.88em;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: var(--text);
+    }
+
+    /* Callouts */
+    .callout {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: var(--radius-sm);
+      padding: 18px 20px;
+      margin: 20px 0;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .callout.warn {
+      border-left-color: var(--amber);
+      background: color-mix(in srgb, var(--amber-soft) 45%, var(--surface));
+    }
+
+    .callout.danger {
+      border-left-color: var(--rose);
+      background: color-mix(in srgb, var(--rose-soft) 50%, var(--surface));
+    }
+
+    .callout.good {
+      border-left-color: var(--emerald);
+      background: color-mix(in srgb, var(--emerald-soft) 45%, var(--surface));
+    }
+
+    .callout-title {
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--text);
+      margin-bottom: 6px;
+    }
+
+    .callout p:last-child {
+      margin-bottom: 0;
+    }
+
+    /* Contrast Split */
+    .split-two {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin: 20px 0;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-title {
+      font-size: 15.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .pill {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .pill-blue { background: var(--accent-soft); color: var(--accent); }
+    .pill-emerald { background: var(--emerald-soft); color: var(--emerald); }
+    .pill-amber { background: var(--amber-soft); color: var(--amber); }
+    .pill-rose { background: var(--rose-soft); color: var(--rose); }
+
+    .panel ul {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--text-secondary);
+      font-size: 14.5px;
+    }
+
+    .panel li {
+      margin-bottom: 8px;
+    }
+
+    .panel li:last-child {
+      margin-bottom: 0;
+    }
+
+    /* 4 Advantage Cards */
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin: 20px 0;
+    }
+
+    .feature-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .feature-idx {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .feature-card h3 {
+      margin: 0;
+      font-size: 16.5px;
+    }
+
+    .feature-card p {
+      margin: 0;
+      font-size: 14.5px;
+      line-height: 1.68;
+    }
+
+    .feature-meta {
+      margin-top: auto;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    /* Diagram Container */
+    .diagram-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      margin: 22px 0;
+      box-shadow: var(--shadow-sm);
+      overflow-x: auto;
+    }
+
+    .diagram-caption {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-top: 12px;
+      text-align: center;
+    }
+
+    /* Table */
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+      margin: 20px 0;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14.2px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface-muted);
+      color: var(--text);
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    td {
+      color: var(--text-secondary);
+    }
+
+    /* Interactive Boss Selector */
+    .selector-shell {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+      box-shadow: var(--shadow);
+      margin-top: 22px;
+    }
+
+    .selector-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+
+    .tab-btn {
+      border: 1px solid var(--border-strong);
+      background: var(--surface-muted);
+      color: var(--text-secondary);
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .tab-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .tab-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .stack-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .layer-card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 16px;
+      background: var(--surface-muted);
+      transition: all 0.2s ease;
+    }
+
+    .layer-card.state-primary {
+      background: color-mix(in srgb, var(--emerald-soft) 55%, var(--surface));
+      border-color: var(--emerald);
+    }
+
+    .layer-card.state-optional {
+      background: color-mix(in srgb, var(--amber-soft) 50%, var(--surface));
+      border-color: var(--amber);
+    }
+
+    .layer-card.state-skip {
+      opacity: 0.62;
+      border-style: dashed;
+    }
+
+    .layer-freq {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+
+    .layer-name {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .layer-desc {
+      font-size: 13.5px;
+      color: var(--text-secondary);
+      margin: 0;
+      line-height: 1.6;
+    }
+
+    .selector-summary {
+      padding: 14px 16px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-tint);
+      border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--border));
+      font-size: 14.2px;
+      color: var(--text-secondary);
+    }
+
+    .selector-summary strong {
+      color: var(--text);
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding-top: 24px;
+      margin-top: 40px;
+      font-size: 13.5px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    /* Responsive */
+    @media (max-width: 960px) {
+      .page-shell {
+        grid-template-columns: 1fr;
+        gap: 24px;
+      }
+      .toc {
+        position: static;
+      }
+      .tldr-grid,
+      .split-two,
+      .feature-grid,
+      .stack-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media print {
+      .topbar, .toc { display: none; }
+      .page-shell { display: block; padding: 0; }
+      body { background: #fff; color: #000; }
+      .panel, .feature-card, .tldr-card, .diagram-box, .selector-shell {
+        box-shadow: none;
+        break-inside: avoid;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Embodied AI × Game Boss Architecture</span>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn-ghost" id="themeToggle" type="button">切换深色模式</button>
+        <button class="btn-ghost" onclick="window.print()" type="button">打印 / 导出 PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="page-shell">
+    <aside class="toc" aria-label="文章目录">
+      <div class="toc-title">内容导航</div>
+      <ul>
+        <li><a href="#premise">01 · 核心前提：视觉 vs 具身</a></li>
+        <li><a href="#end-to-end">02 · 端到端控制的四大优势</a></li>
+        <li><a href="#motion-matching">03 · 对比 Motion Matching</a></li>
+        <li><a href="#low-freq-vlm">04 · 低频 VLM 的真伪需求</a></li>
+        <li><a href="#blueprint">05 · 三层混合架构蓝图</a></li>
+      </ul>
+    </aside>
+
+    <main class="article">
+      <div class="hero">
+        <div class="eyebrow">游戏 AI 架构专题 · 深度辨析</div>
+        <h1>当具身智能接管游戏 Boss：<br />相对行为树与状态机的真实边界、能力跃迁与工程生态位</h1>
+        <p class="subtitle">
+          当电子游戏拥有“引擎内存全知视角”和成熟的 Motion Matching / 行为树体系时，把具身智能（端到端控制或低频 VLM 分层规划）接入 Boss 究竟是降维打击，还是过度设计？本文从底层控制原理与游戏工程现实出发，给出冷静、可落地的架构判断。
+        </p>
+
+        <div class="tldr-grid">
+          <div class="tldr-card">
+            <span class="tldr-tag tag-blue">判断 01 · 感知误区</span>
+            <h3>游戏 Boss 不需要“看画面”，核心在“具身动力学”</h3>
+            <p>引擎内存天然提供精确坐标、速度与碰撞体。游戏里做具身智能应直接吃<strong>特权状态</strong>，跳过视觉反推，聚焦“身体—物理—多步博弈”的耦合。</p>
+          </div>
+          <div class="tldr-card">
+            <span class="tldr-tag tag-emerald">判断 02 · 动画上限</span>
+            <h3>物理端到端打破了“动捕库凸包”，但需约束可读性</h3>
+            <p>Motion Matching 仍在动捕库内做检索混合；物理 RL/WBC 能泛化到断肢、塌陷与全身抓握，但必须解决动作前摇与演出节奏失控问题。</p>
+          </div>
+          <div class="tldr-card">
+            <span class="tldr-tag tag-rose">判断 03 · VLM 边界</span>
+            <h3>封闭动作 Boss 用低频 VLM 是负优化</h3>
+            <p>低频 VLM 只在<strong>开放组合语义爆炸</strong>的游戏类型（物理沙盒、语音欺骗、跨局宿敌进化、未知 UGC 关卡）中，才能真正超越行为树。</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section 1 -->
+      <section id="premise">
+        <span class="section-num">Section 01</span>
+        <h2>先破除第一重误区：为什么游戏 Boss 不需要“用视觉看”？</h2>
+        <p>
+          谈到具身智能（Embodied AI），人们最先想到的往往是“模型通过摄像头观察画面，然后规划动作”。但在电子游戏领域，把现实机器人的这套前提原封不动套给 Boss，会立刻遇到一个根本性的逻辑漏洞：
+        </p>
+
+        <div class="callout">
+          <div class="callout-title">经典反问：一刀同时覆盖三名玩家，真的需要视觉端到端吗？</div>
+          <p>
+            假设场景中有三名玩家，Boss 需要规划一条恰好同时覆盖三人的挥刀轨迹。在游戏引擎内部，<strong>所有玩家的精确 3D 坐标、速度向量、朝向、碰撞盒、血量与动作帧都直接躺在内存里</strong>。如果只是解决“当前帧计算一条穿过三点的圆弧轨迹”，纯解析几何加上反向动力学（IK）就能在微秒级算得又快又准，完全不需要视觉神经网络。让 Boss 先把内存里的精确浮点数渲染成 2D 像素，再用视觉模型猜回 3D 坐标，属于典型的“脱裤子放屁”。
+          </p>
+        </div>
+
+        <div class="split-two">
+          <div class="panel">
+            <div class="panel-head">
+              <span class="panel-title">现实物理世界中的具身智能</span>
+              <span class="pill pill-amber">感知是核心瓶颈</span>
+            </div>
+            <ul>
+              <li>世界是完全非结构化的，系统不知道物体在哪、是什么、有多重。</li>
+              <li>必须依赖视觉/深度传感器重建 3D 几何与开放词汇语义，才能把混沌现实翻译成结构化状态。</li>
+              <li>追求极高的任务完成率与物理安全性（不能摔坏硬件）。</li>
+            </ul>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <span class="panel-title">电子游戏中的 Boss 具身智能</span>
+              <span class="pill pill-blue">决策与动力学耦合是核心</span>
+            </div>
+            <ul>
+              <li>引擎自带“上帝视角”：可直接喂给模型<strong>特权状态（Privileged State）</strong>——关节角、质心、接触力、玩家位姿、局部地形高度场或体素。</li>
+              <li>跳过视觉退化与延迟，把算力 100% 投入到<strong>连续时空博弈</strong>与<strong>物理全身运动生成</strong>。</li>
+              <li>追求的不是 100% 击杀玩家，而是<strong>高沉浸感、高对抗趣味与可反制性</strong>。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2 -->
+      <section id="end-to-end">
+        <span class="section-num">Section 02</span>
+        <h2>端到端具身控制在游戏 Boss 中的四大真实优势空间</h2>
+        <p>
+          去掉“视觉感知”这层伪需求后，与主流的<strong>行为树（Behavior Tree）/ 有限状态机（FSM）/ 效用 AI（Utility AI）+ 手写几何规则</strong>相比，基于特权状态与物理闭环的端到端控制，在以下四个维度形成了传统工程极难追赶、或维护成本指数级爆炸的代差：
+        </p>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <span class="feature-idx">ADVANTAGE 01</span>
+            <h3>多步连续时空博弈与“逼位 / 诱骗”</h3>
+            <p>
+              三名玩家不是静止木桩，他们会翻滚、卡无敌帧、拉仇恨、互相救援。传统行为树只能编写离散阈值规则（如“3 米内 ≥ 2 人且冷却就绪 → 放横扫”），玩家打几把就能摸清触发边界、背板甚至卡盲区逃课。
+            </p>
+            <p>
+              端到端博弈策略优化的是<strong>未来多步的累积期望收益</strong>，能自发涌现类似人类高手的协同压迫：先用半段起手逼迫近战向左侧翻滚，正好将其赶进远程队友的站位，再顺势变招同时收割三人。
+            </p>
+            <div class="feature-meta">本质跃迁：从「单帧静态几何求解」走向「多步动态博弈优化」</div>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-idx">ADVANTAGE 02</span>
+            <h3>全身动量耦合，告别“上下身硬切拼装”</h3>
+            <p>
+              传统游戏实现“边移动边攻击”通常依赖骨骼分层遮罩（Layered Blend Per Bone）——下半身播跑步循环，上半身叠加挥砍或瞄准动画。一旦涉及重武器劈砍、急停转身或受击失衡，就会暴露出下身匀速滑步、上身僵硬旋转的割裂感。
+            </p>
+            <p>
+              端到端全身控制（Whole-Body Control, WBC）天然耦合了<strong>脚步站位、重心转移、拧腰发力与武器动量</strong>：为打出大范围重斩，Boss 会自动先撤半步蓄力，斩完顺势滑步卸力维持身体平衡。
+            </p>
+            <div class="feature-meta">本质跃迁：从「局部骨骼拼接」走向「真实重心与动量传导」</div>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-idx">ADVANTAGE 03</span>
+            <h3>可破坏与非结构化环境的物理可供性涌现</h3>
+            <p>
+              当战场的石柱可以被打断、地板会实时坍塌倾斜、散落的巨石和残骸能被拾取或踩踏时，传统 BT + NavMesh 必须为每一种地形交互提前手工铺设 <code>SmartObject</code>、<code>NavLink</code>、攀爬锚点与高度分级规则，复杂度随交互种数呈组合爆炸。
+            </p>
+            <p>
+              物理端到端策略在统一动力学空间里直接“借用环境”：脚下打滑时本能撑墙稳住重心、随手抓起身边任意形状的重物投向玩家、在狭窄墙角挥不开长兵时自动改用贴身撞击。
+            </p>
+            <div class="feature-meta">本质跃迁：从「预设脚本锚点」走向「实时物理交互泛化」</div>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-idx">ADVANTAGE 04</span>
+            <h3>面向“心流与可玩性”的条件化导演控制</h3>
+            <p>
+              现实机器人追求 100% 成功率；但游戏 Boss 一旦追求 100% 杀掉玩家就会变成“读指令开挂”。传统行为树调节难度非常粗糙，往往只能改血量、伤害倍率与攻击间隔。
+            </p>
+            <p>
+              通过<strong>条件化策略（Conditioned Policy）</strong>，可将“目标压迫感、留给玩家的反制窗口、进攻侵略性风格”作为控制条件输入策略网络，使 Boss 在贴近玩家水平线的心流边缘持续博弈，既不呆板站桩，也不恶意秒杀。
+            </p>
+            <div class="feature-meta">本质跃迁：从「死板数值调参」走向「可控的动态对手导演」</div>
+          </article>
+        </div>
+      </section>
+
+      <!-- Section 3 -->
+      <section id="motion-matching">
+        <span class="section-num">Section 03</span>
+        <h2>关键辨析：端到端控制 vs. Motion Matching，动画空间真的不同吗？</h2>
+        <p>
+          一个常见的疑问是：既然 <strong>Motion Matching</strong> 已经能做到极度丝滑、摆脱状态机连线，端到端控制所谓的“动画空间无限扩大”到底带来了什么新东西？答案藏在两者的数学边界里。
+        </p>
+
+        <div class="diagram-box">
+          <svg viewBox="0 0 860 270" width="100%" height="auto" role="img" aria-label="传统动画状态机、Motion Matching 与物理端到端控制的能力边界对比图">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor"></path>
+              </marker>
+            </defs>
+
+            <!-- Col 1: FSM / AnimGraph -->
+            <rect x="12" y="18" width="256" height="234" rx="12" fill="var(--surface-muted)" stroke="var(--border-strong)" stroke-width="1.2" />
+            <text x="30" y="46" font-size="14" font-weight="700" fill="var(--text)">1. 传统状态机 + 动画蓝图</text>
+            <text x="30" y="66" font-size="12" fill="var(--text-muted)">离散节点 × 手工连线</text>
+            <circle cx="72" cy="126" r="20" fill="var(--surface)" stroke="var(--text-muted)" stroke-width="1.5" />
+            <text x="72" y="130" text-anchor="middle" font-size="11" fill="var(--text)">待机</text>
+            <circle cx="152" cy="108" r="20" fill="var(--surface)" stroke="var(--text-muted)" stroke-width="1.5" />
+            <text x="152" y="112" text-anchor="middle" font-size="11" fill="var(--text)">奔跑</text>
+            <circle cx="212" cy="166" r="22" fill="var(--surface)" stroke="var(--text-muted)" stroke-width="1.5" />
+            <text x="212" y="170" text-anchor="middle" font-size="11" fill="var(--text)">横扫</text>
+            <circle cx="96" cy="188" r="20" fill="var(--surface)" stroke="var(--text-muted)" stroke-width="1.5" />
+            <text x="96" y="192" text-anchor="middle" font-size="11" fill="var(--text)">受击</text>
+            <line x1="92" y1="121" x2="130" y2="112" stroke="var(--text-muted)" stroke-width="1.4" />
+            <line x1="168" y1="122" x2="196" y2="148" stroke="var(--text-muted)" stroke-width="1.4" />
+            <line x1="190" y1="172" x2="118" y2="185" stroke="var(--text-muted)" stroke-width="1.4" />
+            <line x1="78" y1="146" x2="89" y2="168" stroke="var(--text-muted)" stroke-width="1.4" />
+            <text x="30" y="236" font-size="11.5" fill="var(--text-secondary)">边界：严格锁死在预设片段与过渡边内</text>
+
+            <!-- Col 2: Motion Matching -->
+            <rect x="302" y="18" width="256" height="234" rx="12" fill="var(--surface-muted)" stroke="var(--accent)" stroke-width="1.4" />
+            <text x="320" y="46" font-size="14" font-weight="700" fill="var(--text)">2. Motion Matching + IK</text>
+            <text x="320" y="66" font-size="12" fill="var(--accent)">动捕库特征空间 k-NN 检索混合</text>
+            <!-- Convex hull -->
+            <polygon points="346,120 420,90 508,112 522,174 446,204 358,186" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5,3" />
+            <circle cx="385" cy="135" r="4" fill="var(--accent)" />
+            <circle cx="430" cy="122" r="4" fill="var(--accent)" />
+            <circle cx="476" cy="138" r="4" fill="var(--accent)" />
+            <circle cx="445" cy="170" r="4" fill="var(--accent)" />
+            <circle cx="394" cy="172" r="4" fill="var(--accent)" />
+            <text x="432" y="154" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--accent)">动捕数据凸包</text>
+            <!-- Out-of-distribution X -->
+            <circle cx="534" cy="96" r="10" fill="var(--rose-soft)" stroke="var(--rose)" stroke-width="1.4" />
+            <text x="534" y="100" text-anchor="middle" font-size="11" font-weight="700" fill="var(--rose)">✕</text>
+            <text x="466" y="83" font-size="10.5" fill="var(--rose)">断肢 / 塌陷库外工况</text>
+            <text x="320" y="236" font-size="11.5" fill="var(--text-secondary)">边界：衔接极丝滑，但无法跨出动捕凸包</text>
+
+            <!-- Col 3: Physics WBC / AMP -->
+            <rect x="592" y="18" width="256" height="234" rx="12" fill="var(--surface-muted)" stroke="var(--emerald)" stroke-width="1.6" />
+            <text x="610" y="46" font-size="14" font-weight="700" fill="var(--text)">3. 物理端到端控制 (RL + AMP)</text>
+            <text x="610" y="66" font-size="12" fill="var(--emerald)">真实物理动力学流形上的实时求解</text>
+            <!-- Outer physics manifold -->
+            <ellipse cx="720" cy="148" rx="108" ry="60" fill="var(--emerald-soft)" stroke="var(--emerald)" stroke-width="1.6" />
+            <!-- Inner style prior -->
+            <ellipse cx="705" cy="150" rx="54" ry="30" fill="var(--surface)" stroke="var(--emerald)" stroke-width="1.2" stroke-dasharray="4,3" />
+            <text x="705" y="147" text-anchor="middle" font-size="11" font-weight="600" fill="var(--emerald)">动捕风格先验</text>
+            <text x="705" y="162" text-anchor="middle" font-size="10" fill="var(--text-muted)">(约束动作质感)</text>
+            <text x="786" y="114" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--emerald)">断肢/斜坡</text>
+            <text x="788" y="128" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--emerald)">动态泛化</text>
+            <text x="610" y="236" font-size="11.5" fill="var(--text-secondary)">边界：受物理规律约束，可实时生成库外动作</text>
+          </svg>
+          <div class="diagram-caption">图 1：三类运动生成范式的空间边界对比——Motion Matching 解决“库内衔接”，物理 WBC 解决“库外泛化”</div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>对比维度</th>
+                <th>Motion Matching + Motion Warping + FBIK</th>
+                <th>物理端到端控制（RL + AMP / CALM / WBC）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>底层机制</strong></td>
+                <td>高维特征空间中的<strong>最近邻检索 + 惯性混合</strong>，再通过几何投影与 IK 做局部脚部/手部微调。</td>
+                <td>在物理引擎中逐帧输出<strong>关节目标角或力矩（PD Target / Torque）</strong>，以动捕库作为风格判别器（Style Prior）。</td>
+              </tr>
+              <tr>
+                <td><strong>真正擅长的场景</strong></td>
+                <td>常规地形上任意速度、方向与曲率的移动急停转身，大幅消灭手工动画状态机连线。</td>
+                <td><strong>动捕库未录制的复杂物理工况</strong>：如 Boss 断腿跛行保平衡、左臂损毁导致重心偏移、踩在实时坍塌碎石堆上战斗、被多条锁链拉扯、或被炸飞后在任意斜坡就地撑地起身。</td>
+              </tr>
+              <tr>
+                <td><strong>物理真实感</strong></td>
+                <td>本质仍在播放预设轨迹，强外力或复杂地形下容易穿模、滑步或突然切换成硬邦邦的 Ragdoll。</td>
+                <td>100% 受真实碰撞、摩擦与惯性约束，主动受击反馈、抗扰动与全身物体抓握浑然一体。</td>
+              </tr>
+              <tr>
+                <td><strong>帧级可控性与演出</strong></td>
+                <td><strong>极高</strong>：策划与美术可精确控制前摇帧、判定盒开启帧、顿帧与反制窗口。</td>
+                <td><strong>较难调优</strong>：纯物理策略易出现前摇模糊、发飘或为了保持平衡而做出鬼畜小碎步。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout warn">
+          <div class="callout-title">工程现实警示：动作游戏的“可读性红线”</div>
+          <p>
+            优秀动作游戏的 Boss（如魂系、共斗动作类）本质上是<strong>“节奏大师 + 舞台演出”</strong>——玩家依赖清晰、甚至略微违反物理规律的夸张蓄力、顿帧与固定反制窗口来获得爽感。纯物理端到端控制目前<strong>不适合直接取代所有核心攻击招式的演出帧</strong>，它最能发挥威力的落点是：<strong>巨型或强物理交互 Boss 的破坏地形移动、局部部位破坏后的动态失衡、真实受击恢复与抓握投掷</strong>，并与严格的前摇/可读性约束结合使用。
+          </p>
+        </div>
+      </section>
+
+      <!-- Section 4 -->
+      <section id="low-freq-vlm">
+        <span class="section-num">Section 04</span>
+        <h2>直面最尖锐的问题：做不到端到端，低频 VLM 规划接入 Boss 是否毫无意义？</h2>
+        <p>
+          假设受限于算力、数据或可控性，系统无法做到 60 Hz 端到端控制，只能退而求其次采用<strong>“低频 VLM/LLM 战略规划（0.5–2 Hz）+ 高频确定性技能原语执行（60 Hz 状态机/行为树）”</strong>的分层架构——这对游戏 Boss 还有意义吗？会不会只是一个更慢、更贵的复杂行为树？
+        </p>
+
+        <div class="callout danger">
+          <div class="callout-title">坦诚结论：在传统封闭动作游戏 Boss 里，确实毫无意义，甚至是全面负优化</div>
+          <p>
+            如果你的 Boss 位于封闭竞技场、拥有固定的 10～20 个技能、玩家交互方式只有“攻击 / 翻滚 / 格挡 / 喝药”，把一个延迟 500～1500 ms 的 VLM 塞进去当大脑，会同时踩中三大死穴：
+            <strong>① 频率域严重错配</strong>（动作博弈在 100～300 ms 决胜负，VLM 思考一秒，玩家早已绕背打完一套连招）；
+            <strong>② 平衡性与 QA 灾难</strong>（无法稳定复现和精确卡死二阶段转场节奏与数值平衡）；
+            <strong>③ 成本血亏</strong>（本地推理吃掉数 GB 显存，云端调用有高额费用和网络抖动，只为在十几个技能里做个选择，得不偿失）。
+          </p>
+        </div>
+
+        <h3>那么，低频分层具身系统到底在什么时候才能“吊打行为树”？</h3>
+        <p>
+          核心判据只有一条：<strong>游戏中玩家行为与环境交互的「语义组合空间」，是否大到策划根本不可能用行为树手工穷举。</strong> 只要满足这一条，低频 System 2 就不再是豪华行为树，而是开启了全新的 Boss 形态：
+        </p>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <span class="feature-idx">SCENARIO 01</span>
+            <h3>高自由度物理/化学沙盒与沉浸式模拟（Immersive Sim）</h3>
+            <p>
+              在这类系统驱动型游戏中，玩家热衷于用策划从未预设过的“邪道”逃课 Boss——比如搭高木塔居高临下输出、把满地图炸药桶堆在门口设伏、或拼装奇特载具卡住地形。
+            </p>
+            <p>
+              行为树遇到第 N+1 种未预期玩法只会原地卡墙空挥；而低频语义规划（1～2 秒一次绰绰有余）具备<strong>常识因果推理与反逃课能力</strong>：识别出“玩家躲在易燃木塔顶部”，立即下令改用火焰技能烧毁塔基，或拾起石块远程砸落。
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-idx">SCENARIO 02</span>
+            <h3>自然语言 / 语音交互与战术欺骗型 Boss</h3>
+            <p>
+              当 Boss 可以接入联机小队的语音频道，或允许玩家通过自然语言挑衅、诈降、谈判时，输入空间变成了彻底开放的人类语言意图。
+            </p>
+            <p>
+              低频 System 2 能听懂诸如“奶妈先拉战士，我把 Boss 引到石柱后”的战术沟通，从而实施<strong>针对性声东击西</strong>——表面假装追击残血目标，实则突然转火打断刚准备读条的治疗，甚至用战术意图指挥场内小怪协同围剿。
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-idx">SCENARIO 03</span>
+            <h3>跨战局长期记忆与“真正进化的宿敌”（Nemesis 2.0）</h3>
+            <p>
+              低频规划甚至不必在战斗实时帧中调用，而是在<strong>阶段切换或玩家团灭重开时</strong>异步复盘战局摘要日志。
+            </p>
+            <p>
+              它能总结出“这名玩家总爱贴左腿骗踩踏、且每次抬右臂蓄力都用冰冻打断”，并在下一回合动态改写行为权重、改变战术剧本与反制配装，甚至在开场台词中精准点破玩家的打法习惯，营造极强的真实压迫感。
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-idx">SCENARIO 04</span>
+            <h3>程序化生成 / UGC 无限开放关卡 Boss</h3>
+            <p>
+              在由玩家共创（UGC）或运行时无限程序化生成的异形地图与机关战场中，策划不可能提前手工烘焙掩体标签、机关规则与特定地形策略。
+            </p>
+            <p>
+              低频语义大脑结合场景图（Scene Graph）可以即时理解陌生关卡的拓扑与机关功能（如“这是可引爆的油罐”“这是高台狙击位”），让同一个 Boss 在从未见过的地图里也能打出合理的地形战术。
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <!-- Section 5 -->
+      <section id="blueprint">
+        <span class="section-num">Section 05</span>
+        <h2>工程落地蓝图：未来游戏 Boss 的三层频率域混合架构</h2>
+        <p>
+          把具身智能引入 Boss 设计，最忌讳“用一种模型包打天下”。更务实、能真正上线的未来游戏 Boss 架构，应当严格按照<strong>频率域与问题本质</strong>拆分为三层，各司其职、按需裁剪：
+        </p>
+
+        <div class="diagram-box">
+          <svg viewBox="0 0 860 320" width="100%" height="auto" role="img" aria-label="游戏 Boss 三层频率域混合架构图">
+            <!-- Tier 3: Strategic -->
+            <rect x="24" y="16" width="812" height="82" rx="12" fill="var(--surface-tint)" stroke="var(--accent)" stroke-width="1.5" />
+            <rect x="40" y="30" width="128" height="54" rx="8" fill="var(--accent)" />
+            <text x="104" y="54" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff">战略与语义层</text>
+            <text x="104" y="73" text-anchor="middle" font-size="11.5" fill="#e0edff">0.2 – 1 Hz · 异步</text>
+            <text x="188" y="48" font-size="14.5" font-weight="700" fill="var(--text)">LLM / VLM 语义规划器（按需启用，不阻塞主循环）</text>
+            <text x="188" y="70" font-size="12.5" fill="var(--text-secondary)">处理开放常识推理、反沙盒邪道逃课、语音意图识别、跨战局宿敌复盘与战术目标改写</text>
+            <text x="188" y="88" font-size="11.5" fill="var(--accent)">输出：高层战术意图 / 目标优先级 / 反制策略权重</text>
+
+            <!-- Arrow down -->
+            <line x1="430" y1="98" x2="430" y2="118" stroke="var(--border-strong)" stroke-width="2" />
+            <polygon points="424,114 436,114 430,122" fill="var(--border-strong)" />
+
+            <!-- Tier 2: Tactical -->
+            <rect x="24" y="122" width="812" height="82" rx="12" fill="var(--surface-muted)" stroke="var(--amber)" stroke-width="1.5" />
+            <rect x="40" y="136" width="128" height="54" rx="8" fill="var(--amber)" />
+            <text x="104" y="160" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff">实时博弈层</text>
+            <text x="104" y="179" text-anchor="middle" font-size="11.5" fill="#fff7e6">5 – 15 Hz · &lt; 1ms</text>
+            <text x="188" y="154" font-size="14.5" font-weight="700" fill="var(--text)">轻量级特权状态 RL 策略（MLP / 小 Transformer）或混合 StateTree</text>
+            <text x="188" y="176" font-size="12.5" fill="var(--text-secondary)">直读内存玩家坐标/状态，负责多步连续走位逼迫、技能变招、防背板与心流难度自适应</text>
+            <text x="188" y="194" font-size="11.5" fill="var(--amber)">输出：连续移动期望向量 / 招式选择 / 目标压迫条件</text>
+
+            <!-- Arrow down -->
+            <line x1="430" y1="204" x2="430" y2="224" stroke="var(--border-strong)" stroke-width="2" />
+            <polygon points="424,220 436,220 430,228" fill="var(--border-strong)" />
+
+            <!-- Tier 1: Execution -->
+            <rect x="24" y="228" width="812" height="82" rx="12" fill="var(--surface-muted)" stroke="var(--emerald)" stroke-width="1.5" />
+            <rect x="40" y="242" width="128" height="54" rx="8" fill="var(--emerald)" />
+            <text x="104" y="266" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff">物理执行层</text>
+            <text x="104" y="285" text-anchor="middle" font-size="11.5" fill="#e6fffa">60 Hz · 硬实时</text>
+            <text x="188" y="260" font-size="14.5" font-weight="700" fill="var(--text)">Motion Matching + Control Rig（演出保真） ⇄ 物理 RL + AMP WBC（物理泛化）</text>
+            <text x="188" y="282" font-size="12.5" fill="var(--text-secondary)">负责零滑步移动、复杂地形与断肢自适应、全身动量耦合攻击、真实物理抓握与受击恢复</text>
+            <text x="188" y="300" font-size="11.5" fill="var(--emerald)">输出：帧精确骨骼姿态或物理关节目标角 / 力矩</text>
+          </svg>
+          <div class="diagram-caption">图 2：严格隔离频率域的游戏 Boss 三层混合架构——绝不让低频大模型去干高频微操的活</div>
+        </div>
+
+        <h3>交互式选型参考：不同类型 Boss 应该启用哪几层？</h3>
+        <p>点击下方不同游戏品类的 Boss 场景，查看推荐启用的架构层级与工程避坑建议：</p>
+
+        <div class="selector-shell">
+          <div class="selector-tabs" role="tablist" aria-label="Boss 类型选择">
+            <button class="tab-btn active" type="button" data-profile="action">传统动作 / 魂系 Boss</button>
+            <button class="tab-btn" type="button" data-profile="physics">巨兽 / 可破坏物理战场 Boss</button>
+            <button class="tab-btn" type="button" data-profile="sandbox">开放沙盒 / 沉浸模拟 Boss</button>
+            <button class="tab-btn" type="button" data-profile="social">多人联机语音 / 宿敌进化 Boss</button>
+          </div>
+
+          <div class="stack-grid" id="stackGrid">
+            <!-- Populated by JS -->
+          </div>
+
+          <div class="selector-summary" id="selectorSummary"></div>
+        </div>
+      </section>
+
+      <footer>
+        <span>Embodied AI × Game Boss Architecture Summary</span>
+        <span>面向电子游戏工程与 AI 架构设计的独立技术综述</span>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    // Theme Toggle
+    const themeToggle = document.getElementById('themeToggle');
+    const root = document.documentElement;
+    const savedTheme = localStorage.getItem('boss-arch-theme');
+    if (savedTheme === 'dark') {
+      root.setAttribute('data-theme', 'dark');
+      themeToggle.textContent = '切换浅色模式';
+    }
+    themeToggle.addEventListener('click', () => {
+      const isDark = root.getAttribute('data-theme') === 'dark';
+      if (isDark) {
+        root.removeAttribute('data-theme');
+        localStorage.setItem('boss-arch-theme', 'light');
+        themeToggle.textContent = '切换深色模式';
+      } else {
+        root.setAttribute('data-theme', 'dark');
+        localStorage.setItem('boss-arch-theme', 'dark');
+        themeToggle.textContent = '切换浅色模式';
+      }
+    });
+
+    // Interactive Boss Architecture Selector
+    const profiles = {
+      action: {
+        layers: [
+          {
+            freq: '0.2 – 1 Hz',
+            name: '战略与语义层（VLM/LLM）',
+            badge: '不建议启用',
+            badgeClass: 'pill-rose',
+            state: 'state-skip',
+            desc: '封闭竞技场与固定招式集下，低频大模型只会带来延迟、不可控与高显存开销，全面劣于成熟设计。'
+          },
+          {
+            freq: '5 – 15 Hz',
+            name: '实时博弈层（轻量 RL / StateTree）',
+            badge: '核心主力',
+            badgeClass: 'pill-emerald',
+            state: 'state-primary',
+            desc: '以 StateTree/BT 为骨架保演出阶段，可选引入微秒级轻量 RL 策略做站位逼迫、防背板与心流难度微调。'
+          },
+          {
+            freq: '60 Hz',
+            name: '物理与运动执行层',
+            badge: 'Motion Matching 优先',
+            badgeClass: 'pill-emerald',
+            state: 'state-primary',
+            desc: '优先使用 Motion Matching + Motion Warping + IK，严格锁死起手前摇、判定帧、顿帧与反制窗口。'
+          }
+        ],
+        summary: '<strong>选型结论：</strong>传统动作 Boss 的核心是“高可读性的节奏博弈”。切忌盲目接入 VLM 或纯物理无约束策略；用 StateTree 搭配轻量特权状态网络 + 精确动捕混合才是最佳工程解。'
+      },
+      physics: {
+        layers: [
+          {
+            freq: '0.2 – 1 Hz',
+            name: '战略与语义层（VLM/LLM）',
+            badge: '可选（反逃课）',
+            badgeClass: 'pill-amber',
+            state: 'state-optional',
+            desc: '仅当战场具备高度自由的破坏建造玩法时异步介入，识别玩家利用地形残骸构造的极端安全区。'
+          },
+          {
+            freq: '5 – 15 Hz',
+            name: '实时博弈层（特权状态 RL）',
+            badge: '核心主力',
+            badgeClass: 'pill-emerald',
+            state: 'state-primary',
+            desc: '直接读取地形高度场与多玩家位姿，规划多步合围、借地形冲锋及多人同时覆盖的攻击节奏。'
+          },
+          {
+            freq: '60 Hz',
+            name: '物理与运动执行层（RL + AMP WBC）',
+            badge: '最大收益层',
+            badgeClass: 'pill-emerald',
+            state: 'state-primary',
+            desc: '具身物理控制价值最高：自然呈现断腿跛行、废墟攀爬、全身动量挥砍、抓握投掷残骸与真实受击失衡。'
+          }
+        ],
+        summary: '<strong>选型结论：</strong>这是端到端物理具身控制（WBC）最能打出代差的品类。动捕库退居为“风格先验”，让 Boss 在实时塌陷与部位破坏中展现出传统动画无法穷举的鲜活物理生命力。'
+      },
+      sandbox: {
+        layers: [
+          {
+            freq: '0.2 – 1 Hz',
+            name: '战略与语义层（LLM / VLM）',
+            badge: '不可替代',
+            badgeClass: 'pill-emerald',
+            state: 'state-primary',
+            desc: '核心价值所在：理解场景图与物体化学/物理属性，看懂玩家各种邪道逃课（木塔、炸药阵、载具）并即时反制。'
+          },
+          {
+            freq: '5 – 15 Hz',
+            name: '实时博弈层（技能原语调度）',
+            badge: '稳定执行桥',
+            badgeClass: 'pill-emerald',
+            state: 'state-primary',
+            desc: '承接高层战术意图，将“烧毁塔基 / 绕后拆装置”拆解为平滑的局部走位、瞄准与技能执行，并回报失败码触发重规划。'
+          },
+          {
+            freq: '60 Hz',
+            name: '物理与运动执行层',
+            badge: '按表现需求选型',
+            badgeClass: 'pill-amber',
+            state: 'state-optional',
+            desc: '可用 Motion Matching + Control Rig 保证开发效率；若重度依赖抓取任意沙盒道具，可叠加局部物理控制。'
+          }
+        ],
+        summary: '<strong>选型结论：</strong>在沉浸式模拟与开放沙盒中，低频分层具身系统彻底摆脱了“豪华行为树”的质疑——它解决的是策划绝对无法手工穷举的开放常识反制问题。'
+      },
+      social: {
+        layers: [
+          {
+            freq: '事件驱动 / 跨回合',
+            name: '战略与语义层（LLM + 记忆）',
+            badge: '核心卖点',
+            badgeClass: 'pill-emerald',
+            state: 'state-primary',
+            desc: '解析联机语音战术或玩家历史战斗日志，实现战中声东击西、指挥小怪协同，以及跨战局针对玩家习惯的“宿敌进化”。'
+          },
+          {
+            freq: '5 – 15 Hz',
+            name: '实时博弈层（条件化策略 / BT）',
+            badge: '核心主力',
+            badgeClass: 'pill-emerald',
+            state: 'state-primary',
+            desc: '接收高层下发的战术权重（如“优先假攻近战、实则转火治疗”），以低延迟高帧率执行精准的多目标压迫。'
+          },
+          {
+            freq: '60 Hz',
+            name: '物理与运动执行层',
+            badge: '标准动画管线即可',
+            badgeClass: 'pill-amber',
+            state: 'state-optional',
+            desc: '无需强求全物理关节控制；成熟的 Motion Matching + 表情/语音同步 + IK 即可支撑极具压迫感的智能宿敌体验。'
+          }
+        ],
+        summary: '<strong>选型结论：</strong>跨回合记忆复盘与语言意图欺骗，把大模型的高延迟转化为“思考与记忆深度”，既不卡顿战斗主循环，又给了玩家前所未有的“它真的记住了我的套路”的震撼感。'
+      }
+    };
+
+    const stackGrid = document.getElementById('stackGrid');
+    const selectorSummary = document.getElementById('selectorSummary');
+    const tabButtons = document.querySelectorAll('.tab-btn');
+
+    function renderProfile(key) {
+      const data = profiles[key];
+      stackGrid.innerHTML = data.layers.map(layer => `
+        <div class="layer-card ${layer.state}">
+          <div class="layer-freq">${layer.freq}</div>
+          <div class="layer-name">
+            <span>${layer.name}</span>
+            <span class="pill ${layer.badgeClass}">${layer.badge}</span>
+          </div>
+          <p class="layer-desc">${layer.desc}</p>
+        </div>
+      `).join('');
+      selectorSummary.innerHTML = data.summary;
+    }
+
+    tabButtons.forEach(btn => {
+      btn.addEventListener('click', () => {
+        tabButtons.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        renderProfile(btn.dataset.profile);
+      });
+    });
+
+    renderProfile('action');
+
+    // Scrollspy for TOC
+    const tocLinks = document.querySelectorAll('.toc a');
+    const sections = Array.from(tocLinks).map(a => document.querySelector(a.getAttribute('href')));
+    const observer = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          const id = entry.target.getAttribute('id');
+          tocLinks.forEach(link => {
+            link.classList.toggle('active', link.getAttribute('href') === '#' + id);
+          });
+        }
+      });
+    }, { rootMargin: '-20% 0px -65% 0px' });
+
+    sections.forEach(sec => sec && observer.observe(sec));
+  </script>
+</body>
+</html>
