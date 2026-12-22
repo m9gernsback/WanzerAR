@@ -7,7 +7,7 @@
 ## 1. 目标与资产红线
 
 0. **首发目标锁定 Zenith HW2（`wap002`）**：M0–M4 期间所有资产导入、骨骼/Control Rig 绑定、武器挂点、攀爬参数与评测基准均以 **Zenith HW2 (`wap002`)** 为唯一验收目标；不在早期为多机型分摊复杂度（仅 M3 允许从 Svarog `wap004` 重定向跳跃动画至 Zenith）。
-1. **禁止提交受版权保护的游戏资产与模型权重**：严禁将 `.fbx`、`.glb`、`.blend`、`.dds`、`.onnx`、`.engine` 以及 `ue/Content/Wanzer/Imported/` 下由 LEFT ALIVE 导入的 `.uasset` 提交到 Git。所有源资产通过本地 `assets/manifest.json` 挂载自 `LeftAlive-Remake` 并由 `tools/` 脚本一键导入。
+1. **禁止提交原始导出源文件与模型权重（私有仓追踪 UE 导入资产）**：严禁将原始/中间导出资产（`.fbx`、`.glb`、`.gltf`、`.blend`、`.usd*`、`.dds`、`.tga`）、本地清单（`assets/manifest.json`）以及 AI 模型权重（`.onnx`、`.engine`、`.safetensors`、`.pt`、`.pth`、`.gguf`、`.mlpackage`、`ue/Content/AI/Models/`）提交到 Git；在本私有仓库中，允许提交 `ue/Content/Wanzer/Imported/` 下已导入 UE 的 `.uasset` 资产（含工具脚本烘焙的 Distance 曲线与 Sync Markers，与 `.gitignore` 保持一致）。源资产仍通过本地 `assets/manifest.json` 挂载自 `LeftAlive-Remake` 并由 `tools/` 脚本导入。
 2. **优先从 Blender 源场景导出无损 FBX/USD**：不要在 UE 中导入为 Web 压缩的 `*.meshopt.glb`（避免量化精度损失与绑定姿势空间偏移）；直接从 `LeftAlive-Remake/blender/Wap02_animated.blend` 导出无损骨架与 110 段动画，并校验 `bpy.data.images` 中无 `0x0` 失效贴图。
 3. **PBR 金属质感与 IBL 强制要求**：Zenith 装甲金属度约为 `0.55`（来自 `_smal` 通道），场景必须启用实时 SkyLight / Reflection Capture（iOS 对接 `AREnvironmentProbeAnchor`，桌面端由相机画面生成低频环境反射球），避免金属装甲死黑或高光过曝。
 
