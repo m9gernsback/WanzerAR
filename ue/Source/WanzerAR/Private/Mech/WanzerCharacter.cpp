@@ -29,7 +29,9 @@ AWanzerCharacter::AWanzerCharacter()
 		MoveComp->bSnapToPlaneAtStart = false;
 		MoveComp->MaxAcceleration = 560.0f * 0.025f;
 		MoveComp->BrakingDecelerationWalking = 360.0f * 0.025f;
+		MoveComp->bUseSeparateBrakingFriction = true;
 		MoveComp->GroundFriction = 5.5f;
+		MoveComp->BrakingFriction = 5.5f;
 		MoveComp->BrakingFrictionFactor = 1.0f;
 	}
 
@@ -336,8 +338,13 @@ void AWanzerCharacter::ApplyScaleMetricsToComponents()
 		MoveComp->MaxAcceleration = NativeMaxAccelerationCmPerSecSq * CurrentMetrics.ARScale;
 
 		const bool bUseDashKinematics = bDashing || (GetVelocity().Size2D() > WalkSpeed * 1.15f);
+		MoveComp->bUseSeparateBrakingFriction = true;
 		MoveComp->BrakingDecelerationWalking = (bUseDashKinematics ? NativeDashBrakingDecelCmPerSecSq : NativeWalkBrakingDecelCmPerSecSq) * CurrentMetrics.ARScale;
-		MoveComp->GroundFriction = bUseDashKinematics ? DashGroundFriction : WalkGroundFriction;
+		// Separate steering traction (GroundFriction) from coast/brake slide (BrakingFriction):
+		// high GroundFriction (8.0) keeps roller-carving arcs glued to ActorForward with zero lateral ice-skid,
+		// while low BrakingFriction (1.6) preserves the authentic roller-skate brake slide when decelerating.
+		MoveComp->GroundFriction = bUseDashKinematics ? DashCarveGroundFriction : WalkGroundFriction;
+		MoveComp->BrakingFriction = bUseDashKinematics ? DashGroundFriction : WalkGroundFriction;
 		MoveComp->RotationRate = FRotator(0.0, bUseDashKinematics ? DashRotationRateDegPerSec : WalkRotationRateDegPerSec, 0.0);
 
 		MoveComp->NavAgentProps.AgentRadius = CurrentMetrics.NavAgentRadiusCm;
@@ -356,18 +363,20 @@ bool AWanzerCharacter::NavigateToWorldLocation(const FVector& TargetWorldCm)
 	bLastNavigationFailedDueToBlock = false;
 	QueuedTurnDeltaYawDeg = 0.0f;
 
-	// If Zenith is already mid-turn (e.g. Q/E or prior TurnBeforeMove) in normal walk mode,
-	// let the active step plant cleanly instead of snapping mid-air, then re-align to the new path.
-	if (bCurveTurnActive && !bDashing && !bHasFaceTarget)
+	// If Zenith is already mid-turn (e.g. Q/E or prior TurnBeforeMove), let the active step plant cleanly
+	// instead of snapping mid-air, then re-align to the new path (applies equally to Walk & Dash).
+	if (bCurveTurnActive && !bHasFaceTarget)
 	{
 		bTurningBeforeMove = true;
 		bBrakingForTurn = false;
+		BrakingTurnBiasDeg = 0.0f;
 	}
 	else
 	{
 		bCurveTurnActive = false;
 		bTurningBeforeMove = false;
 		bBrakingForTurn = false;
+		BrakingTurnBiasDeg = 0.0f;
 		CurveTurnAnimTimeSec = 0.0f;
 		if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
 		{
@@ -483,6 +492,7 @@ void AWanzerCharacter::StopNavigation()
 	}
 	bTurningBeforeMove = false;
 	bBrakingForTurn = false;
+	BrakingTurnBiasDeg = 0.0f;
 }
 
 void AWanzerCharacter::BeginCurveDrivenTurn(float DeltaYawDeg, bool bFastChain, bool bQueueSplitRemainder)
@@ -683,8 +693,8 @@ void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
 
 	const FVector Direction = Delta2D / Dist2D;
 
-	// Zero-slide Curve-Driven Turn-to-Move: pivot via BS_Zenith_WalkTurn_L/R locked 1:1 to RootYaw curve
-	if (bDashing || bHasFaceTarget)
+	// Right-click FaceTarget lock explicitly enables strafing, backward walk (b0..b2), and diagonal Dash drift.
+	if (bHasFaceTarget)
 	{
 		if (bTurningBeforeMove || bCurveTurnActive)
 		{
@@ -697,6 +707,7 @@ void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
 		}
 		bTurningBeforeMove = false;
 		bBrakingForTurn = false;
+		BrakingTurnBiasDeg = 0.0f;
 		AddMovementInput(Direction, 1.0f);
 		return;
 	}
@@ -705,13 +716,21 @@ void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
 	const float DeltaYawDeg = FMath::UnwindDegrees(DesiredYaw - GetActorRotation().Yaw);
 	const float AbsDeltaYaw = FMath::Abs(DeltaYawDeg);
 	const float ScaledWalkSpeed = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
-	const bool bNearStationary = GetVelocity().Size2D() < (ScaledWalkSpeed * 0.06f);
-	const bool bCloseOffAxisWaypoint = (Dist2D < CurrentMetrics.EffectiveHeightCm * 0.45f) && (AbsDeltaYaw >= TurnBeforeMoveThresholdDeg);
+	const float Speed2D = GetVelocity().Size2D();
+	const bool bNearStationary = Speed2D < (ScaledWalkSpeed * (bDashing ? 0.08f : 0.06f));
+	const float BrakeAngleDeg = bDashing ? BrakeToTurnWhileDashingDeg : BrakeToTurnWhileWalkingDeg;
+	const float CloseTurnRadiusCm = CurrentMetrics.EffectiveHeightCm * (bDashing ? 0.75f : 0.45f);
+	const float CloseTurnAngleDeg = bDashing ? 25.0f : TurnBeforeMoveThresholdDeg;
+	const bool bCloseOffAxisWaypoint = (Dist2D < CloseTurnRadiusCm) && (AbsDeltaYaw >= CloseTurnAngleDeg);
 
-	// While walking, any turn >= 35 deg (or nearby off-axis click inside turning circle) brakes cleanly
-	// to < 6% speed first so Zenith pivots via zero-slide BS_Zenith_WalkTurn without lateral skidding.
-	if (!bTurningBeforeMove && !bNearStationary && (AbsDeltaYaw >= BrakeToTurnWhileWalkingDeg || bCloseOffAxisWaypoint))
+	// While walking (>= 35 deg) or dashing (>= 55 deg, or tight inside-radius click), brake cleanly along
+	// the current heading first (no backward/sideways skating spin!), then pivot via zero-slide BS_Zenith_WalkTurn.
+	if (!bTurningBeforeMove && !bNearStationary && (AbsDeltaYaw >= BrakeAngleDeg || bCloseOffAxisWaypoint))
 	{
+		if (!bBrakingForTurn)
+		{
+			BrakingTurnBiasDeg = DeltaYawDeg;
+		}
 		bBrakingForTurn = true;
 	}
 
@@ -725,12 +744,13 @@ void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
 			return;
 		}
 		bBrakingForTurn = false;
+		BrakingTurnBiasDeg = 0.0f;
 	}
 
 	if (!bTurningBeforeMove && bNearStationary && AbsDeltaYaw >= TurnBeforeMoveThresholdDeg)
 	{
 		bTurningBeforeMove = true;
-		BeginCurveDrivenTurn(DeltaYawDeg, false, false);
+		BeginCurveDrivenTurn(DeltaYawDeg, /*bFastChain=*/bDashing, false);
 		return;
 	}
 
@@ -760,9 +780,12 @@ void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
 		}
 	}
 
-	// Forward-clamped steering while walking gentle curves (< 35 deg): keeps velocity within +/-8 deg
-	// of ActorForward (eliminating crab-walking/lateral skid) while smoothly rotating at WalkRotationRateDegPerSec.
-	const float SteerOffsetDeg = FMath::Clamp(DeltaYawDeg, -8.0f, 8.0f);
+	// Forward-clamped steering:
+	// - Walk (< 35 deg): clamp +/-8 deg @ 38 deg/s (zero crab-walk lateral skid).
+	// - Dash (< 55 deg): clamp +/-12 deg @ 110 deg/s with DashCarveGroundFriction=8.0 so
+	//   steady-state slip phi_ss = alpha - omega/(mu + a/v) ~ 0 deg while banking hard into BS_Zenith_DashSwing!
+	const float SteerClampDeg = bDashing ? DashSteerClampDeg : 8.0f;
+	const float SteerOffsetDeg = FMath::Clamp(DeltaYawDeg, -SteerClampDeg, SteerClampDeg);
 	const FVector SteeredDirection = FRotator(0.0, GetActorRotation().Yaw + SteerOffsetDeg, 0.0).Vector();
 	AddMovementInput(SteeredDirection, 1.0f);
 }
@@ -880,10 +903,12 @@ void AWanzerCharacter::Tick(float DeltaSeconds)
 		{
 			const float WalkSpeed = NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale;
 			const bool bStillInDashSlide = (GetVelocity().Size2D() > WalkSpeed * 1.15f);
-			const float DesiredFriction = bStillInDashSlide ? DashGroundFriction : WalkGroundFriction;
-			if (!FMath::IsNearlyEqual(MoveComp->GroundFriction, DesiredFriction, 0.05f))
+			const float DesiredBrakingFriction = bStillInDashSlide ? DashGroundFriction : WalkGroundFriction;
+			if (!FMath::IsNearlyEqual(MoveComp->BrakingFriction, DesiredBrakingFriction, 0.05f))
 			{
-				MoveComp->GroundFriction = DesiredFriction;
+				MoveComp->bUseSeparateBrakingFriction = true;
+				MoveComp->GroundFriction = bStillInDashSlide ? DashCarveGroundFriction : WalkGroundFriction;
+				MoveComp->BrakingFriction = DesiredBrakingFriction;
 				MoveComp->BrakingDecelerationWalking = (bStillInDashSlide ? NativeDashBrakingDecelCmPerSecSq : NativeWalkBrakingDecelCmPerSecSq) * CurrentMetrics.ARScale;
 				MoveComp->RotationRate = FRotator(0.0, bStillInDashSlide ? DashRotationRateDegPerSec : WalkRotationRateDegPerSec, 0.0);
 			}

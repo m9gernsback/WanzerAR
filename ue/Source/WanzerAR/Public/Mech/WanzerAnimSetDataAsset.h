@@ -55,6 +55,14 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
 	TObjectPtr<UAnimComposite> WalkBackwardCycle;
 
+	/** High-speed right hockey-stop roller brake + stand-up composite (wap_IDO_dash_pre_ed[0..0.55s] + wap_IDO_dash_ed). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
+	TObjectPtr<UAnimComposite> DashStopRightComposite;
+
+	/** High-speed left hockey-stop roller brake + stand-up composite (wap_IDO_dash_L_st[0..0.55s] + wap_IDO_dash_L_ed). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
+	TObjectPtr<UAnimComposite> DashStopLeftComposite;
+
 	/** Event & one-shot FullBody/UpperBody montages (Pickup, SpawnIntro, 4-way MicroSteps, M3 combat) streamed via FStreamableManager. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
 	TMap<FName, TSoftObjectPtr<UAnimMontage>> EventMontages;
@@ -95,6 +103,24 @@ public:
 		const FString& AssetName,
 		USkeleton* Skeleton,
 		const TArray<UAnimSequence*>& Sequences);
+
+	/** Editor utility to build/update a UAnimComposite from trimmed [StartTime, EndTime] sub-segments (e.g. hockey-stop + stand-up). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet")
+	static UAnimComposite* CreateOrUpdateTrimmedAnimComposite(
+		const FString& PackageDir,
+		const FString& AssetName,
+		USkeleton* Skeleton,
+		const TArray<UAnimSequence*>& Sequences,
+		const TArray<float>& StartTimes,
+		const TArray<float>& EndTimes);
+
+	/** Editor utility to bake a float curve (e.g. Distance) onto any UAnimSequenceBase (AnimSequence or AnimComposite). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet")
+	static bool BakeFloatCurve(
+		UAnimSequenceBase* AnimAsset,
+		FName CurveName,
+		const TArray<float>& Times,
+		const TArray<float>& Values);
 
 	virtual FPrimaryAssetId GetPrimaryAssetId() const override;
 };

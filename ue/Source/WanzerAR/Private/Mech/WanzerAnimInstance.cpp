@@ -83,8 +83,19 @@ UAnimSequenceBase* UWanzerAnimInstance::GetActiveCycleAnim() const
 	return ResolveClipByName(bIsMovingBackward ? TEXT("wap_IDO_walk_b1_L") : TEXT("wap_IDO_walk_f1_L"));
 }
 
-UAnimSequence* UWanzerAnimInstance::GetActiveStopClip() const
+UAnimSequenceBase* UWanzerAnimInstance::GetActiveStopClip() const
 {
+	if (AnimSet)
+	{
+		if (SelectedStopClipName == TEXT("wap_IDO_dash_roller_ed") && AnimSet->DashStopRightComposite)
+		{
+			return AnimSet->DashStopRightComposite.Get();
+		}
+		if (SelectedStopClipName == TEXT("wap_IDO_dash_roller_L_ed") && AnimSet->DashStopLeftComposite)
+		{
+			return AnimSet->DashStopLeftComposite.Get();
+		}
+	}
 	return ResolveClipByName(SelectedStopClipName);
 }
 
@@ -95,6 +106,17 @@ UAnimSequence* UWanzerAnimInstance::GetSelectedTurnClip() const
 
 float UWanzerAnimInstance::GetClipDurationSec(FName ClipName, float FallbackSec) const
 {
+	if (AnimSet)
+	{
+		if (ClipName == TEXT("wap_IDO_dash_roller_ed") && AnimSet->DashStopRightComposite)
+		{
+			return FMath::Max(AnimSet->DashStopRightComposite->GetPlayLength(), 0.1f);
+		}
+		if (ClipName == TEXT("wap_IDO_dash_roller_L_ed") && AnimSet->DashStopLeftComposite)
+		{
+			return FMath::Max(AnimSet->DashStopLeftComposite->GetPlayLength(), 0.1f);
+		}
+	}
 	if (const UAnimSequence* Seq = ResolveClipByName(ClipName))
 	{
 		return FMath::Max(Seq->GetPlayLength(), 0.1f);
@@ -140,7 +162,7 @@ float UWanzerAnimInstance::ComputePredictedStopDistanceCm(
 }
 
 float UWanzerAnimInstance::EvaluateSequenceTimeByDistance(
-	const UAnimSequence* Sequence,
+	const UAnimSequenceBase* Sequence,
 	float RemainingDistanceNativeCm,
 	FName CurveName)
 {
@@ -165,18 +187,17 @@ float UWanzerAnimInstance::EvaluateSequenceTimeByDistance(
 	{
 		return 0.0f;
 	}
-	if (RemainingDistanceNativeCm <= 0.05f)
-	{
-		return PlayLen;
-	}
 
+	// Converge to the earliest settle time where Distance reaches <= TargetDist (never teleport past
+	// a post-brake stand-up recovery segment such as AC_Zenith_DashStop_R/L's 0.55s..1.18s recovery).
+	const float TargetDist = FMath::Max(RemainingDistanceNativeCm, 0.05f);
 	float Lo = 0.0f;
 	float Hi = PlayLen;
-	for (int32 Iter = 0; Iter < 12; ++Iter)
+	for (int32 Iter = 0; Iter < 14; ++Iter)
 	{
 		const float Mid = 0.5f * (Lo + Hi);
 		const float MidDist = Sequence->EvaluateCurveData(CurveName, FAnimExtractContext(static_cast<double>(Mid), false));
-		if (MidDist > RemainingDistanceNativeCm)
+		if (MidDist > TargetDist)
 		{
 			Lo = Mid;
 		}
@@ -246,7 +267,8 @@ float UWanzerAnimInstance::ComputeLocalMoveDirectionDeg(
 float UWanzerAnimInstance::ComputeDashDriftAngleDeg(float LocalMoveDirectionDeg, float YawRateDegPerSec)
 {
 	const float LateralComponent = FMath::Clamp(LocalMoveDirectionDeg, -45.0f, 45.0f);
-	const float TurnLeanComponent = FMath::Clamp(YawRateDegPerSec * 0.22f, -35.0f, 35.0f);
+	// Strong turn-bank response so zero-slip carved arcs (~110 deg/s yaw, ~0 deg lateral slip) lean cleanly into BS_Zenith_DashSwing
+	const float TurnLeanComponent = FMath::Clamp(YawRateDegPerSec * 0.38f, -45.0f, 45.0f);
 	return FMath::Clamp(LateralComponent + TurnLeanComponent, -45.0f, 45.0f);
 }
 
@@ -273,18 +295,23 @@ FName UWanzerAnimInstance::SelectTurnClipName(float DeltaYawDeg)
 
 FName UWanzerAnimInstance::SelectDashStartClipName(float DriftAngleDeg)
 {
-	return (DriftAngleDeg < -12.0f) ? TEXT("wap_IDO_dash_L_st") : TEXT("wap_IDO_dash_st");
+	// FK pose audit of wap002_anim.json proved wap_IDO_dash_st (wait_lp -> dash_lp) is the ONLY Stand->Dash start clip.
+	// wap_IDO_dash_L_st actually starts from dash_lp and twists +38 deg into dash_roller_L_ed (left hockey-stop brake).
+	(void)DriftAngleDeg;
+	return TEXT("wap_IDO_dash_st");
 }
 
 FName UWanzerAnimInstance::SelectDashStopClipName(float DriftAngleDeg, bool bHighSpeedBrake, bool bContinueWalking)
 {
+	const bool bLeftBias = DriftAngleDeg < -12.0f;
 	if (bContinueWalking)
 	{
-		return TEXT("wap_IDO_dash_pre_ed");
+		// Smoothly rise from crouched dash stance to upright walk stance (0.63s) before entering WalkStart
+		return bLeftBias ? TEXT("wap_IDO_dash_L_ed") : TEXT("wap_IDO_dash_ed");
 	}
-	const bool bLeftBias = DriftAngleDeg < -12.0f;
 	if (bHighSpeedBrake)
 	{
+		// Resolved by GetActiveStopClip() to AC_Zenith_DashStop_L/R (hockey-stop roller skid 0..0.55s + stand-up recovery 0.55..1.18s)
 		return bLeftBias ? TEXT("wap_IDO_dash_roller_L_ed") : TEXT("wap_IDO_dash_roller_ed");
 	}
 	return bLeftBias ? TEXT("wap_IDO_dash_L_ed") : TEXT("wap_IDO_dash_ed");
@@ -365,10 +392,12 @@ float UWanzerAnimInstance::AdvanceStopExplicitTime(
 	float DeltaSeconds,
 	float ScaledWalkSpeed) const
 {
-	const UAnimSequence* StopSeq = ResolveClipByName(StopClipName);
-	const float PlayLen = StopSeq ? FMath::Max(StopSeq->GetPlayLength(), 0.1f) : PhaseDurationSec;
+	const UAnimSequenceBase* StopAnim = (StopClipName == SelectedStopClipName)
+		? GetActiveStopClip()
+		: ResolveClipByName(StopClipName);
+	const float PlayLen = StopAnim ? FMath::Max(StopAnim->GetPlayLength(), 0.1f) : PhaseDurationSec;
 
-	const float MatchedTime = EvaluateSequenceTimeByDistance(StopSeq, PredictedStopDistanceNativeCm, TEXT("Distance"));
+	const float MatchedTime = EvaluateSequenceTimeByDistance(StopAnim, PredictedStopDistanceNativeCm, TEXT("Distance"));
 	const bool bNearZeroSpeed = (GroundSpeedCmPerSec < ScaledWalkSpeed * 0.12f);
 	const float MinStepRate = bNearZeroSpeed ? 1.35f : 0.75f;
 	const float MinAdvance = CurrentExplicitTime + DeltaSeconds * MinStepRate;
@@ -498,7 +527,8 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 	float InGroundFriction,
 	bool bInHasMoveInput,
 	float InDesiredTurnDeltaYawDeg,
-	bool bInHoldMoveForTurn)
+	bool bInHoldMoveForTurn,
+	float InBrakingTurnBiasDeg)
 {
 	// Clear single-tick gait reentry pulse at the beginning of each anim frame
 	bWantsStartReentry = false;
@@ -594,7 +624,7 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		return;
 	}
 
-	// --- Dash State Chain (Start -> Cycle[BS_Zenith_DashSwing] -> Stop[Distance-Matched Brake]) ---
+	// --- Dash State Chain (Start -> Cycle[BS_Zenith_DashSwing] -> Stop[Distance-Matched Roller Hockey-Stop + Stand-Up]) ---
 	if (bShouldDriveMove && bIsDashing)
 	{
 		bWantsSitPose = false;
@@ -604,7 +634,9 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		if (CurrentPhase != EWanzerAnimPhase::DashStart && CurrentPhase != EWanzerAnimPhase::DashLoop)
 		{
 			const FName StartClip = SelectDashStartClipName(DashDriftAngleDeg);
-			EnterPhase(EWanzerAnimPhase::DashStart, StartClip, 1.2f, false);
+			// Play wap_IDO_dash_st at 1.45x (~0.90s matching 0->DashSpeed accel ramp) and pre-arm
+			// bUseDashBlendSpace=true so Start->Cycle transition never flashes WalkLoop for 1 frame.
+			EnterPhase(EWanzerAnimPhase::DashStart, StartClip, 1.45f, true);
 			return;
 		}
 		if (CurrentPhase == EWanzerAnimPhase::DashStart)
@@ -628,17 +660,19 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		}
 	}
 
-	// Exiting Dash -> Unified Stop State (Distance-Matched Roller / PreEnd)
+	// Exiting Dash -> Unified Stop State (Distance-Matched Roller Hockey-Stop Composite / Stand-Up)
 	if (CurrentPhase == EWanzerAnimPhase::DashStart || CurrentPhase == EWanzerAnimPhase::DashLoop)
 	{
 		const bool bHighSpeedBrake = PeakDashSpeedRatio >= 1.4f;
-		const FName StopClip = SelectDashStopClipName(DashDriftAngleDeg, bHighSpeedBrake, bShouldDriveMove);
+		const float EffectiveBrakeBiasDeg = (FMath::Abs(InBrakingTurnBiasDeg) > 12.0f) ? InBrakingTurnBiasDeg : DashDriftAngleDeg;
+		const FName StopClip = SelectDashStopClipName(EffectiveBrakeBiasDeg, bHighSpeedBrake, bShouldDriveMove);
 		SelectedStopClipName = StopClip;
 		PeakDashSpeedRatio = 0.0f;
 		ActiveStopExplicitTime = 0.0f;
 		bStopAnimFinished = false;
 		EnterPhase(EWanzerAnimPhase::DashStop, StopClip, 1.15f, false);
-		bCanEnterStart = !bInDashPreEnd;
+		bInDashPreEnd = bShouldDriveMove;
+		bCanEnterStart = !bInHoldMoveForTurn && !bInDashPreEnd;
 		ActiveStopExplicitTime = AdvanceStopExplicitTime(StopClip, ActiveStopExplicitTime, SafeDelta, ScaledWalkSpeed);
 		return;
 	}
@@ -868,6 +902,7 @@ void UWanzerAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	bSnapshotHasMoveInput = false;
 	SnapshotDesiredTurnDeltaYawDeg = 0.0f;
 	bSnapshotHoldMoveForTurn = false;
+	SnapshotBrakingTurnBiasDeg = 0.0f;
 
 	if (const AWanzerCharacter* Wanzer = Cast<AWanzerCharacter>(OwnerPawn))
 	{
@@ -876,11 +911,13 @@ void UWanzerAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		SnapshotNativeWalkSpeedCmPerSec = Wanzer->NativeWalkSpeedCmPerSec;
 		SnapshotDesiredTurnDeltaYawDeg = Wanzer->GetPendingTurnDeltaYawDeg();
 		bSnapshotHoldMoveForTurn = Wanzer->IsHoldingMoveForTurn();
+		SnapshotBrakingTurnBiasDeg = Wanzer->GetBrakingTurnBiasDeg();
 		if (const UCharacterMovementComponent* MoveComp = Wanzer->GetCharacterMovement())
 		{
 			bSnapshotGrounded = !MoveComp->IsFalling();
 			SnapshotBrakingDecelCmPerSecSq = MoveComp->BrakingDecelerationWalking;
-			SnapshotGroundFriction = MoveComp->GroundFriction;
+			// Use BrakingFriction when separate braking friction is enabled so PredictedStopDistanceCm matches ApplyVelocityBraking exactly
+			SnapshotGroundFriction = MoveComp->bUseSeparateBrakingFriction ? MoveComp->BrakingFriction : MoveComp->GroundFriction;
 			bSnapshotHasMoveInput = ((MoveComp->GetCurrentAcceleration().SizeSquared2D() > 1e-2f) || Wanzer->HasActiveNavigationPath())
 				&& !bSnapshotHoldMoveForTurn;
 		}
@@ -911,5 +948,6 @@ void UWanzerAnimInstance::NativeThreadSafeUpdateAnimation(float DeltaSeconds)
 		SnapshotGroundFriction,
 		bSnapshotHasMoveInput,
 		SnapshotDesiredTurnDeltaYawDeg,
-		bSnapshotHoldMoveForTurn);
+		bSnapshotHoldMoveForTurn,
+		SnapshotBrakingTurnBiasDeg);
 }

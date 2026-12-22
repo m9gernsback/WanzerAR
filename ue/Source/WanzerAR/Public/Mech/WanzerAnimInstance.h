@@ -82,12 +82,12 @@ public:
 		float InGroundFriction);
 
 	/**
-	 * Evaluates a Stop sequence's baked "Distance" float curve (monotonically decreasing to 0 at settle)
+	 * Evaluates a Stop sequence/composite's baked "Distance" float curve (monotonically decreasing to 0 at settle)
 	 * via binary search to return the matched ExplicitTime in seconds, or -1 if the curve is absent.
 	 */
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation", meta = (BlueprintThreadSafe))
 	static float EvaluateSequenceTimeByDistance(
-		const UAnimSequence* Sequence,
+		const UAnimSequenceBase* Sequence,
 		float RemainingDistanceNativeCm,
 		FName CurveName = TEXT("Distance"));
 
@@ -147,7 +147,8 @@ public:
 		float InGroundFriction = 5.5f,
 		bool bInHasMoveInput = true,
 		float InDesiredTurnDeltaYawDeg = 0.0f,
-		bool bInHoldMoveForTurn = false);
+		bool bInHoldMoveForTurn = false,
+		float InBrakingTurnBiasDeg = 0.0f);
 
 	// --- Explicit Skill / Action Triggers (GameThread callable) ---
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
@@ -193,7 +194,7 @@ public:
 	UAnimSequenceBase* GetActiveCycleAnim() const;
 
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimGraph", meta = (BlueprintThreadSafe))
-	UAnimSequence* GetActiveStopClip() const;
+	UAnimSequenceBase* GetActiveStopClip() const;
 
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimGraph", meta = (BlueprintThreadSafe))
 	UAnimSequence* GetSelectedTurnClip() const;
@@ -351,6 +352,7 @@ protected:
 	bool bSnapshotHasMoveInput = false;
 	float SnapshotDesiredTurnDeltaYawDeg = 0.0f;
 	bool bSnapshotHoldMoveForTurn = false;
+	float SnapshotBrakingTurnBiasDeg = 0.0f;
 
 	bool bNextStrideIsRight = false;
 	bool bLastGrounded = true;

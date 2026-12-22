@@ -3,6 +3,8 @@
 #include "Animation/AnimComposite.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimCompositeBase.h"
+#include "Animation/AnimCurveTypes.h"
+#include "Animation/AnimData/IAnimationDataController.h"
 #include "Animation/Skeleton.h"
 #include "UObject/Package.h"
 
@@ -192,6 +194,117 @@ UAnimComposite* UWanzerAnimSetDataAsset::CreateOrUpdateAnimComposite(
 	return Composite;
 #else
 	return nullptr;
+#endif
+}
+
+UAnimComposite* UWanzerAnimSetDataAsset::CreateOrUpdateTrimmedAnimComposite(
+	const FString& PackageDir,
+	const FString& AssetName,
+	USkeleton* Skeleton,
+	const TArray<UAnimSequence*>& Sequences,
+	const TArray<float>& StartTimes,
+	const TArray<float>& EndTimes)
+{
+#if WITH_EDITOR
+	if (PackageDir.IsEmpty() || AssetName.IsEmpty() || !Skeleton || Sequences.Num() == 0)
+	{
+		return nullptr;
+	}
+
+	const FString CleanDir = PackageDir.EndsWith(TEXT("/")) ? PackageDir.LeftChop(1) : PackageDir;
+	const FString PackagePath = CleanDir + TEXT("/") + AssetName;
+	UPackage* Package = CreatePackage(*PackagePath);
+	if (!Package)
+	{
+		return nullptr;
+	}
+
+	UAnimComposite* Composite = FindObject<UAnimComposite>(Package, *AssetName);
+	if (!Composite)
+	{
+		Composite = NewObject<UAnimComposite>(Package, *AssetName, RF_Public | RF_Standalone);
+		Composite->SetSkeleton(Skeleton);
+	}
+
+	Composite->Modify();
+	Composite->AnimationTrack.AnimSegments.Reset();
+
+	float CursorPos = 0.0f;
+	for (int32 Idx = 0; Idx < Sequences.Num(); ++Idx)
+	{
+		UAnimSequence* Seq = Sequences[Idx];
+		if (!Seq)
+		{
+			continue;
+		}
+		const float SeqLen = FMath::Max(Seq->GetPlayLength(), 0.05f);
+		const float SegStart = StartTimes.IsValidIndex(Idx) ? FMath::Clamp(StartTimes[Idx], 0.0f, SeqLen - 0.05f) : 0.0f;
+		const float SegEnd = EndTimes.IsValidIndex(Idx) ? FMath::Clamp(EndTimes[Idx], SegStart + 0.05f, SeqLen) : SeqLen;
+
+		FAnimSegment Seg;
+		Seg.SetAnimReference(Seq, true);
+		Seg.StartPos = CursorPos;
+		Seg.AnimStartTime = SegStart;
+		Seg.AnimEndTime = SegEnd;
+		Seg.AnimPlayRate = 1.0f;
+		Seg.LoopingCount = 1;
+		Composite->AnimationTrack.AnimSegments.Add(Seg);
+		CursorPos += (SegEnd - SegStart);
+	}
+
+	if (Composite->AnimationTrack.AnimSegments.Num() == 0)
+	{
+		return nullptr;
+	}
+
+	Composite->SetCompositeLength(Composite->AnimationTrack.GetLength());
+	Composite->UpdateCommonTargetFrameRate();
+	const FFrameRate TargetRate = Composite->GetSamplingFrameRate();
+	const int32 TotalFrames = FMath::Max(TargetRate.AsFrameNumber(FMath::Max(CursorPos, 0.05f)).Value, 1);
+	Composite->GetController().OpenBracket(FText::FromString(TEXT("ConfigureTrimmedAnimComposite")), false);
+	Composite->GetController().SetFrameRate(TargetRate, false);
+	Composite->GetController().SetNumberOfFrames(FFrameNumber(TotalFrames), false);
+	Composite->GetController().CloseBracket(false);
+	Composite->PostEditChange();
+	Composite->MarkPackageDirty();
+	return Composite;
+#else
+	return nullptr;
+#endif
+}
+
+bool UWanzerAnimSetDataAsset::BakeFloatCurve(
+	UAnimSequenceBase* AnimAsset,
+	FName CurveName,
+	const TArray<float>& Times,
+	const TArray<float>& Values)
+{
+#if WITH_EDITOR
+	if (!AnimAsset || CurveName.IsNone() || Times.Num() == 0 || Times.Num() != Values.Num())
+	{
+		return false;
+	}
+
+	AnimAsset->Modify();
+	IAnimationDataController& Controller = AnimAsset->GetController();
+	const FAnimationCurveIdentifier CurveId(CurveName, ERawCurveTrackTypes::RCT_Float);
+	Controller.OpenBracket(FText::FromString(TEXT("BakeFloatCurve")), false);
+	Controller.RemoveCurve(CurveId, false);
+	Controller.AddCurve(CurveId, AACF_DefaultCurve, false);
+
+	TArray<FRichCurveKey> Keys;
+	Keys.Reserve(Times.Num());
+	for (int32 i = 0; i < Times.Num(); ++i)
+	{
+		Keys.Emplace(Times[i], Values[i]);
+	}
+	Controller.SetCurveKeys(CurveId, Keys, false);
+	Controller.CloseBracket(false);
+	AnimAsset->PostEditChange();
+	AnimAsset->MarkPackageDirty();
+	return true;
+#else
+	return false;
 #endif
 }
 

@@ -1,5 +1,6 @@
 #include "Misc/AutomationTest.h"
 #include "Tests/AutomationCommon.h"
+#include "Animation/AnimComposite.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "AR/WanzerInputConfigDataAsset.h"
 #include "Mech/WanzerAnimInstance.h"
@@ -40,6 +41,8 @@ bool FWanzerM2Locomotion40ClipTest::RunTest(const FString& Parameters)
 		TestNotNull(TEXT("DA_Zenith_AnimSet binds BS_Zenith_WalkTurn_R"), AnimSet->WalkTurnRightBlendSpace.Get());
 		TestNotNull(TEXT("DA_Zenith_AnimSet binds AC_Zenith_Walk_F_Cycle"), AnimSet->WalkForwardCycle.Get());
 		TestNotNull(TEXT("DA_Zenith_AnimSet binds AC_Zenith_Walk_B_Cycle"), AnimSet->WalkBackwardCycle.Get());
+		TestNotNull(TEXT("DA_Zenith_AnimSet binds AC_Zenith_DashStop_R"), AnimSet->DashStopRightComposite.Get());
+		TestNotNull(TEXT("DA_Zenith_AnimSet binds AC_Zenith_DashStop_L"), AnimSet->DashStopLeftComposite.Get());
 		TestTrue(TEXT("DA_Zenith_AnimSet holds 7 EventMontages (Pickup_L/R, SpawnIntro, Step_F/B/L/R)"), AnimSet->GetEventMontageCount() >= 7);
 		Anim->AnimSet = AnimSet;
 
@@ -54,15 +57,15 @@ bool FWanzerM2Locomotion40ClipTest::RunTest(const FString& Parameters)
 			TestTrue(TEXT("RootYaw on turn90_R ends at +90 deg"), FMath::IsNearlyEqual(YawEnd, 90.0f, 1.5f));
 		}
 
-		// Verify Distance curve baking & binary-search Distance Matching on Stop sequences
-		if (const UAnimSequence* RollerStop = AnimSet->FindClip(TEXT("wap_IDO_dash_roller_ed")))
+		// Verify Distance curve baking & binary-search Distance Matching on two-phase AC_Zenith_DashStop_R
+		if (const UAnimSequenceBase* DashStopComp = AnimSet->DashStopRightComposite.Get())
 		{
-			const float TAtZero = UWanzerAnimInstance::EvaluateSequenceTimeByDistance(RollerStop, 0.0f);
-			const float TAtMax = UWanzerAnimInstance::EvaluateSequenceTimeByDistance(RollerStop, 9999.0f);
-			const float TAtMid = UWanzerAnimInstance::EvaluateSequenceTimeByDistance(RollerStop, 120.0f);
+			const float TAtZero = UWanzerAnimInstance::EvaluateSequenceTimeByDistance(DashStopComp, 0.0f);
+			const float TAtMax = UWanzerAnimInstance::EvaluateSequenceTimeByDistance(DashStopComp, 9999.0f);
+			const float TAtMid = UWanzerAnimInstance::EvaluateSequenceTimeByDistance(DashStopComp, 60.0f);
 			TestEqual(TEXT("Distance curve at huge distance starts at 0s"), TAtMax, 0.0f);
-			TestTrue(TEXT("Distance curve mid-stop maps strictly inside (0, PlayLen)"), TAtMid > 0.05f && TAtMid < RollerStop->GetPlayLength() - 0.05f);
-			TestTrue(TEXT("Distance curve at 0 cm reaches PlayLen"), FMath::IsNearlyEqual(TAtZero, RollerStop->GetPlayLength(), 0.05f));
+			TestTrue(TEXT("Distance curve mid-stop maps strictly inside skid window (0, 0.55s)"), TAtMid > 0.05f && TAtMid < 0.52f);
+			TestTrue(TEXT("Distance curve at 0 cm stops at skid-end ~0.55s (preserves stand-up recovery)"), FMath::IsNearlyEqual(TAtZero, 0.55f, 0.06f));
 		}
 	}
 
@@ -82,11 +85,11 @@ bool FWanzerM2Locomotion40ClipTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Turn 140L -> walk_turn180_L"), UWanzerAnimInstance::SelectTurnClipName(-140.0f), FName(TEXT("wap_IDO_walk_turn180_L")));
 	TestEqual(TEXT("Turn 178 -> turn_around"), UWanzerAnimInstance::SelectTurnClipName(178.0f), FName(TEXT("wap_IDO_turn_around")));
 
-	TestEqual(TEXT("Left diagonal dash entry -> dash_L_st"), UWanzerAnimInstance::SelectDashStartClipName(-25.0f), FName(TEXT("wap_IDO_dash_L_st")));
+	TestEqual(TEXT("Left diagonal dash entry -> dash_st (never brake clip dash_L_st)"), UWanzerAnimInstance::SelectDashStartClipName(-25.0f), FName(TEXT("wap_IDO_dash_st")));
 	TestEqual(TEXT("Straight/Right dash entry -> dash_st"), UWanzerAnimInstance::SelectDashStartClipName(15.0f), FName(TEXT("wap_IDO_dash_st")));
-	TestEqual(TEXT("High-speed left brake -> dash_roller_L_ed"), UWanzerAnimInstance::SelectDashStopClipName(-20.0f, true, false), FName(TEXT("wap_IDO_dash_roller_L_ed")));
-	TestEqual(TEXT("High-speed straight brake -> dash_roller_ed"), UWanzerAnimInstance::SelectDashStopClipName(5.0f, true, false), FName(TEXT("wap_IDO_dash_roller_ed")));
-	TestEqual(TEXT("Dash -> Walk transition -> dash_pre_ed"), UWanzerAnimInstance::SelectDashStopClipName(0.0f, true, true), FName(TEXT("wap_IDO_dash_pre_ed")));
+	TestEqual(TEXT("High-speed left brake -> dash_roller_L_ed (AC_Zenith_DashStop_L)"), UWanzerAnimInstance::SelectDashStopClipName(-20.0f, true, false), FName(TEXT("wap_IDO_dash_roller_L_ed")));
+	TestEqual(TEXT("High-speed straight brake -> dash_roller_ed (AC_Zenith_DashStop_R)"), UWanzerAnimInstance::SelectDashStopClipName(5.0f, true, false), FName(TEXT("wap_IDO_dash_roller_ed")));
+	TestEqual(TEXT("Dash -> Walk transition -> dash_ed stand-up"), UWanzerAnimInstance::SelectDashStopClipName(0.0f, true, true), FName(TEXT("wap_IDO_dash_ed")));
 	TestEqual(TEXT("Gentle left dash stop -> dash_L_ed"), UWanzerAnimInstance::SelectDashStopClipName(-20.0f, false, false), FName(TEXT("wap_IDO_dash_L_ed")));
 	TestEqual(TEXT("Gentle straight dash stop -> dash_ed"), UWanzerAnimInstance::SelectDashStopClipName(0.0f, false, false), FName(TEXT("wap_IDO_dash_ed")));
 
@@ -573,6 +576,102 @@ bool FWanzerM2CharacterTurnPivotTest::RunTest(const FString& Parameters)
 			Anim ? static_cast<int32>(Anim->GetCurrentPhase()) : -1,
 			Anim ? *Anim->GetActiveClipName().ToString() : TEXT("None")),
 		bSharpBrakedAndPivoted);
+
+	// 6) Dash from rest (Shift held) + click 120 deg off-axis: must pivot cleanly via BS_Zenith_WalkTurn
+	//    FIRST (zero upright foot slide!), then launch wap_IDO_dash_st -> BS_Zenith_DashSwing!
+	Wanzer->StopNavigation();
+	if (UCharacterMovementComponent* MoveComp = Wanzer->GetCharacterMovement())
+	{
+		MoveComp->StopMovementImmediately();
+	}
+	Wanzer->SetActorRotation(FRotator(0.0, 0.0, 0.0));
+	Wanzer->SetDashing(true);
+	for (int32 Step = 0; Step < 10; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	const FVector DashRearTarget = Wanzer->GetActorLocation() + FRotator(0.0, 120.0, 0.0).Vector() * 250.0;
+	Wanzer->NavigateToWorldLocation(DashRearTarget);
+	bool bDashRestPivotedFirst = false;
+	bool bDashRestLaunchedDashStart = false;
+	bool bDashRestReachedLoop = false;
+	for (int32 Step = 0; Step < 100; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+		if (Anim)
+		{
+			if (Anim->GetCurrentPhase() == EWanzerAnimPhase::TurnInPlace && Anim->bUseTurnBlendSpace)
+			{
+				bDashRestPivotedFirst = true;
+			}
+			if (bDashRestPivotedFirst && Anim->GetCurrentPhase() == EWanzerAnimPhase::DashStart &&
+				Anim->GetActiveClipName() == FName(TEXT("wap_IDO_dash_st")))
+			{
+				bDashRestLaunchedDashStart = true;
+			}
+			if (bDashRestLaunchedDashStart && Anim->GetCurrentPhase() == EWanzerAnimPhase::DashLoop && Anim->bUseDashBlendSpace)
+			{
+				bDashRestReachedLoop = true;
+				break;
+			}
+		}
+	}
+	TestTrue(TEXT("Dash from rest (120 deg off-axis) pivoted first via BS_Zenith_WalkTurn"), bDashRestPivotedFirst);
+	TestTrue(TEXT("Dash from rest launched wap_IDO_dash_st after pivot"), bDashRestLaunchedDashStart);
+	TestTrue(TEXT("Dash from rest entered DashLoop with BS_Zenith_DashSwing"), bDashRestReachedLoop);
+
+	// 7) Mid-Dash 40 deg carved curve: stays forward-aligned (|LocalMoveDirectionDeg| <= 12 deg, zero ice-skid)
+	//    while banking strongly into BS_Zenith_DashSwing (|DashDriftAngleDeg| >= 18 deg)
+	const FVector DashCarveTarget = Wanzer->GetActorLocation() + FRotator(0.0, Wanzer->GetActorRotation().Yaw + 40.0, 0.0).Vector() * 250.0;
+	Wanzer->NavigateToWorldLocation(DashCarveTarget);
+	float MaxDashCarveLocalDirDeg = 0.0f;
+	float MaxDashCarveLeanDeg = 0.0f;
+	for (int32 Step = 0; Step < 14; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+		if (Anim && Wanzer->GetVelocity().Size2D() > 2.0f)
+		{
+			MaxDashCarveLocalDirDeg = FMath::Max(MaxDashCarveLocalDirDeg, FMath::Abs(Anim->LocalMoveDirectionDeg));
+			MaxDashCarveLeanDeg = FMath::Max(MaxDashCarveLeanDeg, FMath::Abs(Anim->DashDriftAngleDeg));
+		}
+	}
+	TestTrue(
+		FString::Printf(TEXT("Mid-Dash 40 deg carve keeps |LocalMoveDirectionDeg| (%.1f) <= 12 deg (zero ice-skid)"), MaxDashCarveLocalDirDeg),
+		MaxDashCarveLocalDirDeg <= 12.0f);
+	TestTrue(
+		FString::Printf(TEXT("Mid-Dash 40 deg carve banks into BS_Zenith_DashSwing (max |Drift|=%.1f >= 18 deg)"), MaxDashCarveLeanDeg),
+		MaxDashCarveLeanDeg >= 18.0f);
+
+	// 8) Mid-Dash 120 deg sharp reversal click: must hockey-stop brake along forward velocity (NO backward spin!),
+	//    settle cleanly, pivot via BS_Zenith_WalkTurn, and re-launch Dash!
+	const FVector DashSharpTarget = Wanzer->GetActorLocation() + FRotator(0.0, Wanzer->GetActorRotation().Yaw - 120.0, 0.0).Vector() * 250.0;
+	Wanzer->NavigateToWorldLocation(DashSharpTarget);
+	bool bDashSharpSawStop = false;
+	bool bDashSharpNoBackwardSlide = true;
+	bool bDashSharpPivoted = false;
+	for (int32 Step = 0; Step < 60; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+		if (Anim)
+		{
+			if (Anim->GetCurrentPhase() == EWanzerAnimPhase::DashStop)
+			{
+				bDashSharpSawStop = true;
+				if (Wanzer->GetVelocity().Size2D() > 1.5f && FMath::Abs(Anim->LocalMoveDirectionDeg) > 20.0f)
+				{
+					bDashSharpNoBackwardSlide = false;
+				}
+			}
+			if (bDashSharpSawStop && Anim->GetCurrentPhase() == EWanzerAnimPhase::TurnInPlace && Anim->bUseTurnBlendSpace)
+			{
+				bDashSharpPivoted = true;
+				break;
+			}
+		}
+	}
+	TestTrue(TEXT("Mid-Dash 120 deg sharp turn triggered DashStop roller hockey-stop brake"), bDashSharpSawStop);
+	TestTrue(TEXT("Mid-Dash hockey-stop kept ActorForward aligned with braking velocity (zero backward spin)"), bDashSharpNoBackwardSlide);
+	TestTrue(TEXT("Mid-Dash 120 deg sharp turn pivoted via zero-slide BS_Zenith_WalkTurn after braking"), bDashSharpPivoted);
 
 	WorldWrapper.DestroyTestWorld(false);
 	return true;

@@ -74,16 +74,17 @@ M2_LOCOMOTION_CLIPS = [
 ]
 
 # Calibrated 1:1 scale stopping distances (cm) matching AWanzerCharacter braking kinematics
+# (Dash V0=511.5 cm/s, B=520 cm/s^2, BrakingFriction=1.6 -> exact stopping distance = 127.7 cm)
 STOP_DISTANCE_CURVE_CM = {
     "wap_IDO_walk_f2_L": 45.0,
     "wap_IDO_walk_f2_R": 45.0,
     "wap_IDO_walk_b2_L": 42.0,
     "wap_IDO_walk_b2_R": 42.0,
-    "wap_IDO_dash_ed": 150.0,
-    "wap_IDO_dash_L_ed": 150.0,
-    "wap_IDO_dash_pre_ed": 140.0,
-    "wap_IDO_dash_roller_ed": 260.0,
-    "wap_IDO_dash_roller_L_ed": 260.0,
+    "wap_IDO_dash_ed": 130.0,
+    "wap_IDO_dash_L_ed": 130.0,
+    "wap_IDO_dash_pre_ed": 130.0,
+    "wap_IDO_dash_roller_ed": 130.0,
+    "wap_IDO_dash_roller_L_ed": 130.0,
 }
 
 # Sync marker layout (normalized fraction of sequence length -> marker name)
@@ -407,6 +408,58 @@ def build_walk_cycle_composites(skeleton: unreal.Skeleton) -> tuple:
     return walk_f, walk_b
 
 
+def build_dash_stop_composites(skeleton: unreal.Skeleton) -> tuple:
+    """Build seamless two-phase Roller Hockey-Stop + Stand-Up UAnimComposites:
+      - AC_Zenith_DashStop_R: wap_IDO_dash_pre_ed[0.00..0.55s] (dash_lp -> -37 deg roller skid) + wap_IDO_dash_ed (stand up to wait_lp)
+      - AC_Zenith_DashStop_L: wap_IDO_dash_L_st[0.00..0.55s] (dash_lp -> +37 deg roller skid) + wap_IDO_dash_L_ed (stand up to wait_lp)
+    Bakes a two-phase Distance curve: 130 cm -> 0 cm over [0.00..0.55s] (active braking skid), then 0 cm over [0.55..1.18s] (stand-up).
+    """
+    results = []
+    for asset_name, entry_clip, stand_clip in (
+        ("AC_Zenith_DashStop_R", "wap_IDO_dash_pre_ed", "wap_IDO_dash_ed"),
+        ("AC_Zenith_DashStop_L", "wap_IDO_dash_L_st", "wap_IDO_dash_L_ed"),
+    ):
+        seq_entry = unreal.load_asset(f"{ANIM_DIR}/{entry_clip}")
+        seq_stand = unreal.load_asset(f"{ANIM_DIR}/{stand_clip}")
+        if seq_entry is None or seq_stand is None:
+            raise RuntimeError(f"Missing DashStop composite clips: {entry_clip}, {stand_clip}")
+
+        stand_len = max(unreal.AnimationLibrary.get_sequence_length(seq_stand), 0.1)
+        skid_dur = 0.55
+        comp = unreal.WanzerAnimSetDataAsset.create_or_update_trimmed_anim_composite(
+            OUT_DIR,
+            asset_name,
+            skeleton,
+            [seq_entry, seq_stand],
+            [0.0, 0.0],
+            [skid_dur, stand_len],
+        )
+        if comp is None:
+            raise RuntimeError(f"CreateOrUpdateTrimmedAnimComposite failed for {asset_name}")
+
+        comp_len = max(unreal.AnimationLibrary.get_sequence_length(comp), skid_dur + 0.1)
+        num_samples = 16
+        times = []
+        values = []
+        for i in range(num_samples + 1):
+            u = i / float(num_samples)
+            times.append(skid_dur * u)
+            values.append(max(130.0 * ((1.0 - u) ** 2), 0.0))
+        times.append(comp_len)
+        values.append(0.0)
+
+        ok = unreal.WanzerAnimSetDataAsset.bake_float_curve(comp, unreal.Name("Distance"), times, values)
+        if not ok:
+            raise RuntimeError(f"BakeFloatCurve('Distance') failed for {asset_name}")
+
+        asset_path = f"{OUT_DIR}/{asset_name}"
+        comp.modify()
+        unreal.EditorAssetLibrary.save_asset(asset_path, only_if_is_dirty=False)
+        unreal.log(f"[M2] Built two-phase DashStop composite {asset_name} ({comp_len:.2f}s = {skid_dur:.2f}s skid + {stand_len:.2f}s stand-up)")
+        results.append(comp)
+    return results[0], results[1]
+
+
 def build_event_montages(skeleton: unreal.Skeleton) -> dict:
     m_pickup_l = create_or_update_montage(
         skeleton,
@@ -461,6 +514,8 @@ def build_anim_set_data_asset(
     turn_r_bs: unreal.BlendSpace1D,
     walk_f_cycle: unreal.AnimComposite,
     walk_b_cycle: unreal.AnimComposite,
+    dash_stop_r: unreal.AnimComposite,
+    dash_stop_l: unreal.AnimComposite,
     montages: dict,
 ) -> unreal.WanzerAnimSetDataAsset:
     asset_path = f"{OUT_DIR}/DA_Zenith_AnimSet"
@@ -494,11 +549,13 @@ def build_anim_set_data_asset(
     da.set_editor_property("walk_turn_right_blend_space", turn_r_bs)
     da.set_editor_property("walk_forward_cycle", walk_f_cycle)
     da.set_editor_property("walk_backward_cycle", walk_b_cycle)
+    da.set_editor_property("dash_stop_right_composite", dash_stop_r)
+    da.set_editor_property("dash_stop_left_composite", dash_stop_l)
     da.set_editor_property("event_montages", montage_map)
     da.modify()
     unreal.EditorAssetLibrary.save_asset(asset_path, only_if_is_dirty=False)
     unreal.log(
-        f"[M2] Built DA_Zenith_AnimSet: {len(clip_map)} clips, 2 WalkCycles, 3 BlendSpaces, {len(montage_map)} EventMontages"
+        f"[M2] Built DA_Zenith_AnimSet: {len(clip_map)} clips, 2 WalkCycles, 2 DashStopComposites, 3 BlendSpaces, {len(montage_map)} EventMontages"
     )
     return da
 
@@ -543,10 +600,11 @@ def main() -> None:
     dash_bs = build_dash_swing_blendspace(skeleton)
     turn_l_bs, turn_r_bs = build_walk_turn_blendspaces(skeleton)
     walk_f_cycle, walk_b_cycle = build_walk_cycle_composites(skeleton)
+    dash_stop_r, dash_stop_l = build_dash_stop_composites(skeleton)
     montages = build_event_montages(skeleton)
-    anim_set = build_anim_set_data_asset(dash_bs, turn_l_bs, turn_r_bs, walk_f_cycle, walk_b_cycle, montages)
+    anim_set = build_anim_set_data_asset(dash_bs, turn_l_bs, turn_r_bs, walk_f_cycle, walk_b_cycle, dash_stop_r, dash_stop_l, montages)
     build_and_bind_anim_blueprint(skeleton, anim_set)
-    unreal.log("[M2] Lyra-style animation asset setup complete (WalkTurn BlendSpaces, exact HLK RootYaw curves, WalkCycle Composites, Distance curves, Sync markers, 7 FullBody Montages, DA_Zenith_AnimSet).")
+    unreal.log("[M2] Lyra-style animation asset setup complete (WalkTurn BlendSpaces, exact HLK RootYaw curves, WalkCycle & DashStop Composites, Distance curves, Sync markers, 7 FullBody Montages, DA_Zenith_AnimSet).")
 
 
 if __name__ == "__main__":

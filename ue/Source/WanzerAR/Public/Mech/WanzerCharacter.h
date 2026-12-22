@@ -108,6 +108,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Locomotion")
 	bool IsHoldingMoveForTurn() const { return bCurveTurnActive || bTurningBeforeMove || bBrakingForTurn; }
 
+	/** Signed upcoming turn angle (deg) while braking for a sharp Dash reversal so hockey-stop leans toward the turn side. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Locomotion")
+	float GetBrakingTurnBiasDeg() const { return bBrakingForTurn ? BrakingTurnBiasDeg : 0.0f; }
+
 	const TArray<FVector>& GetActivePathPoints() const { return ActivePathPoints; }
 
 	/** Build Protocol-compliant proprioception state (RH Z-up meters via UWanzerCoordConvert). */
@@ -139,14 +143,19 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
 	float WalkGroundFriction = 5.5f;
 
+	/** High roller-edge carving friction during active Dash steering so velocity follows ActorForward with zero lateral ice-skid. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float DashCarveGroundFriction = 8.0f;
+
+	/** Low separate braking friction during Dash deceleration (bUseSeparateBrakingFriction=true) for authentic roller-skate brake slide. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
 	float DashGroundFriction = 1.6f;
 
-	/** Minimum off-axis angle (deg) from rest that triggers a curve-driven BS_Zenith_WalkTurn pivot before walking forward. */
+	/** Minimum off-axis angle (deg) from rest that triggers a curve-driven BS_Zenith_WalkTurn pivot before walking or dashing forward. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
 	float TurnBeforeMoveThresholdDeg = 18.0f;
 
-	/** Release angle (deg) once Turn-to-Move has pivoted close enough to path tangent to launch WalkStart. */
+	/** Release angle (deg) once Turn-to-Move has pivoted close enough to path tangent to launch WalkStart / DashStart. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
 	float TurnBeforeMoveReleaseDeg = 6.0f;
 
@@ -158,13 +167,21 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
 	float WalkRotationRateDegPerSec = 38.0f;
 
-	/** Paced Actor yaw rate (deg/s) while dashing. */
+	/** Paced roller-carving Actor yaw rate (deg/s) while dashing gentle/medium curves (< 55 deg), matched with DashCarveGroundFriction for zero slip. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
-	float DashRotationRateDegPerSec = 175.0f;
+	float DashRotationRateDegPerSec = 110.0f;
+
+	/** Forward-clamped steering lead angle (deg) while carving arcs in Dash mode: matches omega/(mu + a/v) so steady-state slip ~ 0 deg. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float DashSteerClampDeg = 12.0f;
 
 	/** Off-axis angle (deg) while walking that brakes to a clean stop first so Zenith pivots via zero-slide BS_Zenith_WalkTurn. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
 	float BrakeToTurnWhileWalkingDeg = 35.0f;
+
+	/** Off-axis angle (deg) while dashing that triggers a hockey-stop roller brake -> zero-slide pivot -> re-dash (no backward/sideways skating). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float BrakeToTurnWhileDashingDeg = 55.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Scale")
 	EWanzerScalePreset InitialScalePreset = EWanzerScalePreset::Tabletop;
@@ -210,6 +227,7 @@ protected:
 
 	/** Curve-driven stationary Turn-In-Place / Turn-to-Move state locked 1:1 with RootYaw animation curve. */
 	float PendingTurnDeltaYawDeg = 0.0f;
+	float BrakingTurnBiasDeg = 0.0f;
 	bool bTurningBeforeMove = false;
 	bool bBrakingForTurn = false;
 	bool bCurveTurnActive = false;
