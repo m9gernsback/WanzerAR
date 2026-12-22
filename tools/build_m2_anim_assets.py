@@ -1,10 +1,11 @@
 """Create and configure M2 UE 5.9 animation assets for Zenith HW2 (wap002):
   1. /Game/Wanzer/Animations/BS_Zenith_DashSwing   (UBlendSpace1D: 0=Left, 50=Center, 100=Right)
-  2. Bake monotonic "Distance" curves onto all Walk/Dash Stop AnimSequences for Distance Matching
-  3. Author "Sync" track footplant Sync Markers (L_FootPlant / R_FootPlant) on Walk & Dash clips
-  4. /Game/Wanzer/Animations/AM_Zenith_Pickup_L/R + AM_Zenith_SpawnIntro (FullBody Inertialized Montages)
-  5. /Game/Wanzer/Animations/DA_Zenith_AnimSet     (UWanzerAnimSetDataAsset holding 40 clips + BS + EventMontages)
-  6. /Game/Wanzer/Animations/ABP_Zenith_HW2        (UAnimBlueprint parented to UWanzerAnimInstance with AnimSet bound)
+  2. /Game/Wanzer/Animations/AC_Zenith_Walk_F_Cycle & AC_Zenith_Walk_B_Cycle (L+R looping UAnimComposites)
+  3. Bake monotonic "Distance" curves onto all Walk/Dash Stop AnimSequences for Distance Matching
+  4. Author "Sync" track footplant Sync Markers (L_FootPlant / R_FootPlant) on Walk/Dash clips & Composites
+  5. /Game/Wanzer/Animations/AM_Zenith_Pickup_L/R, SpawnIntro, Step_F/B/L/R (FullBody Inertialized Montages)
+  6. /Game/Wanzer/Animations/DA_Zenith_AnimSet     (UWanzerAnimSetDataAsset holding 40 clips + Cycles + BS + 7 Montages)
+  7. /Game/Wanzer/Animations/ABP_Zenith_HW2        (UAnimBlueprint parented to UWanzerAnimInstance with AnimSet bound)
 
 Run inside Unreal Editor Python after WanzerAR C++ module is built.
 """
@@ -242,6 +243,49 @@ def create_or_update_montage(
     return montage
 
 
+def create_or_update_walk_composite(
+    skeleton: unreal.Skeleton,
+    asset_name: str,
+    clip_names: list,
+) -> unreal.AnimComposite:
+    asset_path = f"{OUT_DIR}/{asset_name}"
+    seqs = []
+    for cname in clip_names:
+        seq = unreal.load_asset(f"{ANIM_DIR}/{cname}")
+        if seq is None:
+            raise RuntimeError(f"Missing Composite source AnimSequence: {cname}")
+        seqs.append(seq)
+
+    if unreal.EditorAssetLibrary.does_asset_exist(asset_path):
+        comp = unreal.load_asset(asset_path)
+        if comp is None or not unreal.WanzerAnimSetDataAsset.configure_anim_composite(comp, seqs):
+            raise RuntimeError(f"ConfigureAnimComposite failed for existing {asset_name}")
+    else:
+        comp = unreal.WanzerAnimSetDataAsset.create_or_update_anim_composite(OUT_DIR, asset_name, skeleton, seqs)
+        if comp is None:
+            raise RuntimeError(f"CreateOrUpdateAnimComposite failed for {asset_name}")
+
+    comp_len = max(unreal.AnimationLibrary.get_sequence_length(comp), 0.1)
+    comp.modify()
+    unreal.EditorAssetLibrary.save_asset(asset_path, only_if_is_dirty=False)
+    unreal.log(f"[M2] Built looping AnimComposite {asset_name}: {clip_names} ({comp_len:.2f}s)")
+    return comp
+
+
+def build_walk_cycle_composites(skeleton: unreal.Skeleton) -> tuple:
+    walk_f = create_or_update_walk_composite(
+        skeleton,
+        "AC_Zenith_Walk_F_Cycle",
+        ["wap_IDO_walk_f1_L", "wap_IDO_walk_f1_R"],
+    )
+    walk_b = create_or_update_walk_composite(
+        skeleton,
+        "AC_Zenith_Walk_B_Cycle",
+        ["wap_IDO_walk_b1_L", "wap_IDO_walk_b1_R"],
+    )
+    return walk_f, walk_b
+
+
 def build_event_montages(skeleton: unreal.Skeleton) -> dict:
     m_pickup_l = create_or_update_montage(
         skeleton,
@@ -267,14 +311,35 @@ def build_event_montages(skeleton: unreal.Skeleton) -> dict:
         0.10,
         0.30,
     )
+    m_step_f = create_or_update_montage(
+        skeleton, "AM_Zenith_Step_F", ["wap_IDO_step_F"], ["Step"], 0.14, 0.18
+    )
+    m_step_b = create_or_update_montage(
+        skeleton, "AM_Zenith_Step_B", ["wap_IDO_step_B"], ["Step"], 0.14, 0.18
+    )
+    m_step_l = create_or_update_montage(
+        skeleton, "AM_Zenith_Step_L", ["wap_IDO_step_L"], ["Step"], 0.14, 0.18
+    )
+    m_step_r = create_or_update_montage(
+        skeleton, "AM_Zenith_Step_R", ["wap_IDO_step_R"], ["Step"], 0.14, 0.18
+    )
     return {
         "Pickup_L": m_pickup_l,
         "Pickup_R": m_pickup_r,
         "SpawnIntro": m_spawn,
+        "Step_F": m_step_f,
+        "Step_B": m_step_b,
+        "Step_L": m_step_l,
+        "Step_R": m_step_r,
     }
 
 
-def build_anim_set_data_asset(dash_bs: unreal.BlendSpace1D, montages: dict) -> unreal.WanzerAnimSetDataAsset:
+def build_anim_set_data_asset(
+    dash_bs: unreal.BlendSpace1D,
+    walk_f_cycle: unreal.AnimComposite,
+    walk_b_cycle: unreal.AnimComposite,
+    montages: dict,
+) -> unreal.WanzerAnimSetDataAsset:
     asset_path = f"{OUT_DIR}/DA_Zenith_AnimSet"
     if unreal.EditorAssetLibrary.does_asset_exist(asset_path):
         da = unreal.load_asset(asset_path)
@@ -302,11 +367,13 @@ def build_anim_set_data_asset(dash_bs: unreal.BlendSpace1D, montages: dict) -> u
     da.set_editor_property("mech_id", unreal.Name("wap002"))
     da.set_editor_property("locomotion_clips", clip_map)
     da.set_editor_property("dash_swing_blend_space", dash_bs)
+    da.set_editor_property("walk_forward_cycle", walk_f_cycle)
+    da.set_editor_property("walk_backward_cycle", walk_b_cycle)
     da.set_editor_property("event_montages", montage_map)
     da.modify()
     unreal.EditorAssetLibrary.save_asset(asset_path, only_if_is_dirty=False)
     unreal.log(
-        f"[M2] Built DA_Zenith_AnimSet: {len(clip_map)} clips, BS_Zenith_DashSwing, {len(montage_map)} EventMontages"
+        f"[M2] Built DA_Zenith_AnimSet: {len(clip_map)} clips, 2 WalkCycles, BS_Zenith_DashSwing, {len(montage_map)} EventMontages"
     )
     return da
 
@@ -348,10 +415,11 @@ def main() -> None:
 
     bake_distance_curves_and_sync_markers()
     dash_bs = build_dash_swing_blendspace(skeleton)
+    walk_f_cycle, walk_b_cycle = build_walk_cycle_composites(skeleton)
     montages = build_event_montages(skeleton)
-    anim_set = build_anim_set_data_asset(dash_bs, montages)
+    anim_set = build_anim_set_data_asset(dash_bs, walk_f_cycle, walk_b_cycle, montages)
     build_and_bind_anim_blueprint(skeleton, anim_set)
-    unreal.log("[M2] Optimized animation setup complete (Distance curves, Sync markers, FullBody Montages, DA_Zenith_AnimSet).")
+    unreal.log("[M2] Lyra-style animation asset setup complete (WalkCycle Composites, Distance curves, Sync markers, 7 FullBody Montages, DA_Zenith_AnimSet).")
 
 
 if __name__ == "__main__":

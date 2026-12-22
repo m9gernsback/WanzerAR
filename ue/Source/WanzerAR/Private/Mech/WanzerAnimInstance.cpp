@@ -1,6 +1,7 @@
 #include "Mech/WanzerAnimInstance.h"
 #include "Mech/WanzerCharacter.h"
 #include "Animation/AnimSequence.h"
+#include "Animation/AnimComposite.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/BlendSpace.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -13,17 +14,20 @@ void UWanzerAnimInstance::NativeInitializeAnimation()
 	Super::NativeInitializeAnimation();
 
 	bUseDashBlendSpace = false;
+	bCanEnterStart = true;
+	bWantsDashBrake = false;
+	bWantsStartReentry = false;
 	bPendingTurnInPlace = false;
-	bPendingMicroStep = false;
 	bPendingLanding = false;
 	bStopAnimFinished = false;
-	WalkStopExplicitTime = 0.0f;
-	DashStopExplicitTime = 0.0f;
+	bInDashPreEnd = false;
+	ActiveStartPlayRate = 1.0f;
+	ActiveStopExplicitTime = 0.0f;
 	DashBlendSpaceX = 50.0f;
 	CurrentPhase = EWanzerAnimPhase::Idle;
 	ActiveClipName = TEXT("wap_IDO_wait_lp");
 
-	// Async pre-stream EventMontages on GameThread without blocking startup
+	// Async pre-stream EventMontages (Pickup, SpawnIntro, 4-way MicroSteps) without blocking startup
 	if (IsInGameThread() && AnimSet && AnimSet->EventMontages.Num() > 0)
 	{
 		TArray<FSoftObjectPath> MontagePaths;
@@ -52,34 +56,35 @@ UAnimSequence* UWanzerAnimInstance::GetClip(FName ClipName) const
 	return ResolveClipByName(ClipName);
 }
 
-UAnimSequence* UWanzerAnimInstance::GetSelectedWalkStopClip() const
+UAnimSequenceBase* UWanzerAnimInstance::GetActiveStartClip() const
 {
-	return ResolveClipByName(SelectedWalkStopClipName);
+	return ResolveClipByName(SelectedStartClipName);
 }
 
-UAnimSequence* UWanzerAnimInstance::GetSelectedWalkBackStopClip() const
+UAnimSequenceBase* UWanzerAnimInstance::GetActiveCycleAnim() const
 {
-	return ResolveClipByName(SelectedWalkBackStopClipName);
+	if (AnimSet)
+	{
+		if (bIsMovingBackward && AnimSet->WalkBackwardCycle)
+		{
+			return AnimSet->WalkBackwardCycle.Get();
+		}
+		if (!bIsMovingBackward && AnimSet->WalkForwardCycle)
+		{
+			return AnimSet->WalkForwardCycle.Get();
+		}
+	}
+	return ResolveClipByName(bIsMovingBackward ? TEXT("wap_IDO_walk_b1_L") : TEXT("wap_IDO_walk_f1_L"));
 }
 
-UAnimSequence* UWanzerAnimInstance::GetSelectedDashStartClip() const
+UAnimSequence* UWanzerAnimInstance::GetActiveStopClip() const
 {
-	return ResolveClipByName(SelectedDashStartClipName);
-}
-
-UAnimSequence* UWanzerAnimInstance::GetSelectedDashStopClip() const
-{
-	return ResolveClipByName(SelectedDashStopClipName);
+	return ResolveClipByName(SelectedStopClipName);
 }
 
 UAnimSequence* UWanzerAnimInstance::GetSelectedTurnClip() const
 {
 	return ResolveClipByName(SelectedTurnClipName);
-}
-
-UAnimSequence* UWanzerAnimInstance::GetSelectedMicroStepClip() const
-{
-	return ResolveClipByName(SelectedMicroStepClipName);
 }
 
 float UWanzerAnimInstance::GetClipDurationSec(FName ClipName, float FallbackSec) const
@@ -270,6 +275,7 @@ void UWanzerAnimInstance::EnterPhase(
 	float PlayRate,
 	bool bEnableDashBS)
 {
+	const EWanzerAnimPhase PrevPhase = CurrentPhase;
 	CurrentPhase = NewPhase;
 	ActiveClipName = NewClipName;
 	ActivePlayRate = PlayRate;
@@ -277,6 +283,23 @@ void UWanzerAnimInstance::EnterPhase(
 	bUseDashBlendSpace = bEnableDashBS && bHasDashBS;
 	PhaseElapsedSec = 0.0f;
 	PhaseDurationSec = GetClipDurationSec(NewClipName, 1.0f);
+
+	// Pulse Start re-entry only when shifting gait/direction directly from a running Cycle (e.g. Walk -> Dash)
+	const bool bEnteringStart = (NewPhase == EWanzerAnimPhase::WalkStart || NewPhase == EWanzerAnimPhase::WalkBackStart || NewPhase == EWanzerAnimPhase::DashStart);
+	const bool bWasCycle = (PrevPhase == EWanzerAnimPhase::WalkLoop || PrevPhase == EWanzerAnimPhase::WalkBackLoop || PrevPhase == EWanzerAnimPhase::DashLoop);
+	const bool bWasDifferentStart = (PrevPhase == EWanzerAnimPhase::WalkStart || PrevPhase == EWanzerAnimPhase::WalkBackStart || PrevPhase == EWanzerAnimPhase::DashStart) && (PrevPhase != NewPhase);
+	if (bEnteringStart)
+	{
+		SelectedStartClipName = NewClipName;
+		ActiveStartPlayRate = PlayRate;
+		if (bWasCycle || bWasDifferentStart)
+		{
+			bWantsStartReentry = true;
+		}
+	}
+
+	bWantsDashBrake = (NewPhase == EWanzerAnimPhase::DashStop);
+	bInDashPreEnd = (NewPhase == EWanzerAnimPhase::DashStop && NewClipName == TEXT("wap_IDO_dash_pre_ed"));
 }
 
 bool UWanzerAnimInstance::TryPlayEventMontage(FName EventName, float PlayRate)
@@ -340,16 +363,16 @@ void UWanzerAnimInstance::TriggerMicroStep(EWanzerStepDirection Direction)
 {
 	bWantsSitPose = false;
 	FName Clip = TEXT("wap_IDO_step_F");
+	FName EventName = TEXT("Step_F");
 	switch (Direction)
 	{
-	case EWanzerStepDirection::Forward:  Clip = TEXT("wap_IDO_step_F"); break;
-	case EWanzerStepDirection::Backward: Clip = TEXT("wap_IDO_step_B"); break;
-	case EWanzerStepDirection::Left:     Clip = TEXT("wap_IDO_step_L"); break;
-	case EWanzerStepDirection::Right:    Clip = TEXT("wap_IDO_step_R"); break;
+	case EWanzerStepDirection::Forward:  Clip = TEXT("wap_IDO_step_F"); EventName = TEXT("Step_F"); break;
+	case EWanzerStepDirection::Backward: Clip = TEXT("wap_IDO_step_B"); EventName = TEXT("Step_B"); break;
+	case EWanzerStepDirection::Left:     Clip = TEXT("wap_IDO_step_L"); EventName = TEXT("Step_L"); break;
+	case EWanzerStepDirection::Right:    Clip = TEXT("wap_IDO_step_R"); EventName = TEXT("Step_R"); break;
 	}
-	SelectedMicroStepClipName = Clip;
-	bPendingMicroStep = true;
 	bPendingTurnInPlace = false;
+	TryPlayEventMontage(EventName, 1.25f);
 	EnterPhase(EWanzerAnimPhase::MicroStep, Clip, 1.25f, false);
 }
 
@@ -359,7 +382,6 @@ void UWanzerAnimInstance::TriggerTurnInPlace(float DeltaYawDeg)
 	const FName Clip = SelectTurnClipName(DeltaYawDeg);
 	SelectedTurnClipName = Clip;
 	bPendingTurnInPlace = true;
-	bPendingMicroStep = false;
 	EnterPhase(EWanzerAnimPhase::TurnInPlace, Clip, 1.15f, false);
 }
 
@@ -398,8 +420,13 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 	float InNativeWalkSpeedCmPerSec,
 	float InBrakingDecelCmPerSecSq,
 	float InGroundFriction,
-	bool bInHasMoveInput)
+	bool bInHasMoveInput,
+	float InDesiredTurnDeltaYawDeg,
+	bool bInHoldMoveForTurn)
 {
+	// Clear single-tick gait reentry pulse at the beginning of each anim frame
+	bWantsStartReentry = false;
+
 	const float SafeDelta = FMath::Clamp(DeltaSeconds, 0.0f, 0.25f);
 	GroundSpeedCmPerSec = FMath::Max(InGroundSpeedCmPerSec, 0.0f);
 	CurrentARScale = FMath::Max(InARScale, 0.005f);
@@ -407,7 +434,7 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 	YawRateDegPerSec = InYawRateDegPerSec;
 	bIsDashing = bInDashing;
 	bIsGrounded = bInGrounded;
-	bHasMoveInput = bInHasMoveInput;
+	bHasMoveInput = bInHasMoveInput && !bInHoldMoveForTurn;
 
 	const float ScaledWalkSpeed = FMath::Max(InNativeWalkSpeedCmPerSec * CurrentARScale, 1.0f);
 	NormalizedSpeed = FMath::Clamp(GroundSpeedCmPerSec / ScaledWalkSpeed, 0.0f, 4.0f);
@@ -415,6 +442,7 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 	const bool bShouldDriveMove = bIsMoving && bHasMoveInput;
 	bIsMovingBackward = bShouldDriveMove && (FMath::Abs(LocalMoveDirectionDeg) > 115.0f);
 	StridePlayRate = ComputeDistanceMatchedPlayRate(GroundSpeedCmPerSec, CurrentARScale, InNativeWalkSpeedCmPerSec);
+	bCanEnterStart = !bInHoldMoveForTurn;
 
 	const float TargetDriftDeg = ComputeDashDriftAngleDeg(LocalMoveDirectionDeg, YawRateDegPerSec);
 	DashDriftAngleDeg = FMath::FInterpTo(DashDriftAngleDeg, TargetDriftDeg, SafeDelta, 8.0f);
@@ -452,16 +480,21 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		CurrentPhase == EWanzerAnimPhase::MicroStep ||
 		CurrentPhase == EWanzerAnimPhase::TurnInPlace)
 	{
-		const bool bCanPreempt = (CurrentPhase == EWanzerAnimPhase::TurnInPlace || CurrentPhase == EWanzerAnimPhase::MicroStep) && bIsMoving;
+		const bool bCanPreempt = (CurrentPhase == EWanzerAnimPhase::TurnInPlace || CurrentPhase == EWanzerAnimPhase::MicroStep) && bShouldDriveMove;
 		if (!bPhaseFinished && !bCanPreempt)
 		{
 			return;
 		}
 		bPendingTurnInPlace = false;
-		bPendingMicroStep = false;
 		bPendingLanding = false;
-		if (!bIsMoving)
+		if (!bShouldDriveMove)
 		{
+			// If a large residual turn remains while stationary (e.g. FaceTarget kept rotating), chain into next turn
+			if (!bWantsSitPose && FMath::Abs(InDesiredTurnDeltaYawDeg) >= 25.0f)
+			{
+				TriggerTurnInPlace(InDesiredTurnDeltaYawDeg);
+				return;
+			}
 			EnterPhase(
 				bWantsSitPose ? EWanzerAnimPhase::SitIdle : EWanzerAnimPhase::Idle,
 				bWantsSitPose ? TEXT("wap_IDO_wait_sit_lp") : TEXT("wap_IDO_wait_lp"),
@@ -470,7 +503,16 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		}
 	}
 
-	// --- Dash State Chain (Start -> Swing/Loop BlendSpace -> PreEnd / End / Roller Brake) ---
+	// Automatic stationary Turn-In-Place / large-angle Turn-to-Move coverage (all 7 walk_turn* / turn_around clips)
+	if (!bShouldDriveMove &&
+		(CurrentPhase == EWanzerAnimPhase::Idle || CurrentPhase == EWanzerAnimPhase::SitIdle) &&
+		FMath::Abs(InDesiredTurnDeltaYawDeg) >= 25.0f)
+	{
+		TriggerTurnInPlace(InDesiredTurnDeltaYawDeg);
+		return;
+	}
+
+	// --- Dash State Chain (Start -> Cycle[BS_Zenith_DashSwing] -> Stop[Distance-Matched Brake]) ---
 	if (bShouldDriveMove && bIsDashing)
 	{
 		bWantsSitPose = false;
@@ -480,7 +522,6 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		if (CurrentPhase != EWanzerAnimPhase::DashStart && CurrentPhase != EWanzerAnimPhase::DashLoop)
 		{
 			const FName StartClip = SelectDashStartClipName(DashDriftAngleDeg);
-			SelectedDashStartClipName = StartClip;
 			EnterPhase(EWanzerAnimPhase::DashStart, StartClip, 1.2f, false);
 			return;
 		}
@@ -505,24 +546,26 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		}
 	}
 
-	// Exiting Dash -> Distance-Matched Brake / PreEnd
+	// Exiting Dash -> Unified Stop State (Distance-Matched Roller / PreEnd)
 	if (CurrentPhase == EWanzerAnimPhase::DashStart || CurrentPhase == EWanzerAnimPhase::DashLoop)
 	{
 		const bool bHighSpeedBrake = PeakDashSpeedRatio >= 1.4f;
 		const FName StopClip = SelectDashStopClipName(DashDriftAngleDeg, bHighSpeedBrake, bShouldDriveMove);
-		SelectedDashStopClipName = StopClip;
+		SelectedStopClipName = StopClip;
 		PeakDashSpeedRatio = 0.0f;
-		DashStopExplicitTime = 0.0f;
+		ActiveStopExplicitTime = 0.0f;
 		bStopAnimFinished = false;
 		EnterPhase(EWanzerAnimPhase::DashStop, StopClip, 1.15f, false);
-		DashStopExplicitTime = AdvanceStopExplicitTime(StopClip, DashStopExplicitTime, SafeDelta, ScaledWalkSpeed);
+		bCanEnterStart = !bInDashPreEnd;
+		ActiveStopExplicitTime = AdvanceStopExplicitTime(StopClip, ActiveStopExplicitTime, SafeDelta, ScaledWalkSpeed);
 		return;
 	}
 	if (CurrentPhase == EWanzerAnimPhase::DashStop)
 	{
-		DashStopExplicitTime = AdvanceStopExplicitTime(SelectedDashStopClipName, DashStopExplicitTime, SafeDelta, ScaledWalkSpeed);
-		bStopAnimFinished = (DashStopExplicitTime >= FMath::Max(PhaseDurationSec - 0.08f, 0.08f));
-		if (!bStopAnimFinished && !bShouldDriveMove)
+		ActiveStopExplicitTime = AdvanceStopExplicitTime(SelectedStopClipName, ActiveStopExplicitTime, SafeDelta, ScaledWalkSpeed);
+		bStopAnimFinished = (ActiveStopExplicitTime >= FMath::Max(PhaseDurationSec - 0.08f, 0.08f));
+		bCanEnterStart = !bInHoldMoveForTurn && (!bInDashPreEnd || bStopAnimFinished || PhaseElapsedSec >= 0.35f);
+		if (!bStopAnimFinished && (!bShouldDriveMove || !bCanEnterStart))
 		{
 			return;
 		}
@@ -536,7 +579,7 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		}
 	}
 
-	// --- Backward Walk Chain (b0_L -> b1_R <-> b1_L -> b2_L/R) ---
+	// --- Backward Walk Chain (Start[b0_L] -> Cycle[AC_Zenith_Walk_B_Cycle] -> Stop[b2_L/R]) ---
 	if (bShouldDriveMove && bIsMovingBackward)
 	{
 		bWantsSitPose = false;
@@ -550,6 +593,7 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		if (CurrentPhase == EWanzerAnimPhase::WalkBackStart)
 		{
 			ActivePlayRate = StridePlayRate;
+			ActiveStartPlayRate = StridePlayRate;
 			if (bPhaseFinished)
 			{
 				bNextStrideIsRight = false;
@@ -564,34 +608,35 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 			{
 				const FName NextBack = bNextStrideIsRight ? TEXT("wap_IDO_walk_b1_R") : TEXT("wap_IDO_walk_b1_L");
 				bNextStrideIsRight = !bNextStrideIsRight;
-				EnterPhase(EWanzerAnimPhase::WalkBackLoop, NextBack, StridePlayRate, false);
+				ActiveClipName = NextBack;
+				PhaseElapsedSec = 0.0f;
 			}
 			return;
 		}
 	}
 
-	// Exiting Backward Walk -> Distance-Matched b2_L/R stop
+	// Exiting Backward Walk -> Unified Distance-Matched Stop (b2_L/R)
 	if (CurrentPhase == EWanzerAnimPhase::WalkBackStart || CurrentPhase == EWanzerAnimPhase::WalkBackLoop)
 	{
 		const FName BackStop = bNextStrideIsRight ? TEXT("wap_IDO_walk_b2_R") : TEXT("wap_IDO_walk_b2_L");
-		SelectedWalkBackStopClipName = BackStop;
-		WalkStopExplicitTime = 0.0f;
+		SelectedStopClipName = BackStop;
+		ActiveStopExplicitTime = 0.0f;
 		bStopAnimFinished = false;
 		EnterPhase(EWanzerAnimPhase::WalkBackStop, BackStop, 1.15f, false);
-		WalkStopExplicitTime = AdvanceStopExplicitTime(BackStop, WalkStopExplicitTime, SafeDelta, ScaledWalkSpeed);
+		ActiveStopExplicitTime = AdvanceStopExplicitTime(BackStop, ActiveStopExplicitTime, SafeDelta, ScaledWalkSpeed);
 		return;
 	}
 	if (CurrentPhase == EWanzerAnimPhase::WalkBackStop)
 	{
-		WalkStopExplicitTime = AdvanceStopExplicitTime(SelectedWalkBackStopClipName, WalkStopExplicitTime, SafeDelta, ScaledWalkSpeed);
-		bStopAnimFinished = (WalkStopExplicitTime >= FMath::Max(PhaseDurationSec - 0.08f, 0.08f));
+		ActiveStopExplicitTime = AdvanceStopExplicitTime(SelectedStopClipName, ActiveStopExplicitTime, SafeDelta, ScaledWalkSpeed);
+		bStopAnimFinished = (ActiveStopExplicitTime >= FMath::Max(PhaseDurationSec - 0.08f, 0.08f));
 		if (!bStopAnimFinished && !bShouldDriveMove)
 		{
 			return;
 		}
 	}
 
-	// --- Forward Walk Chain (f0_R -> f1_L <-> f1_R -> f2_L/R) ---
+	// --- Forward Walk Chain (Start[f0_R] -> Cycle[AC_Zenith_Walk_F_Cycle] -> Stop[f2_L/R]) ---
 	if (bShouldDriveMove)
 	{
 		bWantsSitPose = false;
@@ -605,6 +650,7 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		if (CurrentPhase == EWanzerAnimPhase::WalkStart)
 		{
 			ActivePlayRate = StridePlayRate;
+			ActiveStartPlayRate = StridePlayRate;
 			if (bPhaseFinished)
 			{
 				bNextStrideIsRight = true;
@@ -619,27 +665,28 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 			{
 				const FName NextWalk = bNextStrideIsRight ? TEXT("wap_IDO_walk_f1_R") : TEXT("wap_IDO_walk_f1_L");
 				bNextStrideIsRight = !bNextStrideIsRight;
-				EnterPhase(EWanzerAnimPhase::WalkLoop, NextWalk, StridePlayRate, false);
+				ActiveClipName = NextWalk;
+				PhaseElapsedSec = 0.0f;
 			}
 			return;
 		}
 	}
 
-	// Exiting Forward Walk -> Distance-Matched f2_L/R deceleration stop
+	// Exiting Forward Walk -> Unified Distance-Matched Stop (f2_L/R)
 	if (CurrentPhase == EWanzerAnimPhase::WalkStart || CurrentPhase == EWanzerAnimPhase::WalkLoop)
 	{
 		const FName WalkStop = bNextStrideIsRight ? TEXT("wap_IDO_walk_f2_R") : TEXT("wap_IDO_walk_f2_L");
-		SelectedWalkStopClipName = WalkStop;
-		WalkStopExplicitTime = 0.0f;
+		SelectedStopClipName = WalkStop;
+		ActiveStopExplicitTime = 0.0f;
 		bStopAnimFinished = false;
 		EnterPhase(EWanzerAnimPhase::WalkStop, WalkStop, 1.15f, false);
-		WalkStopExplicitTime = AdvanceStopExplicitTime(WalkStop, WalkStopExplicitTime, SafeDelta, ScaledWalkSpeed);
+		ActiveStopExplicitTime = AdvanceStopExplicitTime(WalkStop, ActiveStopExplicitTime, SafeDelta, ScaledWalkSpeed);
 		return;
 	}
 	if (CurrentPhase == EWanzerAnimPhase::WalkStop)
 	{
-		WalkStopExplicitTime = AdvanceStopExplicitTime(SelectedWalkStopClipName, WalkStopExplicitTime, SafeDelta, ScaledWalkSpeed);
-		bStopAnimFinished = (WalkStopExplicitTime >= FMath::Max(PhaseDurationSec - 0.08f, 0.08f));
+		ActiveStopExplicitTime = AdvanceStopExplicitTime(SelectedStopClipName, ActiveStopExplicitTime, SafeDelta, ScaledWalkSpeed);
+		bStopAnimFinished = (ActiveStopExplicitTime >= FMath::Max(PhaseDurationSec - 0.08f, 0.08f));
 		if (!bStopAnimFinished && !bShouldDriveMove)
 		{
 			return;
@@ -689,6 +736,26 @@ void UWanzerAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 			CurrentPhase = EWanzerAnimPhase::SpawnIntro;
 			ActiveClipName = TEXT("wap_BTN_wap_in_ed");
 		}
+		else if (ActiveEventName == TEXT("Step_F"))
+		{
+			CurrentPhase = EWanzerAnimPhase::MicroStep;
+			ActiveClipName = TEXT("wap_IDO_step_F");
+		}
+		else if (ActiveEventName == TEXT("Step_B"))
+		{
+			CurrentPhase = EWanzerAnimPhase::MicroStep;
+			ActiveClipName = TEXT("wap_IDO_step_B");
+		}
+		else if (ActiveEventName == TEXT("Step_L"))
+		{
+			CurrentPhase = EWanzerAnimPhase::MicroStep;
+			ActiveClipName = TEXT("wap_IDO_step_L");
+		}
+		else if (ActiveEventName == TEXT("Step_R"))
+		{
+			CurrentPhase = EWanzerAnimPhase::MicroStep;
+			ActiveClipName = TEXT("wap_IDO_step_R");
+		}
 	}
 	else if (ActiveEventMontage)
 	{
@@ -717,18 +784,23 @@ void UWanzerAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	SnapshotBrakingDecelCmPerSecSq = 360.0f * 0.025f;
 	SnapshotGroundFriction = 5.5f;
 	bSnapshotHasMoveInput = false;
+	SnapshotDesiredTurnDeltaYawDeg = 0.0f;
+	bSnapshotHoldMoveForTurn = false;
 
 	if (const AWanzerCharacter* Wanzer = Cast<AWanzerCharacter>(OwnerPawn))
 	{
 		SnapshotARScale = Wanzer->GetCurrentARScale();
 		bSnapshotDashing = Wanzer->IsDashing();
 		SnapshotNativeWalkSpeedCmPerSec = Wanzer->NativeWalkSpeedCmPerSec;
+		SnapshotDesiredTurnDeltaYawDeg = Wanzer->GetPendingTurnDeltaYawDeg();
+		bSnapshotHoldMoveForTurn = Wanzer->IsHoldingMoveForTurn();
 		if (const UCharacterMovementComponent* MoveComp = Wanzer->GetCharacterMovement())
 		{
 			bSnapshotGrounded = !MoveComp->IsFalling();
 			SnapshotBrakingDecelCmPerSecSq = MoveComp->BrakingDecelerationWalking;
 			SnapshotGroundFriction = MoveComp->GroundFriction;
-			bSnapshotHasMoveInput = (MoveComp->GetCurrentAcceleration().SizeSquared2D() > 1e-2f) || Wanzer->HasActiveNavigationPath();
+			bSnapshotHasMoveInput = ((MoveComp->GetCurrentAcceleration().SizeSquared2D() > 1e-2f) || Wanzer->HasActiveNavigationPath())
+				&& !bSnapshotHoldMoveForTurn;
 		}
 	}
 
@@ -755,5 +827,7 @@ void UWanzerAnimInstance::NativeThreadSafeUpdateAnimation(float DeltaSeconds)
 		SnapshotNativeWalkSpeedCmPerSec,
 		SnapshotBrakingDecelCmPerSecSq,
 		SnapshotGroundFriction,
-		bSnapshotHasMoveInput);
+		bSnapshotHasMoveInput,
+		SnapshotDesiredTurnDeltaYawDeg,
+		bSnapshotHoldMoveForTurn);
 }

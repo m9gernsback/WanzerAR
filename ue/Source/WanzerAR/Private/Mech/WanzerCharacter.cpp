@@ -387,6 +387,8 @@ void AWanzerCharacter::StopNavigation()
 	bWaitingForNavBuild = false;
 	StuckProgressTimerSec = 0.0f;
 	ConsecutiveReplanCount = 0;
+	bTurningBeforeMove = false;
+	TurnBeforeMoveElapsedSec = 0.0f;
 }
 
 void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
@@ -466,6 +468,50 @@ void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
 	}
 
 	const FVector Direction = Delta2D / Dist2D;
+
+	// Stationary large-angle navigation start: pivot with walk_turn90/180/turn_around before walking forward
+	if (bDashing || bHasFaceTarget)
+	{
+		bTurningBeforeMove = false;
+		TurnBeforeMoveElapsedSec = 0.0f;
+	}
+	else
+	{
+		const float DesiredYaw = Delta2D.Rotation().Yaw;
+		const float DeltaYawDeg = FMath::UnwindDegrees(DesiredYaw - GetActorRotation().Yaw);
+		const float ScaledWalkSpeed = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
+		const bool bNearStationary = GetVelocity().Size2D() < (ScaledWalkSpeed * 0.18f);
+
+		if (!bTurningBeforeMove && bNearStationary && FMath::Abs(DeltaYawDeg) >= TurnBeforeMoveThresholdDeg)
+		{
+			bTurningBeforeMove = true;
+			TurnBeforeMoveElapsedSec = 0.0f;
+		}
+
+		if (bTurningBeforeMove)
+		{
+			PendingTurnDeltaYawDeg = DeltaYawDeg;
+			TurnBeforeMoveElapsedSec += DeltaSeconds;
+			StuckProgressTimerSec = 0.0f;
+			LastProgressLocationCm = CurrentLoc;
+
+			const FRotator CurrentRot = GetActorRotation();
+			const FRotator DesiredRot(0.0, DesiredYaw, 0.0);
+			SetActorRotation(FMath::RInterpConstantTo(CurrentRot, DesiredRot, DeltaSeconds, StationaryTurnRateDegPerSec));
+
+			const float RemainingYaw = FMath::Abs(FMath::UnwindDegrees(DesiredYaw - GetActorRotation().Yaw));
+			if (RemainingYaw <= TurnBeforeMoveReleaseDeg || TurnBeforeMoveElapsedSec >= 0.95f)
+			{
+				bTurningBeforeMove = false;
+				TurnBeforeMoveElapsedSec = 0.0f;
+			}
+			else
+			{
+				return;
+			}
+		}
+	}
+
 	AddMovementInput(Direction, 1.0f);
 }
 
@@ -483,13 +529,25 @@ void AWanzerCharacter::UpdateFaceTargetRotation(float DeltaSeconds)
 	}
 	const FRotator CurrentRot = GetActorRotation();
 	const FRotator DesiredRot(0.0, Delta.Rotation().Yaw, 0.0);
-	const FRotator NewRot = FMath::RInterpTo(CurrentRot, DesiredRot, DeltaSeconds, 7.5f);
-	SetActorRotation(NewRot);
+	const float DeltaYawDeg = FMath::UnwindDegrees(DesiredRot.Yaw - CurrentRot.Yaw);
+	const float ScaledWalkSpeed = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
+
+	if (GetVelocity().Size2D() < (ScaledWalkSpeed * 0.18f))
+	{
+		// Stationary FaceTarget: drive automatic Turn-In-Place (walk_turn0/90/180/turn_around) with paced yaw
+		PendingTurnDeltaYawDeg = DeltaYawDeg;
+		SetActorRotation(FMath::RInterpConstantTo(CurrentRot, DesiredRot, DeltaSeconds, StationaryTurnRateDegPerSec));
+	}
+	else
+	{
+		SetActorRotation(FMath::RInterpTo(CurrentRot, DesiredRot, DeltaSeconds, 7.5f));
+	}
 }
 
 void AWanzerCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	PendingTurnDeltaYawDeg = 0.0f;
 	UpdateNavigationFollow(DeltaSeconds);
 	UpdateFaceTargetRotation(DeltaSeconds);
 

@@ -100,6 +100,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Navigation")
 	bool DidLastNavigationFailDueToBlock() const { return bLastNavigationFailedDueToBlock; }
 
+	/** Signed desired turn delta (deg) when stationary FaceTarget or large-angle Turn-to-Move is active. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Locomotion")
+	float GetPendingTurnDeltaYawDeg() const { return PendingTurnDeltaYawDeg; }
+
+	/** True while holding forward translation briefly during a large-angle stationary Turn-to-Move pivot. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Locomotion")
+	bool IsHoldingMoveForTurn() const { return bTurningBeforeMove; }
+
 	const TArray<FVector>& GetActivePathPoints() const { return ActivePathPoints; }
 
 	/** Build Protocol-compliant proprioception state (RH Z-up meters via UWanzerCoordConvert). */
@@ -133,6 +141,18 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
 	float DashGroundFriction = 1.6f;
+
+	/** Minimum off-axis angle (deg) from rest that triggers a walk_turn* pivot before moving forward. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float TurnBeforeMoveThresholdDeg = 60.0f;
+
+	/** Release angle (deg) once Turn-to-Move has pivoted close enough to path tangent to launch WalkStart. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float TurnBeforeMoveReleaseDeg = 28.0f;
+
+	/** Paced Actor yaw rate (deg/s) during stationary Turn-In-Place / Turn-to-Move to match turn clip cadence. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float StationaryTurnRateDegPerSec = 160.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Scale")
 	EWanzerScalePreset InitialScalePreset = EWanzerScalePreset::Tabletop;
@@ -175,6 +195,11 @@ protected:
 	FVector LastProgressLocationCm = FVector::ZeroVector;
 	float StuckProgressTimerSec = 0.0f;
 	int32 ConsecutiveReplanCount = 0;
+
+	/** Automatic stationary Turn-In-Place / Turn-to-Move state fed to UWanzerAnimInstance. */
+	float PendingTurnDeltaYawDeg = 0.0f;
+	bool bTurningBeforeMove = false;
+	float TurnBeforeMoveElapsedSec = 0.0f;
 
 	bool QueryPathOnNavMesh(const FVector& TargetWorldCm, bool bAllowDirectFallback);
 };

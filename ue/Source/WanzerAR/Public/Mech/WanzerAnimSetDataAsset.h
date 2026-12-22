@@ -5,6 +5,8 @@
 #include "WanzerAnimSetDataAsset.generated.h"
 
 class UAnimSequence;
+class UAnimSequenceBase;
+class UAnimComposite;
 class UAnimMontage;
 class UBlendSpace;
 
@@ -37,7 +39,15 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
 	TObjectPtr<UBlendSpace> DashSwingBlendSpace;
 
-	/** Reserved for M3 low-frequency combat/damage montages streamed via FStreamableManager. */
+	/** Seamless forward walk loop composite (wap_IDO_walk_f1_L + wap_IDO_walk_f1_R). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
+	TObjectPtr<UAnimComposite> WalkForwardCycle;
+
+	/** Seamless backward walk loop composite (wap_IDO_walk_b1_L + wap_IDO_walk_b1_R). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
+	TObjectPtr<UAnimComposite> WalkBackwardCycle;
+
+	/** Event & one-shot FullBody/UpperBody montages (Pickup, SpawnIntro, 4-way MicroSteps, M3 combat) streamed via FStreamableManager. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
 	TMap<FName, TSoftObjectPtr<UAnimMontage>> EventMontages;
 
@@ -63,6 +73,20 @@ public:
 		const TArray<FName>& SectionNames,
 		float BlendInTime = 0.15f,
 		float BlendOutTime = 0.20f);
+
+	/** Editor utility to concatenate alternating stride clips (e.g. f1_L + f1_R) into one looping UAnimComposite. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet")
+	static bool ConfigureAnimComposite(
+		UAnimComposite* Composite,
+		const TArray<UAnimSequence*>& Sequences);
+
+	/** Editor utility to create or update a UAnimComposite package cleanly from Python without Factory reflection limits. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet")
+	static UAnimComposite* CreateOrUpdateAnimComposite(
+		const FString& PackageDir,
+		const FString& AssetName,
+		USkeleton* Skeleton,
+		const TArray<UAnimSequence*>& Sequences);
 
 	virtual FPrimaryAssetId GetPrimaryAssetId() const override;
 };

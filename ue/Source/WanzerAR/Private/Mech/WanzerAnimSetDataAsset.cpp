@@ -1,7 +1,10 @@
 #include "Mech/WanzerAnimSetDataAsset.h"
 #include "Animation/AnimSequence.h"
+#include "Animation/AnimComposite.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimCompositeBase.h"
+#include "Animation/Skeleton.h"
+#include "UObject/Package.h"
 
 UAnimSequence* UWanzerAnimSetDataAsset::FindClip(FName ClipName) const
 {
@@ -98,6 +101,97 @@ bool UWanzerAnimSetDataAsset::ConfigureChainedMontage(
 	return true;
 #else
 	return false;
+#endif
+}
+
+bool UWanzerAnimSetDataAsset::ConfigureAnimComposite(
+	UAnimComposite* Composite,
+	const TArray<UAnimSequence*>& Sequences)
+{
+#if WITH_EDITOR
+	if (!Composite || Sequences.Num() == 0)
+	{
+		return false;
+	}
+
+	Composite->Modify();
+	Composite->AnimationTrack.AnimSegments.Reset();
+
+	float CursorPos = 0.0f;
+	for (UAnimSequence* Seq : Sequences)
+	{
+		if (!Seq)
+		{
+			continue;
+		}
+		const float SeqLen = FMath::Max(Seq->GetPlayLength(), 0.05f);
+
+		FAnimSegment Seg;
+		Seg.SetAnimReference(Seq, true);
+		Seg.StartPos = CursorPos;
+		Seg.AnimStartTime = 0.0f;
+		Seg.AnimEndTime = SeqLen;
+		Seg.AnimPlayRate = 1.0f;
+		Seg.LoopingCount = 1;
+		Composite->AnimationTrack.AnimSegments.Add(Seg);
+		CursorPos += SeqLen;
+	}
+
+	if (Composite->AnimationTrack.AnimSegments.Num() == 0)
+	{
+		return false;
+	}
+
+	Composite->SetCompositeLength(Composite->AnimationTrack.GetLength());
+	Composite->UpdateCommonTargetFrameRate();
+	const FFrameRate TargetRate = Composite->GetSamplingFrameRate();
+	const int32 TotalFrames = FMath::Max(TargetRate.AsFrameNumber(FMath::Max(CursorPos, 0.05f)).Value, 1);
+	Composite->GetController().OpenBracket(FText::FromString(TEXT("ConfigureAnimComposite")), false);
+	Composite->GetController().SetFrameRate(TargetRate, false);
+	Composite->GetController().SetNumberOfFrames(FFrameNumber(TotalFrames), false);
+	Composite->GetController().CloseBracket(false);
+	Composite->PostEditChange();
+	Composite->MarkPackageDirty();
+	return true;
+#else
+	return false;
+#endif
+}
+
+UAnimComposite* UWanzerAnimSetDataAsset::CreateOrUpdateAnimComposite(
+	const FString& PackageDir,
+	const FString& AssetName,
+	USkeleton* Skeleton,
+	const TArray<UAnimSequence*>& Sequences)
+{
+#if WITH_EDITOR
+	if (PackageDir.IsEmpty() || AssetName.IsEmpty() || !Skeleton || Sequences.Num() == 0)
+	{
+		return nullptr;
+	}
+
+	const FString CleanDir = PackageDir.EndsWith(TEXT("/")) ? PackageDir.LeftChop(1) : PackageDir;
+	const FString PackagePath = CleanDir + TEXT("/") + AssetName;
+	UPackage* Package = CreatePackage(*PackagePath);
+	if (!Package)
+	{
+		return nullptr;
+	}
+
+	UAnimComposite* Composite = FindObject<UAnimComposite>(Package, *AssetName);
+	if (!Composite)
+	{
+		Composite = NewObject<UAnimComposite>(Package, *AssetName, RF_Public | RF_Standalone);
+		Composite->SetSkeleton(Skeleton);
+	}
+
+	if (!ConfigureAnimComposite(Composite, Sequences))
+	{
+		return nullptr;
+	}
+	return Composite;
+#else
+	return nullptr;
 #endif
 }
 

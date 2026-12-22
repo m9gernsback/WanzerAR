@@ -28,7 +28,9 @@ bool FWanzerM2Locomotion40ClipTest::RunTest(const FString& Parameters)
 	{
 		TestEqual(TEXT("DA_Zenith_AnimSet holds all 40 M2 locomotion clips"), AnimSet->GetLocomotionClipCount(), 40);
 		TestNotNull(TEXT("DA_Zenith_AnimSet binds BS_Zenith_DashSwing"), AnimSet->DashSwingBlendSpace.Get());
-		TestTrue(TEXT("DA_Zenith_AnimSet holds Pickup_L/R and SpawnIntro EventMontages"), AnimSet->GetEventMontageCount() >= 3);
+		TestNotNull(TEXT("DA_Zenith_AnimSet binds AC_Zenith_Walk_F_Cycle"), AnimSet->WalkForwardCycle.Get());
+		TestNotNull(TEXT("DA_Zenith_AnimSet binds AC_Zenith_Walk_B_Cycle"), AnimSet->WalkBackwardCycle.Get());
+		TestTrue(TEXT("DA_Zenith_AnimSet holds 7 EventMontages (Pickup_L/R, SpawnIntro, Step_F/B/L/R)"), AnimSet->GetEventMontageCount() >= 7);
 		Anim->AnimSet = AnimSet;
 
 		// Verify Distance curve baking & binary-search Distance Matching on Stop sequences
@@ -140,6 +142,25 @@ bool FWanzerM2Locomotion40ClipTest::RunTest(const FString& Parameters)
 
 	Anim->TriggerLanding();
 	TestEqual(TEXT("Landing -> IDO_landing"), Anim->GetActiveClipName(), FName(TEXT("wap_IDO_landing")));
+
+	// 6) Automatic Turn-In-Place & large-angle Turn-to-Move coverage across all walk_turn* tiers
+	for (int32 i = 0; i < 20; ++i)
+	{
+		Anim->AdvanceLocomotionStateMachine(0.15f, 0.0f, 0.0f, 0.0f, Scale, false, true, 145.0f, 9.0f, 5.5f, false, 0.0f, false);
+	}
+	TestEqual(TEXT("Back in Idle before auto-turn checks"), Anim->GetActiveClipName(), FName(TEXT("wap_IDO_wait_lp")));
+
+	Anim->AdvanceLocomotionStateMachine(0.05f, 0.0f, 0.0f, 0.0f, Scale, false, true, 145.0f, 9.0f, 5.5f, false, 35.0f, false);
+	TestEqual(TEXT("Auto stationary 35R -> walk_turn0_R"), Anim->GetActiveClipName(), FName(TEXT("wap_IDO_walk_turn0_R")));
+	TestTrue(TEXT("Auto turn sets bPendingTurnInPlace"), Anim->bPendingTurnInPlace);
+
+	for (int32 i = 0; i < 25; ++i)
+	{
+		Anim->AdvanceLocomotionStateMachine(0.15f, 0.0f, 0.0f, 0.0f, Scale, false, true, 145.0f, 9.0f, 5.5f, false, 0.0f, false);
+	}
+	Anim->AdvanceLocomotionStateMachine(0.05f, 0.0f, 0.0f, 0.0f, Scale, false, true, 145.0f, 9.0f, 5.5f, true, -145.0f, true);
+	TestEqual(TEXT("Auto large-angle Turn-to-Move -145 -> walk_turn180_L"), Anim->GetActiveClipName(), FName(TEXT("wap_IDO_walk_turn180_L")));
+	TestFalse(TEXT("HoldMoveForTurn gates bCanEnterStart during pivot"), Anim->bCanEnterStart);
 
 	return true;
 }
