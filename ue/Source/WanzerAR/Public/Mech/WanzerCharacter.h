@@ -104,9 +104,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Locomotion")
 	float GetPendingTurnDeltaYawDeg() const { return PendingTurnDeltaYawDeg; }
 
-	/** True while holding forward translation briefly during braking/pivoting for a Turn-to-Move. */
+	/** True while holding forward translation briefly during braking/pivoting for a Turn-to-Move or standalone TurnInPlace. */
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Locomotion")
-	bool IsHoldingMoveForTurn() const { return bTurningBeforeMove || bBrakingForTurn; }
+	bool IsHoldingMoveForTurn() const { return bCurveTurnActive || bTurningBeforeMove || bBrakingForTurn; }
 
 	const TArray<FVector>& GetActivePathPoints() const { return ActivePathPoints; }
 
@@ -144,7 +144,7 @@ public:
 
 	/** Minimum off-axis angle (deg) from rest that triggers a curve-driven BS_Zenith_WalkTurn pivot before walking forward. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
-	float TurnBeforeMoveThresholdDeg = 22.0f;
+	float TurnBeforeMoveThresholdDeg = 18.0f;
 
 	/** Release angle (deg) once Turn-to-Move has pivoted close enough to path tangent to launch WalkStart. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
@@ -154,17 +154,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
 	float StationaryTurnRateDegPerSec = 90.0f;
 
-	/** Conservative Actor yaw rate (deg/s) while walking straight to prevent ground-foot twisting. */
+	/** Conservative Actor yaw rate (deg/s) while walking gentle curves (< 35 deg) to prevent planted-foot twisting. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
-	float WalkRotationRateDegPerSec = 85.0f;
+	float WalkRotationRateDegPerSec = 38.0f;
 
 	/** Paced Actor yaw rate (deg/s) while dashing. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
 	float DashRotationRateDegPerSec = 175.0f;
 
-	/** Off-axis angle (deg) while walking that brakes cleanly first so Zenith pivots via zero-slide BS_Zenith_WalkTurn. */
+	/** Off-axis angle (deg) while walking that brakes to a clean stop first so Zenith pivots via zero-slide BS_Zenith_WalkTurn. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
-	float BrakeToTurnWhileWalkingDeg = 65.0f;
+	float BrakeToTurnWhileWalkingDeg = 35.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Scale")
 	EWanzerScalePreset InitialScalePreset = EWanzerScalePreset::Tabletop;
@@ -213,10 +213,15 @@ protected:
 	bool bTurningBeforeMove = false;
 	bool bBrakingForTurn = false;
 	bool bCurveTurnActive = false;
+	uint64 CharacterTickCount = 0;
+	uint64 CurveTurnStartTickCount = TNumericLimits<uint64>::Max();
 	float CurveTurnStartYawDeg = 0.0f;
 	float CurveTurnTargetYawDeg = 0.0f;
-	float CurveTurnElapsedSec = 0.0f;
-	float CurveTurnDurationSec = 1.5f;
+	float CurveTurnAnimTimeSec = 0.0f;
+	float CurveTurnEndAnimTimeSec = 1.95f;
+	float CurveTurnPlayRate = 1.25f;
+	/** Queued manual/split turn delta (deg) executed seamlessly via IdleSM ping-pong once current foot step plants. */
+	float QueuedTurnDeltaYawDeg = 0.0f;
 
 	/** Smooth H-normalized jet-boost velocity burst for authentic LEFT ALIVE wap_IDO_step_F/B/L/R evade. */
 	FVector EvadeStepWorldDir = FVector::ZeroVector;
@@ -224,7 +229,7 @@ protected:
 	float EvadeStepDurationSec = 0.0f;
 	float EvadeStepPeakSpeedCmPerSec = 0.0f;
 
-	void BeginCurveDrivenTurn(float DeltaYawDeg);
+	void BeginCurveDrivenTurn(float DeltaYawDeg, bool bFastChain = false, bool bQueueSplitRemainder = true);
 	bool StepCurveDrivenTurn(float DeltaSeconds);
 	void UpdateEvadeStepImpulse(float DeltaSeconds);
 	bool QueryPathOnNavMesh(const FVector& TargetWorldCm, bool bAllowDirectFallback);

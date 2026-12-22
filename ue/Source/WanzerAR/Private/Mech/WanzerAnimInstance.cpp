@@ -27,6 +27,7 @@ void UWanzerAnimInstance::NativeInitializeAnimation()
 	ActiveTurnBlendSpaceX = 100.0f;
 	bUseTurnBlendSpace = true;
 	bTurnDirectionRight = true;
+	bTurnStateUseB = false;
 	ActiveStopExplicitTime = 0.0f;
 	DashBlendSpaceX = 50.0f;
 	CurrentPhase = EWanzerAnimPhase::Idle;
@@ -412,19 +413,31 @@ void UWanzerAnimInstance::TriggerMicroStep(EWanzerStepDirection Direction)
 	EnterPhase(EWanzerAnimPhase::MicroStep, Clip, 1.25f, false);
 }
 
-void UWanzerAnimInstance::TriggerTurnInPlace(float DeltaYawDeg)
+void UWanzerAnimInstance::TriggerTurnInPlace(float DeltaYawDeg, float InPlayRate)
 {
 	bWantsSitPose = false;
 	const float NormalizedDelta = FMath::UnwindDegrees(DeltaYawDeg);
 	const float AbsAngle = FMath::Abs(NormalizedDelta);
 	const FName Clip = SelectTurnClipName(NormalizedDelta);
 
+	// Flip ping-pong parity whenever chaining directly out of an active TurnInPlace state
+	// so IdleSM transitions TurnInPlace <-> TurnInPlaceAlt (bAlwaysResetOnEntry=true resets BlendSpacePlayer to t=0).
+	if (CurrentPhase == EWanzerAnimPhase::TurnInPlace && bPendingTurnInPlace)
+	{
+		bTurnStateUseB = !bTurnStateUseB;
+	}
+	else
+	{
+		bTurnStateUseB = false;
+	}
+
 	SelectedTurnClipName = Clip;
 	ActiveTurnRequestedDeltaYawDeg = NormalizedDelta;
+	ActiveTurnPlayRate = FMath::Clamp(InPlayRate, 0.5f, 2.0f);
 	bTurnDirectionRight = (NormalizedDelta >= 0.0f);
 	const bool bHasTurnBS = (AnimSet != nullptr) && (AnimSet->WalkTurnLeftBlendSpace != nullptr) && (AnimSet->WalkTurnRightBlendSpace != nullptr);
-	bUseTurnBlendSpace = (AbsAngle < 120.0f) && bHasTurnBS;
-	ActiveTurnRate = FMath::Clamp(AbsAngle / 90.0f, 0.25f, 1.0f);
+	bUseTurnBlendSpace = (AbsAngle <= 95.0f) && bHasTurnBS;
+	ActiveTurnRate = FMath::Clamp(AbsAngle / 90.0f, 0.18f, 1.0f);
 	ActiveTurnBlendSpaceX = ActiveTurnRate * 100.0f;
 	const FName DurClip = bUseTurnBlendSpace
 		? (bTurnDirectionRight ? FName(TEXT("wap_IDO_walk_turn90_R")) : FName(TEXT("wap_IDO_walk_turn90_L")))
@@ -433,6 +446,19 @@ void UWanzerAnimInstance::TriggerTurnInPlace(float DeltaYawDeg)
 
 	bPendingTurnInPlace = true;
 	EnterPhase(EWanzerAnimPhase::TurnInPlace, Clip, ActiveTurnPlayRate, false);
+}
+
+void UWanzerAnimInstance::FinishTurnInPlace()
+{
+	bPendingTurnInPlace = false;
+	bTurnStateUseB = false;
+	if (CurrentPhase == EWanzerAnimPhase::TurnInPlace)
+	{
+		EnterPhase(
+			bWantsSitPose ? EWanzerAnimPhase::SitIdle : EWanzerAnimPhase::Idle,
+			bWantsSitPose ? TEXT("wap_IDO_wait_sit_lp") : TEXT("wap_IDO_wait_lp"),
+			1.0f, false);
+	}
 }
 
 void UWanzerAnimInstance::TriggerPickup(bool bRightHand)

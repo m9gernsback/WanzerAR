@@ -157,7 +157,11 @@ public:
 	void TriggerMicroStep(EWanzerStepDirection Direction);
 
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
-	void TriggerTurnInPlace(float DeltaYawDeg);
+	void TriggerTurnInPlace(float DeltaYawDeg, float InPlayRate = 1.25f);
+
+	/** Cleanly releases the TurnInPlace state back to Idle once AWanzerCharacter finishes its curve-driven pivot. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
+	void FinishTurnInPlace();
 
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
 	void TriggerPickup(bool bRightHand = true);
@@ -235,6 +239,10 @@ public:
 	/** True = turn right (BS_Zenith_WalkTurn_R), False = turn left (BS_Zenith_WalkTurn_L). */
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
 	bool bTurnDirectionRight = true;
+
+	/** Ping-pong parity toggling between IdleSM/TurnInPlace and IdleSM/TurnInPlaceAlt so chained turns always reset to t=0. */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	bool bTurnStateUseB = false;
 
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Animation")
 	float CurrentARScale = 0.025f;

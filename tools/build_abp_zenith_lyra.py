@@ -77,13 +77,28 @@ LYRA_DSL = r"""(animgraph `AnimGraph`
     (bind Turn180 (`SequencePlayer` :`Sequence` (`self.GetSelectedTurnClip`) :`PlayRate` (`self.ActiveTurnPlayRate`) :`bLoopAnimation` false))
     (bind TurnFinal (`BlendListByBool` :`bActiveValue` (`self.bUseTurnBlendSpace`) :`BlendPose_0` TurnLR :`BlendPose_1` Turn180 :`TransitionType` Inertialization :`BlendType` HermiteCubic :`BlendTime` [0.08 0.08]))
     (bind Out (`StateResult` :`Result` TurnFinal)))
+  (state `TurnInPlaceAlt` :`bAlwaysResetOnEntry` true
+    (bind TurnR (`BlendSpacePlayer` :`X` (`self.ActiveTurnBlendSpaceX`) :`PlayRate` (`self.ActiveTurnPlayRate`) :`bLoop` false :`BlendSpace` /Game/Wanzer/Animations/BS_Zenith_WalkTurn_R.BS_Zenith_WalkTurn_R))
+    (bind TurnL (`BlendSpacePlayer` :`X` (`self.ActiveTurnBlendSpaceX`) :`PlayRate` (`self.ActiveTurnPlayRate`) :`bLoop` false :`BlendSpace` /Game/Wanzer/Animations/BS_Zenith_WalkTurn_L.BS_Zenith_WalkTurn_L))
+    (bind TurnLR (`BlendListByBool` :`bActiveValue` (`self.bTurnDirectionRight`) :`BlendPose_0` TurnR :`BlendPose_1` TurnL :`TransitionType` Inertialization :`BlendType` HermiteCubic :`BlendTime` [0.08 0.08]))
+    (bind Turn180 (`SequencePlayer` :`Sequence` (`self.GetSelectedTurnClip`) :`PlayRate` (`self.ActiveTurnPlayRate`) :`bLoopAnimation` false))
+    (bind TurnFinal (`BlendListByBool` :`bActiveValue` (`self.bUseTurnBlendSpace`) :`BlendPose_0` TurnLR :`BlendPose_1` Turn180 :`TransitionType` Inertialization :`BlendType` HermiteCubic :`BlendTime` [0.08 0.08]))
+    (bind Out (`StateResult` :`Result` TurnFinal)))
   (transition `Stand` `Sit` :`CrossfadeDuration` 0.25 :`bAllowInertializationForSelfTransitions` true
     (rule (`self.bWantsSitPose`)))
   (transition `Sit` `Stand` :`CrossfadeDuration` 0.28 :`bAllowInertializationForSelfTransitions` true
     (rule (not (`self.bWantsSitPose`))))
   (transition `Stand` `TurnInPlace` :`CrossfadeDuration` 0.14 :`bAllowInertializationForSelfTransitions` true
-    (rule (`self.bPendingTurnInPlace`)))
+    (rule (and (`self.bPendingTurnInPlace`) (not (`self.bTurnStateUseB`)))))
+  (transition `Stand` `TurnInPlaceAlt` :`CrossfadeDuration` 0.14 :`bAllowInertializationForSelfTransitions` true
+    (rule (and (`self.bPendingTurnInPlace`) (`self.bTurnStateUseB`))))
+  (transition `TurnInPlace` `TurnInPlaceAlt` :`CrossfadeDuration` 0.12 :`bAllowInertializationForSelfTransitions` true
+    (rule (and (`self.bPendingTurnInPlace`) (`self.bTurnStateUseB`))))
+  (transition `TurnInPlaceAlt` `TurnInPlace` :`CrossfadeDuration` 0.12 :`bAllowInertializationForSelfTransitions` true
+    (rule (and (`self.bPendingTurnInPlace`) (not (`self.bTurnStateUseB`)))))
   (transition `TurnInPlace` `Stand` :`CrossfadeDuration` 0.18 :`bAllowInertializationForSelfTransitions` true
+    (rule (not (`self.bPendingTurnInPlace`))))
+  (transition `TurnInPlaceAlt` `Stand` :`CrossfadeDuration` 0.18 :`bAllowInertializationForSelfTransitions` true
     (rule (not (`self.bPendingTurnInPlace`)))))
 """
 

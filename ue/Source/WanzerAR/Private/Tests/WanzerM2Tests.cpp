@@ -306,6 +306,7 @@ bool FWanzerM2CharacterTurnPivotTest::RunTest(const FString& Parameters)
 		FloorParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		if (AStaticMeshActor* Floor = TestWorld->SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator, FloorParams))
 		{
+			Floor->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
 			Floor->GetStaticMeshComponent()->SetStaticMesh(PlaneMesh);
 			Floor->SetActorScale3D(FVector(50.0, 50.0, 1.0));
 		}
@@ -331,8 +332,13 @@ bool FWanzerM2CharacterTurnPivotTest::RunTest(const FString& Parameters)
 		MeshComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
 	}
 
-	// Settle 1 frame on floor and capture baseline Component-Space pelvis orientation
-	WorldWrapper.TickTestWorld(0.05f);
+	// Settle onto floor and verify real MOVE_Walking ground contact before capturing baseline pelvis pose
+	for (int32 Settle = 0; Settle < 6; ++Settle)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	TestFalse(TEXT("Wanzer is grounded on test floor (MOVE_Walking)"),
+		Wanzer->GetCharacterMovement() ? Wanzer->GetCharacterMovement()->IsFalling() : true);
 	FQuat BasePelvisQuat = FQuat::Identity;
 	if (MeshComp)
 	{
@@ -427,6 +433,146 @@ bool FWanzerM2CharacterTurnPivotTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Nav 90R pivot held movement >= 1.20s to complete zero-slide walk_turn90_R"), HoldDurationSec >= 1.20f);
 	TestTrue(TEXT("Nav 90R pivot played wap_IDO_walk_turn90_R"), bSawHoldTurnClip);
 	TestTrue(TEXT("Nav 90R pivot transitioned cleanly into WalkStart"), bSawWalkStartAfterTurn);
+
+	// 3) Repeated E (+90 deg) pressed MID-TURN (at t=0.60s): must finish Turn 1 cleanly, ping-pong
+	//    IdleSM TurnInPlace -> TurnInPlaceAlt (resetting BlendSpacePlayer to t=0), reach +180 deg,
+	//    and keep planted right foot drift < 8% H on Turn 2 as well!
+	Wanzer->StopNavigation();
+	if (UCharacterMovementComponent* MoveComp = Wanzer->GetCharacterMovement())
+	{
+		MoveComp->StopMovementImmediately();
+	}
+	Wanzer->SetActorRotation(FRotator(0.0, 0.0, 0.0));
+	for (int32 Step = 0; Step < 12; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+
+	Wanzer->TriggerTurnInPlace(90.0f);
+	bool bSawPingPongAlt = false;
+	bool bCapturedSecondTurnFoot = false;
+	FVector SecondTurnFootAnchor = FVector::ZeroVector;
+	double MaxSecondTurnDriftCm = 0.0;
+	for (int32 Step = 0; Step < 72; ++Step)
+	{
+		if (Step == 12)
+		{
+			// Press E again right in the middle of Turn 1 (t = 0.60s)!
+			Wanzer->TriggerTurnInPlace(90.0f);
+		}
+		WorldWrapper.TickTestWorld(0.05f);
+		if (MeshComp)
+		{
+			MeshComp->TickAnimation(0.0f, false);
+			MeshComp->RefreshBoneTransforms();
+		}
+		if (Anim)
+		{
+			const int32 IdleSmIdx = Anim->GetStateMachineIndex(TEXT("IdleSM"));
+			const FName CurIdleState = (IdleSmIdx != INDEX_NONE) ? Anim->GetCurrentStateName(IdleSmIdx) : NAME_None;
+			if (CurIdleState == FName(TEXT("TurnInPlaceAlt")))
+			{
+				bSawPingPongAlt = true;
+			}
+		}
+		// Turn 1 finishes ~Step 33 (1.60s @ 1.25x); Turn 2 (1.45x) right-foot planted stance is ~Step 43..49
+		if (MeshComp && Step >= 43 && Step <= 49)
+		{
+			const FVector RFootWorld = MeshComp->GetSocketTransform(TEXT("J_R_foot_503"), RTS_World).GetLocation();
+			if (!bCapturedSecondTurnFoot)
+			{
+				SecondTurnFootAnchor = RFootWorld;
+				bCapturedSecondTurnFoot = true;
+			}
+			else
+			{
+				MaxSecondTurnDriftCm = FMath::Max(MaxSecondTurnDriftCm, FVector::Dist2D(RFootWorld, SecondTurnFootAnchor));
+			}
+		}
+	}
+	TestTrue(TEXT("Repeated mid-turn E triggered IdleSM ping-pong into TurnInPlaceAlt"), bSawPingPongAlt);
+	TestTrue(TEXT("Repeated E (+90 + +90) reached ~180 deg total yaw"),
+		FMath::Abs(FMath::UnwindDegrees(Wanzer->GetActorRotation().Yaw - 180.0)) < 4.0);
+	TestTrue(
+		FString::Printf(TEXT("Second chained turn planted right foot drift (%.2f cm) stays under 8%% H (%.2f cm)"), MaxSecondTurnDriftCm, MaxAllowedSlideCm),
+		bCapturedSecondTurnFoot && MaxSecondTurnDriftCm < MaxAllowedSlideCm);
+
+	// 4) 180 deg rear navigation click from rest: splits into two zero-slide BS_Zenith_WalkTurn steps (never flat-foot walk_turn180)
+	for (int32 Step = 0; Step < 12; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	const FVector RearTarget = Wanzer->GetActorLocation() - Wanzer->GetActorForwardVector() * 120.0;
+	Wanzer->NavigateToWorldLocation(RearTarget);
+	bool bRearUsedOnlyBlendSpace = true;
+	bool bRearSawAlt = false;
+	bool bRearStartedWalking = false;
+	for (int32 Step = 0; Step < 90; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+		if (Anim && Anim->GetCurrentPhase() == EWanzerAnimPhase::TurnInPlace)
+		{
+			if (!Anim->bUseTurnBlendSpace)
+			{
+				bRearUsedOnlyBlendSpace = false;
+			}
+			const int32 IdleSmIdx = Anim->GetStateMachineIndex(TEXT("IdleSM"));
+			if (IdleSmIdx != INDEX_NONE && Anim->GetCurrentStateName(IdleSmIdx) == FName(TEXT("TurnInPlaceAlt")))
+			{
+				bRearSawAlt = true;
+			}
+		}
+		if (!Wanzer->IsHoldingMoveForTurn() && Anim &&
+			(Anim->GetCurrentPhase() == EWanzerAnimPhase::WalkStart || Anim->GetCurrentPhase() == EWanzerAnimPhase::WalkLoop))
+		{
+			bRearStartedWalking = true;
+			break;
+		}
+	}
+	TestTrue(TEXT("180 deg rear nav used only bipedal BS_Zenith_WalkTurn (no flat-foot walk_turn180)"), bRearUsedOnlyBlendSpace);
+	TestTrue(TEXT("180 deg rear nav ping-ponged TurnInPlace -> TurnInPlaceAlt"), bRearSawAlt);
+	TestTrue(TEXT("180 deg rear nav launched WalkStart cleanly after two-step pivot"), bRearStartedWalking);
+
+	// 5) Mid-walk gentle curve (25 deg) stays forward-aligned (< 12 deg local drift); mid-walk sharp turn (55 deg) brakes first
+	for (int32 Step = 0; Step < 20; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	const FVector GentleDir = FRotator(0.0, Wanzer->GetActorRotation().Yaw + 25.0, 0.0).Vector();
+	Wanzer->NavigateToWorldLocation(Wanzer->GetActorLocation() + GentleDir * 120.0);
+	float MaxGentleLocalDirDeg = 0.0f;
+	for (int32 Step = 0; Step < 14; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+		if (Anim && Wanzer->GetVelocity().Size2D() > 0.5f)
+		{
+			MaxGentleLocalDirDeg = FMath::Max(MaxGentleLocalDirDeg, FMath::Abs(Anim->LocalMoveDirectionDeg));
+		}
+	}
+	TestTrue(
+		FString::Printf(TEXT("Mid-walk 25 deg gentle curve keeps |LocalMoveDirectionDeg| (%.1f) <= 12 deg"), MaxGentleLocalDirDeg),
+		MaxGentleLocalDirDeg <= 12.0f);
+
+	const FVector SharpDir = FRotator(0.0, Wanzer->GetActorRotation().Yaw + 55.0, 0.0).Vector();
+	Wanzer->NavigateToWorldLocation(Wanzer->GetActorLocation() + SharpDir * 120.0);
+	bool bSharpBrakedAndPivoted = false;
+	for (int32 Step = 0; Step < 40; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+		if (Anim && Anim->GetCurrentPhase() == EWanzerAnimPhase::TurnInPlace && Anim->bUseTurnBlendSpace)
+		{
+			bSharpBrakedAndPivoted = true;
+			break;
+		}
+	}
+	TestTrue(
+		FString::Printf(TEXT("Mid-walk 55 deg sharp turn braked cleanly and entered zero-slide BS_Zenith_WalkTurn (hasPath=%d hold=%d speed=%.2f phase=%d clip=%s)"),
+			Wanzer->HasActiveNavigationPath() ? 1 : 0,
+			Wanzer->IsHoldingMoveForTurn() ? 1 : 0,
+			Wanzer->GetVelocity().Size2D(),
+			Anim ? static_cast<int32>(Anim->GetCurrentPhase()) : -1,
+			Anim ? *Anim->GetActiveClipName().ToString() : TEXT("None")),
+		bSharpBrakedAndPivoted);
 
 	WorldWrapper.DestroyTestWorld(false);
 	return true;

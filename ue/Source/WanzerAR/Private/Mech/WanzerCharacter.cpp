@@ -169,6 +169,10 @@ void AWanzerCharacter::TriggerMicroStep(EWanzerStepDirection Direction)
 		StopNavigation();
 	}
 	bCurveTurnActive = false;
+	bTurningBeforeMove = false;
+	bBrakingForTurn = false;
+	CurveTurnAnimTimeSec = 0.0f;
+	QueuedTurnDeltaYawDeg = 0.0f;
 
 	FVector Dir = GetActorForwardVector();
 	switch (Direction)
@@ -191,24 +195,48 @@ void AWanzerCharacter::TriggerMicroStep(EWanzerStepDirection Direction)
 
 	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
 	{
+		AnimInst->FinishTurnInPlace();
 		AnimInst->TriggerMicroStep(Direction);
 	}
 }
 
 void AWanzerCharacter::TriggerTurnInPlace(float DeltaYawDeg)
 {
-	if (!bHasFaceTarget && !bTurningBeforeMove)
+	const float NormalizedDelta = FMath::UnwindDegrees(DeltaYawDeg);
+	if (!bHasFaceTarget)
 	{
-		if (HasActiveNavigationPath())
+		// Cancel navigation waypoints without aborting an in-progress foot pivot mid-air
+		ActivePathPoints.Reset();
+		CurrentPathIndex = INDEX_NONE;
+		bHasPendingNavTarget = false;
+		bWaitingForNavBuild = false;
+		bTurningBeforeMove = false;
+		StuckProgressTimerSec = 0.0f;
+		ConsecutiveReplanCount = 0;
+
+		// Queue additional Q/E presses so the active step finishes planting cleanly (zero mid-air slide),
+		// then seamlessly chains via IdleSM ping-pong (TurnInPlace <-> TurnInPlaceAlt) with reset to t=0.
+		if (bCurveTurnActive)
 		{
-			StopNavigation();
+			QueuedTurnDeltaYawDeg = FMath::Clamp(QueuedTurnDeltaYawDeg + NormalizedDelta, -180.0f, 180.0f);
+			return;
 		}
-		BeginCurveDrivenTurn(DeltaYawDeg);
+
+		// If currently moving, brake to a clean stop first before pivoting
+		const float ScaledWalkSpeed = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
+		if (GetVelocity().Size2D() >= (ScaledWalkSpeed * 0.06f))
+		{
+			QueuedTurnDeltaYawDeg = FMath::Clamp(QueuedTurnDeltaYawDeg + NormalizedDelta, -180.0f, 180.0f);
+			bBrakingForTurn = true;
+			return;
+		}
+
+		BeginCurveDrivenTurn(NormalizedDelta, false, true);
 		return;
 	}
 	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
 	{
-		AnimInst->TriggerTurnInPlace(DeltaYawDeg);
+		AnimInst->TriggerTurnInPlace(NormalizedDelta);
 	}
 }
 
@@ -326,10 +354,27 @@ bool AWanzerCharacter::NavigateToWorldLocation(const FVector& TargetWorldCm)
 	bHasPendingNavTarget = true;
 	bWaitingForNavBuild = false;
 	bLastNavigationFailedDueToBlock = false;
-	bCurveTurnActive = false;
-	bTurningBeforeMove = false;
-	bBrakingForTurn = false;
-	CurveTurnElapsedSec = 0.0f;
+	QueuedTurnDeltaYawDeg = 0.0f;
+
+	// If Zenith is already mid-turn (e.g. Q/E or prior TurnBeforeMove) in normal walk mode,
+	// let the active step plant cleanly instead of snapping mid-air, then re-align to the new path.
+	if (bCurveTurnActive && !bDashing && !bHasFaceTarget)
+	{
+		bTurningBeforeMove = true;
+		bBrakingForTurn = false;
+	}
+	else
+	{
+		bCurveTurnActive = false;
+		bTurningBeforeMove = false;
+		bBrakingForTurn = false;
+		CurveTurnAnimTimeSec = 0.0f;
+		if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+		{
+			AnimInst->FinishTurnInPlace();
+		}
+	}
+
 	ConsecutiveReplanCount = 0;
 	StuckProgressTimerSec = 0.0f;
 	LastProgressLocationCm = GetActorLocation();
@@ -429,32 +474,61 @@ void AWanzerCharacter::StopNavigation()
 	if (bTurningBeforeMove)
 	{
 		bCurveTurnActive = false;
-		CurveTurnElapsedSec = 0.0f;
+		CurveTurnAnimTimeSec = 0.0f;
+		QueuedTurnDeltaYawDeg = 0.0f;
+		if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+		{
+			AnimInst->FinishTurnInPlace();
+		}
 	}
 	bTurningBeforeMove = false;
 	bBrakingForTurn = false;
 }
 
-void AWanzerCharacter::BeginCurveDrivenTurn(float DeltaYawDeg)
+void AWanzerCharacter::BeginCurveDrivenTurn(float DeltaYawDeg, bool bFastChain, bool bQueueSplitRemainder)
 {
 	const float NormalizedDelta = FMath::UnwindDegrees(DeltaYawDeg);
+	const float AbsDelta = FMath::Abs(NormalizedDelta);
+
+	// Never play flat-foot roller wap_IDO_walk_turn180_* (both feet stay glued at h=0.64m with 0 root yaw)
+	// and never over-scale BS_Zenith_WalkTurn past 90 deg. Split any > 90 deg turn into two equal
+	// zero-slide bipedal BS_Zenith_WalkTurn steps (each in (45, 90] deg -> < 1.5% H foot drift).
+	float StepDelta = NormalizedDelta;
+	if (AbsDelta > 90.0f)
+	{
+		StepDelta = NormalizedDelta * 0.5f;
+		bFastChain = true;
+		if (bQueueSplitRemainder)
+		{
+			QueuedTurnDeltaYawDeg = FMath::Clamp(QueuedTurnDeltaYawDeg + (NormalizedDelta - StepDelta), -180.0f, 180.0f);
+		}
+	}
+
+	// Zero residual crawl velocity (< 6% walk speed) so the planted pivot foot never glides linearly
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->StopMovementImmediately();
+	}
+
 	bCurveTurnActive = true;
+	CurveTurnStartTickCount = CharacterTickCount;
 	CurveTurnStartYawDeg = GetActorRotation().Yaw;
-	CurveTurnTargetYawDeg = FRotator::NormalizeAxis(CurveTurnStartYawDeg + NormalizedDelta);
-	CurveTurnElapsedSec = 0.0f;
-	PendingTurnDeltaYawDeg = NormalizedDelta;
+	CurveTurnTargetYawDeg = FRotator::NormalizeAxis(CurveTurnStartYawDeg + StepDelta);
+	CurveTurnAnimTimeSec = 0.0f;
+	CurveTurnPlayRate = bFastChain ? 1.45f : 1.25f;
+	PendingTurnDeltaYawDeg = StepDelta;
 
 	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
 	{
-		AnimInst->TriggerTurnInPlace(NormalizedDelta);
-		const float PlayRate = FMath::Max(AnimInst->ActiveTurnPlayRate, 0.25f);
+		AnimInst->TriggerTurnInPlace(StepDelta, CurveTurnPlayRate);
 		const float ClipDur = AnimInst->GetActiveTurnClipDurationSec();
-		// Release right as the final settling foot plants, leaving 0.06s for inertialization blend
-		CurveTurnDurationSec = FMath::Max((ClipDur - 0.06f) / PlayRate, 0.25f);
+		// Stop 1.5 frames before clip end where RootYaw is ~99.9% complete and both feet are planted
+		CurveTurnEndAnimTimeSec = FMath::Max(ClipDur - 0.05f, 0.25f);
 	}
 	else
 	{
-		CurveTurnDurationSec = FMath::Clamp(FMath::Abs(NormalizedDelta) / FMath::Max(StationaryTurnRateDegPerSec, 30.0f), 0.35f, 1.8f);
+		CurveTurnEndAnimTimeSec = FMath::Clamp(
+			FMath::Abs(StepDelta) / FMath::Max(StationaryTurnRateDegPerSec, 30.0f), 0.35f, 1.8f) * CurveTurnPlayRate;
 	}
 }
 
@@ -464,17 +538,24 @@ bool AWanzerCharacter::StepCurveDrivenTurn(float DeltaSeconds)
 	{
 		return true;
 	}
-	CurveTurnElapsedSec += DeltaSeconds;
+
+	// Let AnimGraph enter TurnInPlace / TurnInPlaceAlt at t=0.0 on the trigger tick before advancing Yaw
+	if (CharacterTickCount == CurveTurnStartTickCount)
+	{
+		PendingTurnDeltaYawDeg = FMath::UnwindDegrees(CurveTurnTargetYawDeg - GetActorRotation().Yaw);
+		return false;
+	}
+
+	CurveTurnAnimTimeSec += DeltaSeconds * CurveTurnPlayRate;
 
 	float YawOffsetDeg = 0.0f;
 	if (const UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
 	{
-		const float AnimTimeSec = CurveTurnElapsedSec * FMath::Max(AnimInst->ActiveTurnPlayRate, 0.25f);
-		YawOffsetDeg = AnimInst->EvaluateActiveTurnYawAtTimeDeg(AnimTimeSec);
+		YawOffsetDeg = AnimInst->EvaluateActiveTurnYawAtTimeDeg(CurveTurnAnimTimeSec);
 	}
 	else
 	{
-		const float U = FMath::Clamp(CurveTurnElapsedSec / FMath::Max(CurveTurnDurationSec, 0.1f), 0.0f, 1.0f);
+		const float U = FMath::Clamp(CurveTurnAnimTimeSec / FMath::Max(CurveTurnEndAnimTimeSec, 0.1f), 0.0f, 1.0f);
 		const float TotalDelta = FMath::UnwindDegrees(CurveTurnTargetYawDeg - CurveTurnStartYawDeg);
 		YawOffsetDeg = TotalDelta * 0.5f * (1.0f - FMath::Cos(PI * U));
 	}
@@ -486,12 +567,12 @@ bool AWanzerCharacter::StepCurveDrivenTurn(float DeltaSeconds)
 	const float Remaining = FMath::UnwindDegrees(CurveTurnTargetYawDeg - NewRot.Yaw);
 	PendingTurnDeltaYawDeg = Remaining;
 
-	if (CurveTurnElapsedSec >= CurveTurnDurationSec)
+	if (CurveTurnAnimTimeSec >= CurveTurnEndAnimTimeSec)
 	{
 		NewRot.Yaw = CurveTurnTargetYawDeg;
 		SetActorRotation(NewRot);
 		bCurveTurnActive = false;
-		CurveTurnElapsedSec = 0.0f;
+		CurveTurnAnimTimeSec = 0.0f;
 		PendingTurnDeltaYawDeg = 0.0f;
 		return true;
 	}
@@ -567,104 +648,123 @@ void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
 		return;
 	}
 
-	// Dynamic obstacle / corner-snag recovery: replan if Zenith makes negligible progress over 0.45 s
-	StuckProgressTimerSec += DeltaSeconds;
-	if (StuckProgressTimerSec >= 0.45f)
+	// Dynamic obstacle / corner-snag recovery: only measure progress while actively walking/dashing
+	// (never accumulate stuck time while intentionally braking or pivoting via BS_Zenith_WalkTurn)
+	if (!bBrakingForTurn && !bTurningBeforeMove)
 	{
-		const double Moved2D = FVector::Dist2D(CurrentLoc, LastProgressLocationCm);
-		const double MinExpectedProgress = FMath::Max(static_cast<double>(CurrentMetrics.EffectiveHeightCm) * 0.04, 0.75);
-		StuckProgressTimerSec = 0.0f;
-		LastProgressLocationCm = CurrentLoc;
+		StuckProgressTimerSec += DeltaSeconds;
+		if (StuckProgressTimerSec >= 0.45f)
+		{
+			const double Moved2D = FVector::Dist2D(CurrentLoc, LastProgressLocationCm);
+			const double MinExpectedProgress = FMath::Max(static_cast<double>(CurrentMetrics.EffectiveHeightCm) * 0.04, 0.75);
+			StuckProgressTimerSec = 0.0f;
+			LastProgressLocationCm = CurrentLoc;
 
-		if (Moved2D < MinExpectedProgress)
-		{
-			if (bHasPendingNavTarget && ConsecutiveReplanCount < 3)
+			if (Moved2D < MinExpectedProgress)
 			{
-				++ConsecutiveReplanCount;
-				if (QueryPathOnNavMesh(ActiveNavigationTargetCm, false))
+				if (bHasPendingNavTarget && ConsecutiveReplanCount < 3)
 				{
-					return;
+					++ConsecutiveReplanCount;
+					if (QueryPathOnNavMesh(ActiveNavigationTargetCm, false))
+					{
+						return;
+					}
 				}
+				bLastNavigationFailedDueToBlock = true;
+				StopNavigation();
+				return;
 			}
-			bLastNavigationFailedDueToBlock = true;
-			StopNavigation();
-			return;
-		}
-		else
-		{
-			ConsecutiveReplanCount = 0;
+			else
+			{
+				ConsecutiveReplanCount = 0;
+			}
 		}
 	}
 
 	const FVector Direction = Delta2D / Dist2D;
 
-	// Zero-slide Curve-Driven Turn-to-Move: pivot via BS_Zenith_WalkTurn_L/R (or turn180) locked to RootYaw curve
+	// Zero-slide Curve-Driven Turn-to-Move: pivot via BS_Zenith_WalkTurn_L/R locked 1:1 to RootYaw curve
 	if (bDashing || bHasFaceTarget)
 	{
-		if (bTurningBeforeMove)
+		if (bTurningBeforeMove || bCurveTurnActive)
 		{
 			bCurveTurnActive = false;
-			CurveTurnElapsedSec = 0.0f;
+			CurveTurnAnimTimeSec = 0.0f;
+			if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+			{
+				AnimInst->FinishTurnInPlace();
+			}
 		}
 		bTurningBeforeMove = false;
 		bBrakingForTurn = false;
+		AddMovementInput(Direction, 1.0f);
+		return;
 	}
-	else
+
+	const float DesiredYaw = Delta2D.Rotation().Yaw;
+	const float DeltaYawDeg = FMath::UnwindDegrees(DesiredYaw - GetActorRotation().Yaw);
+	const float AbsDeltaYaw = FMath::Abs(DeltaYawDeg);
+	const float ScaledWalkSpeed = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
+	const bool bNearStationary = GetVelocity().Size2D() < (ScaledWalkSpeed * 0.06f);
+	const bool bCloseOffAxisWaypoint = (Dist2D < CurrentMetrics.EffectiveHeightCm * 0.45f) && (AbsDeltaYaw >= TurnBeforeMoveThresholdDeg);
+
+	// While walking, any turn >= 35 deg (or nearby off-axis click inside turning circle) brakes cleanly
+	// to < 6% speed first so Zenith pivots via zero-slide BS_Zenith_WalkTurn without lateral skidding.
+	if (!bTurningBeforeMove && !bNearStationary && (AbsDeltaYaw >= BrakeToTurnWhileWalkingDeg || bCloseOffAxisWaypoint))
 	{
-		const float DesiredYaw = Delta2D.Rotation().Yaw;
-		const float DeltaYawDeg = FMath::UnwindDegrees(DesiredYaw - GetActorRotation().Yaw);
-		const float AbsDeltaYaw = FMath::Abs(DeltaYawDeg);
-		const float ScaledWalkSpeed = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
-		const bool bNearStationary = GetVelocity().Size2D() < (ScaledWalkSpeed * 0.22f);
+		bBrakingForTurn = true;
+	}
 
-		// If walking and asked to make a sharp turn (>= 65 deg), brake cleanly first so TurnInPlace pivots without sliding
-		if (!bTurningBeforeMove && !bNearStationary && AbsDeltaYaw >= BrakeToTurnWhileWalkingDeg)
+	if (bBrakingForTurn)
+	{
+		StuckProgressTimerSec = 0.0f;
+		LastProgressLocationCm = CurrentLoc;
+		const bool bIsFalling = GetCharacterMovement() && GetCharacterMovement()->IsFalling();
+		if (!bNearStationary && !bIsFalling)
 		{
-			bBrakingForTurn = true;
+			return;
+		}
+		bBrakingForTurn = false;
+	}
+
+	if (!bTurningBeforeMove && bNearStationary && AbsDeltaYaw >= TurnBeforeMoveThresholdDeg)
+	{
+		bTurningBeforeMove = true;
+		BeginCurveDrivenTurn(DeltaYawDeg, false, false);
+		return;
+	}
+
+	if (bTurningBeforeMove)
+	{
+		StuckProgressTimerSec = 0.0f;
+		LastProgressLocationCm = CurrentLoc;
+
+		const bool bTurnDone = StepCurveDrivenTurn(DeltaSeconds);
+		if (!bTurnDone)
+		{
+			return;
 		}
 
-		if (bBrakingForTurn)
+		// Re-check angle after step completes; > 90 deg turns chain cleanly into TurnInPlaceAlt (ping-pong)
+		const float RemainingDelta = FMath::UnwindDegrees(DesiredYaw - GetActorRotation().Yaw);
+		if (FMath::Abs(RemainingDelta) >= TurnBeforeMoveThresholdDeg)
 		{
-			StuckProgressTimerSec = 0.0f;
-			LastProgressLocationCm = CurrentLoc;
-			if (!bNearStationary)
-			{
-				return;
-			}
-			bBrakingForTurn = false;
+			BeginCurveDrivenTurn(RemainingDelta, true, false);
+			return;
 		}
 
-		if (!bTurningBeforeMove && bNearStationary && AbsDeltaYaw >= TurnBeforeMoveThresholdDeg)
+		bTurningBeforeMove = false;
+		if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
 		{
-			bTurningBeforeMove = true;
-			BeginCurveDrivenTurn(DeltaYawDeg);
-		}
-
-		if (bTurningBeforeMove)
-		{
-			StuckProgressTimerSec = 0.0f;
-			LastProgressLocationCm = CurrentLoc;
-
-			const bool bTurnDone = StepCurveDrivenTurn(DeltaSeconds);
-			const float RemainingToWaypoint = FMath::Abs(FMath::UnwindDegrees(DesiredYaw - GetActorRotation().Yaw));
-			if (bTurnDone)
-			{
-				// If a sharp >120 deg waypoint still needs a second adjustment, chain cleanly; otherwise launch WalkStart
-				if (RemainingToWaypoint > TurnBeforeMoveThresholdDeg)
-				{
-					BeginCurveDrivenTurn(FMath::UnwindDegrees(DesiredYaw - GetActorRotation().Yaw));
-					return;
-				}
-				bTurningBeforeMove = false;
-			}
-			else
-			{
-				return;
-			}
+			AnimInst->FinishTurnInPlace();
 		}
 	}
 
-	AddMovementInput(Direction, 1.0f);
+	// Forward-clamped steering while walking gentle curves (< 35 deg): keeps velocity within +/-8 deg
+	// of ActorForward (eliminating crab-walking/lateral skid) while smoothly rotating at WalkRotationRateDegPerSec.
+	const float SteerOffsetDeg = FMath::Clamp(DeltaYawDeg, -8.0f, 8.0f);
+	const FVector SteeredDirection = FRotator(0.0, GetActorRotation().Yaw + SteerOffsetDeg, 0.0).Vector();
+	AddMovementInput(SteeredDirection, 1.0f);
 }
 
 void AWanzerCharacter::UpdateFaceTargetRotation(float DeltaSeconds)
@@ -684,25 +784,43 @@ void AWanzerCharacter::UpdateFaceTargetRotation(float DeltaSeconds)
 	const float DeltaYawDeg = FMath::UnwindDegrees(DesiredRot.Yaw - CurrentRot.Yaw);
 	const float ScaledWalkSpeed = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
 
-	if (GetVelocity().Size2D() < (ScaledWalkSpeed * 0.22f))
+	if (GetVelocity().Size2D() < (ScaledWalkSpeed * 0.06f))
 	{
 		if (bCurveTurnActive)
 		{
-			StepCurveDrivenTurn(DeltaSeconds);
+			if (StepCurveDrivenTurn(DeltaSeconds))
+			{
+				const float Remaining = FMath::UnwindDegrees(DesiredRot.Yaw - GetActorRotation().Yaw);
+				if (FMath::Abs(Remaining) >= TurnBeforeMoveThresholdDeg)
+				{
+					BeginCurveDrivenTurn(Remaining, true, false);
+				}
+				else if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+				{
+					AnimInst->FinishTurnInPlace();
+				}
+			}
 		}
 		else if (FMath::Abs(DeltaYawDeg) >= TurnBeforeMoveThresholdDeg)
 		{
-			BeginCurveDrivenTurn(DeltaYawDeg);
-			StepCurveDrivenTurn(DeltaSeconds);
+			BeginCurveDrivenTurn(DeltaYawDeg, false, false);
 		}
 		else
 		{
-			SetActorRotation(FMath::RInterpConstantTo(CurrentRot, DesiredRot, DeltaSeconds, 45.0f));
+			SetActorRotation(FMath::RInterpConstantTo(CurrentRot, DesiredRot, DeltaSeconds, 38.0f));
 		}
 	}
 	else
 	{
-		bCurveTurnActive = false;
+		if (bCurveTurnActive)
+		{
+			bCurveTurnActive = false;
+			CurveTurnAnimTimeSec = 0.0f;
+			if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+			{
+				AnimInst->FinishTurnInPlace();
+			}
+		}
 		SetActorRotation(FMath::RInterpTo(CurrentRot, DesiredRot, DeltaSeconds, 5.0f));
 	}
 }
@@ -715,10 +833,44 @@ void AWanzerCharacter::Tick(float DeltaSeconds)
 	UpdateNavigationFollow(DeltaSeconds);
 	UpdateFaceTargetRotation(DeltaSeconds);
 
-	// Step standalone explicit TriggerTurnInPlace (e.g. Q/E keys) along exact RootYaw curve
-	if (bCurveTurnActive && !bHasFaceTarget && !bTurningBeforeMove)
+	// Step standalone explicit TriggerTurnInPlace (e.g. Q/E keys & queued/split turns) along exact RootYaw curve
+	if (!bHasFaceTarget && !bTurningBeforeMove && !HasActiveNavigationPath())
 	{
-		StepCurveDrivenTurn(DeltaSeconds);
+		const float ScaledWalkSpeed = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
+		if (bBrakingForTurn && !bCurveTurnActive)
+		{
+			if (GetVelocity().Size2D() < (ScaledWalkSpeed * 0.06f))
+			{
+				bBrakingForTurn = false;
+			}
+		}
+
+		if (bCurveTurnActive)
+		{
+			if (StepCurveDrivenTurn(DeltaSeconds))
+			{
+				if (FMath::Abs(QueuedTurnDeltaYawDeg) >= 5.0f)
+				{
+					const float NextStep = FMath::Clamp(QueuedTurnDeltaYawDeg, -90.0f, 90.0f);
+					QueuedTurnDeltaYawDeg -= NextStep;
+					BeginCurveDrivenTurn(NextStep, true, false);
+				}
+				else
+				{
+					QueuedTurnDeltaYawDeg = 0.0f;
+					if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+					{
+						AnimInst->FinishTurnInPlace();
+					}
+				}
+			}
+		}
+		else if (!bBrakingForTurn && FMath::Abs(QueuedTurnDeltaYawDeg) >= 5.0f)
+		{
+			const float NextStep = FMath::Clamp(QueuedTurnDeltaYawDeg, -90.0f, 90.0f);
+			QueuedTurnDeltaYawDeg -= NextStep;
+			BeginCurveDrivenTurn(NextStep, false, false);
+		}
 	}
 
 	// Smoothly restore walk friction/braking/rotation rate once post-dash roller glide finishes decelerating below walk speed
@@ -737,4 +889,6 @@ void AWanzerCharacter::Tick(float DeltaSeconds)
 			}
 		}
 	}
+
+	++CharacterTickCount;
 }
