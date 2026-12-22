@@ -92,6 +92,18 @@ public:
 		FName CurveName = TEXT("Distance"));
 
 	/**
+	 * Evaluates the baked "RootYaw" curve on the active TurnInPlace sequence/BlendSpace
+	 * at AnimTimeSec (in clip seconds), scaled to match the requested turn delta.
+	 * Guarantees exact lockstep between Actor Z-rotation and planted-foot arc sway (zero sliding).
+	 */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation", meta = (BlueprintThreadSafe))
+	float EvaluateActiveTurnYawAtTimeDeg(float AnimTimeSec) const;
+
+	/** Duration (in clip seconds) of the currently selected TurnInPlace clip. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation", meta = (BlueprintThreadSafe))
+	float GetActiveTurnClipDurationSec() const;
+
+	/**
 	 * Pure signed movement direction in [-180, 180] deg relative to Actor forward (+X).
 	 * Positive = moving right (+Y in UE LH), Negative = moving left (-Y).
 	 */
@@ -204,6 +216,25 @@ public:
 
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
 	float ActiveStartPlayRate = 1.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	float ActiveTurnPlayRate = 1.25f;
+
+	/** Normalized TurnRate [0..1] mirroring LEFT ALIVE wap002.mcl IDO_walk_turn_L/R. */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	float ActiveTurnRate = 1.0f;
+
+	/** BlendSpace1D X coordinate [0=walk_turn0_*, 100=walk_turn90_*] for BS_Zenith_WalkTurn_L/R. */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	float ActiveTurnBlendSpaceX = 100.0f;
+
+	/** True when turning < 120 deg via BS_Zenith_WalkTurn_L/R; false for >= 120 deg (walk_turn180 / turn_around). */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	bool bUseTurnBlendSpace = true;
+
+	/** True = turn right (BS_Zenith_WalkTurn_R), False = turn left (BS_Zenith_WalkTurn_L). */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	bool bTurnDirectionRight = true;
 
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Animation")
 	float CurrentARScale = 0.025f;
@@ -323,6 +354,8 @@ protected:
 	float PhaseElapsedSec = 0.0f;
 	float PhaseDurationSec = 1.0f;
 	float PeakDashSpeedRatio = 0.0f;
+	float ActiveTurnRequestedDeltaYawDeg = 90.0f;
+	float ActiveTurnClipDurationSec = 2.0f;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UAnimMontage> ActiveEventMontage;

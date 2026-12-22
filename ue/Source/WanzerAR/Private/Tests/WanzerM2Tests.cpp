@@ -1,8 +1,16 @@
 #include "Misc/AutomationTest.h"
+#include "Tests/AutomationCommon.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "AR/WanzerInputConfigDataAsset.h"
 #include "Mech/WanzerAnimInstance.h"
 #include "Mech/WanzerAnimSetDataAsset.h"
+#include "Mech/WanzerCharacter.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/StaticMesh.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/World.h"
+#include "Engine/Engine.h"
 #include "Core/WanzerProtocolTypes.h"
 #include "Core/WanzerCoordConvert.h"
 #include "Network/WanzerBrainClientSubsystem.h"
@@ -28,10 +36,23 @@ bool FWanzerM2Locomotion40ClipTest::RunTest(const FString& Parameters)
 	{
 		TestEqual(TEXT("DA_Zenith_AnimSet holds all 40 M2 locomotion clips"), AnimSet->GetLocomotionClipCount(), 40);
 		TestNotNull(TEXT("DA_Zenith_AnimSet binds BS_Zenith_DashSwing"), AnimSet->DashSwingBlendSpace.Get());
+		TestNotNull(TEXT("DA_Zenith_AnimSet binds BS_Zenith_WalkTurn_L"), AnimSet->WalkTurnLeftBlendSpace.Get());
+		TestNotNull(TEXT("DA_Zenith_AnimSet binds BS_Zenith_WalkTurn_R"), AnimSet->WalkTurnRightBlendSpace.Get());
 		TestNotNull(TEXT("DA_Zenith_AnimSet binds AC_Zenith_Walk_F_Cycle"), AnimSet->WalkForwardCycle.Get());
 		TestNotNull(TEXT("DA_Zenith_AnimSet binds AC_Zenith_Walk_B_Cycle"), AnimSet->WalkBackwardCycle.Get());
 		TestTrue(TEXT("DA_Zenith_AnimSet holds 7 EventMontages (Pickup_L/R, SpawnIntro, Step_F/B/L/R)"), AnimSet->GetEventMontageCount() >= 7);
 		Anim->AnimSet = AnimSet;
+
+		// Verify exact HLK RootYaw curve baking on wap_IDO_walk_turn90_R/L
+		if (const UAnimSequence* Turn90R = AnimSet->FindClip(TEXT("wap_IDO_walk_turn90_R")))
+		{
+			const float YawStart = Turn90R->EvaluateCurveData(TEXT("RootYaw"), FAnimExtractContext(0.0, false));
+			const float YawMid = Turn90R->EvaluateCurveData(TEXT("RootYaw"), FAnimExtractContext(1.0, false));
+			const float YawEnd = Turn90R->EvaluateCurveData(TEXT("RootYaw"), FAnimExtractContext(static_cast<double>(Turn90R->GetPlayLength()), false));
+			TestTrue(TEXT("RootYaw on turn90_R starts at 0 deg"), FMath::Abs(YawStart) < 0.5f);
+			TestTrue(TEXT("RootYaw on turn90_R reaches ~+45 deg at mid-clip"), FMath::IsNearlyEqual(YawMid, 45.0f, 3.0f));
+			TestTrue(TEXT("RootYaw on turn90_R ends at +90 deg"), FMath::IsNearlyEqual(YawEnd, 90.0f, 1.5f));
+		}
 
 		// Verify Distance curve baking & binary-search Distance Matching on Stop sequences
 		if (const UAnimSequence* RollerStop = AnimSet->FindClip(TEXT("wap_IDO_dash_roller_ed")))
@@ -54,6 +75,7 @@ bool FWanzerM2Locomotion40ClipTest::RunTest(const FString& Parameters)
 	// 1) Pure angle & clip selection helpers
 	TestEqual(TEXT("Turn 30R -> walk_turn0_R"), UWanzerAnimInstance::SelectTurnClipName(30.0f), FName(TEXT("wap_IDO_walk_turn0_R")));
 	TestEqual(TEXT("Turn 30L -> walk_turn0_L"), UWanzerAnimInstance::SelectTurnClipName(-30.0f), FName(TEXT("wap_IDO_walk_turn0_L")));
+	TestEqual(TEXT("Turn 50R -> walk_turn90_R"), UWanzerAnimInstance::SelectTurnClipName(50.0f), FName(TEXT("wap_IDO_walk_turn90_R")));
 	TestEqual(TEXT("Turn 90R -> walk_turn90_R"), UWanzerAnimInstance::SelectTurnClipName(90.0f), FName(TEXT("wap_IDO_walk_turn90_R")));
 	TestEqual(TEXT("Turn 90L -> walk_turn90_L"), UWanzerAnimInstance::SelectTurnClipName(-90.0f), FName(TEXT("wap_IDO_walk_turn90_L")));
 	TestEqual(TEXT("Turn 140R -> walk_turn180_R"), UWanzerAnimInstance::SelectTurnClipName(140.0f), FName(TEXT("wap_IDO_walk_turn180_R")));
@@ -162,6 +184,18 @@ bool FWanzerM2Locomotion40ClipTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Auto large-angle Turn-to-Move -145 -> walk_turn180_L"), Anim->GetActiveClipName(), FName(TEXT("wap_IDO_walk_turn180_L")));
 	TestFalse(TEXT("HoldMoveForTurn gates bCanEnterStart during pivot"), Anim->bCanEnterStart);
 
+	// Verify WalkStop -> TurnInPlace immediate pivot transition when clicking a new direction while stopping
+	for (int32 i = 0; i < 20; ++i)
+	{
+		Anim->AdvanceLocomotionStateMachine(0.15f, 0.0f, 0.0f, 0.0f, Scale, false, true, 145.0f, 9.0f, 5.5f, false, 0.0f, false);
+	}
+	Anim->AdvanceLocomotionStateMachine(0.05f, WalkSpeed, 0.0f, 0.0f, Scale, false, true, 145.0f, 9.0f, 5.5f, true, 0.0f, false);
+	Anim->AdvanceLocomotionStateMachine(0.05f, WalkSpeed * 0.1f, 0.0f, 0.0f, Scale, false, true, 145.0f, 9.0f, 5.5f, false, 0.0f, false);
+	TestEqual(TEXT("Braking enters WalkStop"), Anim->GetCurrentPhase(), EWanzerAnimPhase::WalkStop);
+	Anim->AdvanceLocomotionStateMachine(0.05f, 0.0f, 0.0f, 0.0f, Scale, false, true, 145.0f, 9.0f, 5.5f, false, 90.0f, true);
+	TestEqual(TEXT("WalkStop immediately pivots into walk_turn90_R"), Anim->GetActiveClipName(), FName(TEXT("wap_IDO_walk_turn90_R")));
+	TestTrue(TEXT("WalkStop -> TurnInPlace raises bPendingTurnInPlace"), Anim->bPendingTurnInPlace);
+
 	return true;
 }
 
@@ -247,5 +281,153 @@ bool FWanzerM2EnhancedInputConfigTest::RunTest(const FString& Parameters)
 	{
 		TestTrue(TEXT("DA_Wanzer_InputConfig has all 3 IMCs and all 20 InputActions"), InputConfig->IsComplete());
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWanzerM2CharacterTurnPivotTest,
+	"WanzerAR.M2.CharacterTurnPivotAndABPState",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWanzerM2CharacterTurnPivotTest::RunTest(const FString& Parameters)
+{
+	FTestWorldWrapper WorldWrapper;
+	if (!WorldWrapper.CreateTestWorld(EWorldType::Game) || !WorldWrapper.BeginPlayInTestWorld())
+	{
+		return false;
+	}
+	UWorld* TestWorld = WorldWrapper.GetTestWorld();
+	TestNotNull(TEXT("Created transient game world"), TestWorld);
+
+	// Spawn a real floor plane so CharacterMovement walks normally with ground friction & floor sweeps
+	if (UStaticMesh* PlaneMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")))
+	{
+		FActorSpawnParameters FloorParams;
+		FloorParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (AStaticMeshActor* Floor = TestWorld->SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator, FloorParams))
+		{
+			Floor->GetStaticMeshComponent()->SetStaticMesh(PlaneMesh);
+			Floor->SetActorScale3D(FVector(50.0, 50.0, 1.0));
+		}
+	}
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AWanzerCharacter* Wanzer = TestWorld->SpawnActor<AWanzerCharacter>(FVector(0.0, 0.0, 12.0), FRotator(0.0, 0.0, 0.0), SpawnParams);
+	TestNotNull(TEXT("Spawned AWanzerCharacter"), Wanzer);
+	if (!Wanzer)
+	{
+		WorldWrapper.DestroyTestWorld(false);
+		return false;
+	}
+	Wanzer->SpawnDefaultController();
+
+	UWanzerAnimInstance* Anim = Wanzer->GetWanzerAnimInstance();
+	TestNotNull(TEXT("ABP_Zenith_HW2 AnimInstance active"), Anim);
+	USkeletalMeshComponent* MeshComp = Wanzer->GetMesh();
+	TestNotNull(TEXT("SkeletalMeshComponent present"), MeshComp);
+	if (MeshComp)
+	{
+		MeshComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	}
+
+	// Settle 1 frame on floor and capture baseline Component-Space pelvis orientation
+	WorldWrapper.TickTestWorld(0.05f);
+	FQuat BasePelvisQuat = FQuat::Identity;
+	if (MeshComp)
+	{
+		MeshComp->RefreshBoneTransforms();
+		BasePelvisQuat = MeshComp->GetSocketTransform(TEXT("J_pelvis_001"), RTS_Component).GetRotation();
+	}
+
+	// 1) Explicit TriggerTurnInPlace (+90 deg, like E key): plays BS_Zenith_WalkTurn_R, rotates Actor Yaw to +90 deg along RootYaw curve,
+	//    and keeps the planted right foot locked in world space during single-leg stance (t_anim = 0.65..1.30s)
+	Wanzer->TriggerTurnInPlace(90.0f);
+	float MaxPelvisDeltaDeg = 0.0f;
+	FName ObservedIdleState = NAME_None;
+	bool bCapturedPlantedFoot = false;
+	FVector PlantedRightFootAnchor = FVector::ZeroVector;
+	double MaxPlantedFootDriftCm = 0.0;
+	for (int32 Step = 0; Step < 36; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+		if (MeshComp)
+		{
+			MeshComp->TickAnimation(0.0f, false);
+			MeshComp->RefreshBoneTransforms();
+			const FQuat CurPelvisQuat = MeshComp->GetSocketTransform(TEXT("J_pelvis_001"), RTS_Component).GetRotation();
+			MaxPelvisDeltaDeg = FMath::Max(MaxPelvisDeltaDeg, FMath::RadiansToDegrees(BasePelvisQuat.AngularDistance(CurPelvisQuat)));
+
+			// During right-foot planted stance of walk_turn90_R (anim time ~0.70..1.25s -> world step 12..19 at 1.25x)
+			if (Step >= 12 && Step <= 19)
+			{
+				const FVector RFootWorld = MeshComp->GetSocketTransform(TEXT("J_R_foot_503"), RTS_World).GetLocation();
+				if (!bCapturedPlantedFoot)
+				{
+					PlantedRightFootAnchor = RFootWorld;
+					bCapturedPlantedFoot = true;
+				}
+				else
+				{
+					MaxPlantedFootDriftCm = FMath::Max(MaxPlantedFootDriftCm, FVector::Dist2D(RFootWorld, PlantedRightFootAnchor));
+				}
+			}
+		}
+		if (Step == 6 && Anim)
+		{
+			const int32 IdleSmIdx = Anim->GetStateMachineIndex(TEXT("IdleSM"));
+			ObservedIdleState = (IdleSmIdx != INDEX_NONE) ? Anim->GetCurrentStateName(IdleSmIdx) : NAME_None;
+			TestEqual(TEXT("IdleSM entered TurnInPlace state"), ObservedIdleState, FName(TEXT("TurnInPlace")));
+			TestEqual(TEXT("At t=0.35s active clip is wap_IDO_walk_turn90_R"), Anim->GetActiveClipName(), FName(TEXT("wap_IDO_walk_turn90_R")));
+			TestTrue(TEXT("At t=0.35s bPendingTurnInPlace is true"), Anim->bPendingTurnInPlace);
+			TestTrue(TEXT("At t=0.35s bUseTurnBlendSpace is true"), Anim->bUseTurnBlendSpace);
+		}
+	}
+	TestTrue(TEXT("Explicit TriggerTurnInPlace(90) rotated Actor Yaw close to +90 deg"),
+		FMath::Abs(FMath::UnwindDegrees(Wanzer->GetActorRotation().Yaw - 90.0)) < 3.0);
+	TestTrue(TEXT("ABP_Zenith_HW2 evaluated real walk_turn90_R pelvis rotation (> 15 deg)"), MaxPelvisDeltaDeg > 15.0f);
+	// At Tabletop scale (H = 23.25 cm), planted foot world drift during single-stance pivot must stay < 0.08 * H (~1.8 cm)
+	const double MaxAllowedSlideCm = Wanzer->GetNormalizedMetrics().EffectiveHeightCm * 0.08;
+	TestTrue(
+		FString::Printf(TEXT("Planted right foot world drift (%.2f cm) stays under 8%% H (%.2f cm)"), MaxPlantedFootDriftCm, MaxAllowedSlideCm),
+		bCapturedPlantedFoot && MaxPlantedFootDriftCm < MaxAllowedSlideCm);
+
+	// Let turn settle back to Idle
+	for (int32 Step = 0; Step < 12; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+
+	// 2) Navigation 90 deg right from rest: holds forward move for full curve-driven pivot (~1.5s), then enters WalkStart
+	const FVector NavTarget = Wanzer->GetActorLocation() + Wanzer->GetActorRightVector() * 80.0;
+	Wanzer->NavigateToWorldLocation(NavTarget);
+	bool bSawHoldTurnClip = false;
+	bool bSawWalkStartAfterTurn = false;
+	float HoldDurationSec = 0.0f;
+	for (int32 Step = 0; Step < 55; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+		if (Wanzer->IsHoldingMoveForTurn())
+		{
+			HoldDurationSec += 0.05f;
+			if (Anim && Anim->GetActiveClipName() == FName(TEXT("wap_IDO_walk_turn90_R")))
+			{
+				bSawHoldTurnClip = true;
+			}
+		}
+		else if (HoldDurationSec > 0.0f && Anim)
+		{
+			if (Anim->GetCurrentPhase() == EWanzerAnimPhase::WalkStart || Anim->GetCurrentPhase() == EWanzerAnimPhase::WalkLoop)
+			{
+				bSawWalkStartAfterTurn = true;
+				break;
+			}
+		}
+	}
+	TestTrue(TEXT("Nav 90R pivot held movement >= 1.20s to complete zero-slide walk_turn90_R"), HoldDurationSec >= 1.20f);
+	TestTrue(TEXT("Nav 90R pivot played wap_IDO_walk_turn90_R"), bSawHoldTurnClip);
+	TestTrue(TEXT("Nav 90R pivot transitioned cleanly into WalkStart"), bSawWalkStartAfterTurn);
+
+	WorldWrapper.DestroyTestWorld(false);
 	return true;
 }

@@ -104,9 +104,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Locomotion")
 	float GetPendingTurnDeltaYawDeg() const { return PendingTurnDeltaYawDeg; }
 
-	/** True while holding forward translation briefly during a large-angle stationary Turn-to-Move pivot. */
+	/** True while holding forward translation briefly during braking/pivoting for a Turn-to-Move. */
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Locomotion")
-	bool IsHoldingMoveForTurn() const { return bTurningBeforeMove; }
+	bool IsHoldingMoveForTurn() const { return bTurningBeforeMove || bBrakingForTurn; }
 
 	const TArray<FVector>& GetActivePathPoints() const { return ActivePathPoints; }
 
@@ -120,9 +120,9 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Skills")
 	TObjectPtr<UWanzerSkillController> SkillController;
 
-	/** Zenith native walk cycle speed at 1:1 (9.3 m) scale in cm/s (~1.45 m/s). */
+	/** Zenith native walk cycle speed at 1:1 (9.3 m) scale in cm/s (exact HLK wap_IDO_walk_f1_L/R: 2.02m / 1.333s = 151.5 cm/s). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
-	float NativeWalkSpeedCmPerSec = 145.0f;
+	float NativeWalkSpeedCmPerSec = 151.0f;
 
 	/** Native 1:1 scale acceleration (cm/s^2), scaled proportionally by ARScale. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
@@ -142,17 +142,29 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
 	float DashGroundFriction = 1.6f;
 
-	/** Minimum off-axis angle (deg) from rest that triggers a walk_turn* pivot before moving forward. */
+	/** Minimum off-axis angle (deg) from rest that triggers a curve-driven BS_Zenith_WalkTurn pivot before walking forward. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
-	float TurnBeforeMoveThresholdDeg = 60.0f;
+	float TurnBeforeMoveThresholdDeg = 22.0f;
 
 	/** Release angle (deg) once Turn-to-Move has pivoted close enough to path tangent to launch WalkStart. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
-	float TurnBeforeMoveReleaseDeg = 28.0f;
+	float TurnBeforeMoveReleaseDeg = 6.0f;
 
-	/** Paced Actor yaw rate (deg/s) during stationary Turn-In-Place / Turn-to-Move to match turn clip cadence. */
+	/** Fallback Actor yaw rate (deg/s) only if AnimInstance is unavailable; normal turns strictly follow baked RootYaw curve. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
-	float StationaryTurnRateDegPerSec = 160.0f;
+	float StationaryTurnRateDegPerSec = 90.0f;
+
+	/** Conservative Actor yaw rate (deg/s) while walking straight to prevent ground-foot twisting. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float WalkRotationRateDegPerSec = 85.0f;
+
+	/** Paced Actor yaw rate (deg/s) while dashing. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float DashRotationRateDegPerSec = 175.0f;
+
+	/** Off-axis angle (deg) while walking that brakes cleanly first so Zenith pivots via zero-slide BS_Zenith_WalkTurn. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float BrakeToTurnWhileWalkingDeg = 65.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Scale")
 	EWanzerScalePreset InitialScalePreset = EWanzerScalePreset::Tabletop;
@@ -196,10 +208,24 @@ protected:
 	float StuckProgressTimerSec = 0.0f;
 	int32 ConsecutiveReplanCount = 0;
 
-	/** Automatic stationary Turn-In-Place / Turn-to-Move state fed to UWanzerAnimInstance. */
+	/** Curve-driven stationary Turn-In-Place / Turn-to-Move state locked 1:1 with RootYaw animation curve. */
 	float PendingTurnDeltaYawDeg = 0.0f;
 	bool bTurningBeforeMove = false;
-	float TurnBeforeMoveElapsedSec = 0.0f;
+	bool bBrakingForTurn = false;
+	bool bCurveTurnActive = false;
+	float CurveTurnStartYawDeg = 0.0f;
+	float CurveTurnTargetYawDeg = 0.0f;
+	float CurveTurnElapsedSec = 0.0f;
+	float CurveTurnDurationSec = 1.5f;
 
+	/** Smooth H-normalized jet-boost velocity burst for authentic LEFT ALIVE wap_IDO_step_F/B/L/R evade. */
+	FVector EvadeStepWorldDir = FVector::ZeroVector;
+	float EvadeStepElapsedSec = 0.0f;
+	float EvadeStepDurationSec = 0.0f;
+	float EvadeStepPeakSpeedCmPerSec = 0.0f;
+
+	void BeginCurveDrivenTurn(float DeltaYawDeg);
+	bool StepCurveDrivenTurn(float DeltaSeconds);
+	void UpdateEvadeStepImpulse(float DeltaSeconds);
 	bool QueryPathOnNavMesh(const FVector& TargetWorldCm, bool bAllowDirectFallback);
 };

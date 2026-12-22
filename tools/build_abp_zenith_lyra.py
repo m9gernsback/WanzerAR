@@ -60,7 +60,7 @@ LYRA_DSL = r"""(animgraph `AnimGraph`
   (transition `ToStop` `Stop` :`PriorityOrder` 1 :`CrossfadeDuration` 0.15 :`bAllowInertializationForSelfTransitions` true
     (rule (or (not (`self.bHasMoveInput`)) (not (`self.bIsMoving`)) (`self.bWantsDashBrake`))))
   (transition `Stop` `Idle` :`PriorityOrder` 2 :`CrossfadeDuration` 0.22 :`bAllowInertializationForSelfTransitions` true
-    (rule (and (not (`self.bHasMoveInput`)) (`self.bStopAnimFinished`)))))
+    (rule (or (`self.bPendingTurnInPlace`) (and (not (`self.bHasMoveInput`)) (`self.bStopAnimFinished`))))))
 
 (statemachine `MainStates/OnGround/Locomotion/Idle/IdleSM`
   (entry `Stand`)
@@ -71,8 +71,12 @@ LYRA_DSL = r"""(animgraph `AnimGraph`
     (bind Clip (`SequencePlayer` :`Sequence` (`self.GetClip` "wap_IDO_wait_sit_lp")))
     (bind Out (`StateResult` :`Result` Clip)))
   (state `TurnInPlace` :`bAlwaysResetOnEntry` true
-    (bind Clip (`SequencePlayer` :`Sequence` (`self.GetSelectedTurnClip`) :`PlayRate` 1.15 :`bLoopAnimation` false))
-    (bind Out (`StateResult` :`Result` Clip)))
+    (bind TurnR (`BlendSpacePlayer` :`X` (`self.ActiveTurnBlendSpaceX`) :`PlayRate` (`self.ActiveTurnPlayRate`) :`bLoop` false :`BlendSpace` /Game/Wanzer/Animations/BS_Zenith_WalkTurn_R.BS_Zenith_WalkTurn_R))
+    (bind TurnL (`BlendSpacePlayer` :`X` (`self.ActiveTurnBlendSpaceX`) :`PlayRate` (`self.ActiveTurnPlayRate`) :`bLoop` false :`BlendSpace` /Game/Wanzer/Animations/BS_Zenith_WalkTurn_L.BS_Zenith_WalkTurn_L))
+    (bind TurnLR (`BlendListByBool` :`bActiveValue` (`self.bTurnDirectionRight`) :`BlendPose_0` TurnR :`BlendPose_1` TurnL :`TransitionType` Inertialization :`BlendType` HermiteCubic :`BlendTime` [0.08 0.08]))
+    (bind Turn180 (`SequencePlayer` :`Sequence` (`self.GetSelectedTurnClip`) :`PlayRate` (`self.ActiveTurnPlayRate`) :`bLoopAnimation` false))
+    (bind TurnFinal (`BlendListByBool` :`bActiveValue` (`self.bUseTurnBlendSpace`) :`BlendPose_0` TurnLR :`BlendPose_1` Turn180 :`TransitionType` Inertialization :`BlendType` HermiteCubic :`BlendTime` [0.08 0.08]))
+    (bind Out (`StateResult` :`Result` TurnFinal)))
   (transition `Stand` `Sit` :`CrossfadeDuration` 0.25 :`bAllowInertializationForSelfTransitions` true
     (rule (`self.bWantsSitPose`)))
   (transition `Sit` `Stand` :`CrossfadeDuration` 0.28 :`bAllowInertializationForSelfTransitions` true
@@ -80,7 +84,7 @@ LYRA_DSL = r"""(animgraph `AnimGraph`
   (transition `Stand` `TurnInPlace` :`CrossfadeDuration` 0.14 :`bAllowInertializationForSelfTransitions` true
     (rule (`self.bPendingTurnInPlace`)))
   (transition `TurnInPlace` `Stand` :`CrossfadeDuration` 0.18 :`bAllowInertializationForSelfTransitions` true
-    (rule (or (not (`self.bPendingTurnInPlace`)) (<= (`AnimGetter|GetRelevantAnimTimeRemaining@IdleSM/TurnInPlace`) 0.16)))))
+    (rule (not (`self.bPendingTurnInPlace`)))))
 """
 
 

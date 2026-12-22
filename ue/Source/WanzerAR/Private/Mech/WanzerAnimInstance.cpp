@@ -22,6 +22,11 @@ void UWanzerAnimInstance::NativeInitializeAnimation()
 	bStopAnimFinished = false;
 	bInDashPreEnd = false;
 	ActiveStartPlayRate = 1.0f;
+	ActiveTurnPlayRate = 1.25f;
+	ActiveTurnRate = 1.0f;
+	ActiveTurnBlendSpaceX = 100.0f;
+	bUseTurnBlendSpace = true;
+	bTurnDirectionRight = true;
 	ActiveStopExplicitTime = 0.0f;
 	DashBlendSpaceX = 50.0f;
 	CurrentPhase = EWanzerAnimPhase::Idle;
@@ -182,6 +187,37 @@ float UWanzerAnimInstance::EvaluateSequenceTimeByDistance(
 	return 0.5f * (Lo + Hi);
 }
 
+float UWanzerAnimInstance::GetActiveTurnClipDurationSec() const
+{
+	return FMath::Max(ActiveTurnClipDurationSec, 0.2f);
+}
+
+float UWanzerAnimInstance::EvaluateActiveTurnYawAtTimeDeg(float AnimTimeSec) const
+{
+	const FName CurveClipName = bUseTurnBlendSpace
+		? (bTurnDirectionRight ? FName(TEXT("wap_IDO_walk_turn90_R")) : FName(TEXT("wap_IDO_walk_turn90_L")))
+		: SelectedTurnClipName;
+
+	const UAnimSequence* Seq = ResolveClipByName(CurveClipName);
+	const float PlayLen = Seq ? FMath::Max(Seq->GetPlayLength(), 0.1f) : FMath::Max(ActiveTurnClipDurationSec, 0.1f);
+	const float ClampedTime = FMath::Clamp(AnimTimeSec, 0.0f, PlayLen);
+
+	if (Seq)
+	{
+		const float CurveEnd = Seq->EvaluateCurveData(TEXT("RootYaw"), FAnimExtractContext(static_cast<double>(PlayLen), false));
+		if (FMath::Abs(CurveEnd) > 1.0f)
+		{
+			const float CurveNow = Seq->EvaluateCurveData(TEXT("RootYaw"), FAnimExtractContext(static_cast<double>(ClampedTime), false));
+			const float Scale = ActiveTurnRequestedDeltaYawDeg / CurveEnd;
+			return CurveNow * Scale;
+		}
+	}
+
+	// Exact LEFT ALIVE analytical cosine S-curve fallback: 0.5 * (1 - cos(pi * u))
+	const float U = ClampedTime / PlayLen;
+	return ActiveTurnRequestedDeltaYawDeg * 0.5f * (1.0f - FMath::Cos(PI * U));
+}
+
 float UWanzerAnimInstance::ComputeLocalMoveDirectionDeg(
 	const FVector& ActorForward,
 	const FVector& ActorRight,
@@ -227,7 +263,7 @@ FName UWanzerAnimInstance::SelectTurnClipName(float DeltaYawDeg)
 	{
 		return bTurnRight ? TEXT("wap_IDO_walk_turn180_R") : TEXT("wap_IDO_walk_turn180_L");
 	}
-	if (AbsAngle >= 55.0f)
+	if (AbsAngle >= 45.0f)
 	{
 		return bTurnRight ? TEXT("wap_IDO_walk_turn90_R") : TEXT("wap_IDO_walk_turn90_L");
 	}
@@ -379,10 +415,24 @@ void UWanzerAnimInstance::TriggerMicroStep(EWanzerStepDirection Direction)
 void UWanzerAnimInstance::TriggerTurnInPlace(float DeltaYawDeg)
 {
 	bWantsSitPose = false;
-	const FName Clip = SelectTurnClipName(DeltaYawDeg);
+	const float NormalizedDelta = FMath::UnwindDegrees(DeltaYawDeg);
+	const float AbsAngle = FMath::Abs(NormalizedDelta);
+	const FName Clip = SelectTurnClipName(NormalizedDelta);
+
 	SelectedTurnClipName = Clip;
+	ActiveTurnRequestedDeltaYawDeg = NormalizedDelta;
+	bTurnDirectionRight = (NormalizedDelta >= 0.0f);
+	const bool bHasTurnBS = (AnimSet != nullptr) && (AnimSet->WalkTurnLeftBlendSpace != nullptr) && (AnimSet->WalkTurnRightBlendSpace != nullptr);
+	bUseTurnBlendSpace = (AbsAngle < 120.0f) && bHasTurnBS;
+	ActiveTurnRate = FMath::Clamp(AbsAngle / 90.0f, 0.25f, 1.0f);
+	ActiveTurnBlendSpaceX = ActiveTurnRate * 100.0f;
+	const FName DurClip = bUseTurnBlendSpace
+		? (bTurnDirectionRight ? FName(TEXT("wap_IDO_walk_turn90_R")) : FName(TEXT("wap_IDO_walk_turn90_L")))
+		: Clip;
+	ActiveTurnClipDurationSec = GetClipDurationSec(DurClip, 2.0f);
+
 	bPendingTurnInPlace = true;
-	EnterPhase(EWanzerAnimPhase::TurnInPlace, Clip, 1.15f, false);
+	EnterPhase(EWanzerAnimPhase::TurnInPlace, Clip, ActiveTurnPlayRate, false);
 }
 
 void UWanzerAnimInstance::TriggerPickup(bool bRightHand)
@@ -480,8 +530,10 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		CurrentPhase == EWanzerAnimPhase::MicroStep ||
 		CurrentPhase == EWanzerAnimPhase::TurnInPlace)
 	{
-		const bool bCanPreempt = (CurrentPhase == EWanzerAnimPhase::TurnInPlace || CurrentPhase == EWanzerAnimPhase::MicroStep) && bShouldDriveMove;
-		if (!bPhaseFinished && !bCanPreempt)
+		const bool bKeepTurnHolding = (CurrentPhase == EWanzerAnimPhase::TurnInPlace) && bInHoldMoveForTurn;
+		const bool bCanPreempt = (CurrentPhase == EWanzerAnimPhase::TurnInPlace || CurrentPhase == EWanzerAnimPhase::MicroStep)
+			&& bShouldDriveMove && !bInHoldMoveForTurn;
+		if ((!bPhaseFinished || bKeepTurnHolding) && !bCanPreempt)
 		{
 			return;
 		}
@@ -489,8 +541,8 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		bPendingLanding = false;
 		if (!bShouldDriveMove)
 		{
-			// If a large residual turn remains while stationary (e.g. FaceTarget kept rotating), chain into next turn
-			if (!bWantsSitPose && FMath::Abs(InDesiredTurnDeltaYawDeg) >= 25.0f)
+			// If a residual turn remains while stationary (e.g. FaceTarget kept rotating), chain into next turn
+			if (!bWantsSitPose && FMath::Abs(InDesiredTurnDeltaYawDeg) >= 22.0f)
 			{
 				TriggerTurnInPlace(InDesiredTurnDeltaYawDeg);
 				return;
@@ -503,10 +555,14 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		}
 	}
 
-	// Automatic stationary Turn-In-Place / large-angle Turn-to-Move coverage (all 7 walk_turn* / turn_around clips)
+	// Automatic stationary Turn-In-Place / Turn-to-Move coverage from Idle, SitIdle, or braking Stop states
 	if (!bShouldDriveMove &&
-		(CurrentPhase == EWanzerAnimPhase::Idle || CurrentPhase == EWanzerAnimPhase::SitIdle) &&
-		FMath::Abs(InDesiredTurnDeltaYawDeg) >= 25.0f)
+		(CurrentPhase == EWanzerAnimPhase::Idle ||
+		 CurrentPhase == EWanzerAnimPhase::SitIdle ||
+		 CurrentPhase == EWanzerAnimPhase::WalkStop ||
+		 CurrentPhase == EWanzerAnimPhase::WalkBackStop ||
+		 CurrentPhase == EWanzerAnimPhase::DashStop) &&
+		FMath::Abs(InDesiredTurnDeltaYawDeg) >= 22.0f)
 	{
 		TriggerTurnInPlace(InDesiredTurnDeltaYawDeg);
 		return;

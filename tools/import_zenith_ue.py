@@ -81,17 +81,19 @@ def main():
     mesh_fbx = report["meshFbx"]
 
     asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
+    anims_only = os.environ.get("WANZER_ANIMS_ONLY", "").strip() in {"1", "true", "True"}
 
-    # 1. Import SkeletalMesh + Skeleton into Meshes/
-    mesh_task = unreal.AssetImportTask()
-    mesh_task.filename = mesh_fbx
-    mesh_task.destination_path = meshes_dest
-    mesh_task.destination_name = "SK_Zenith_HW2"
-    mesh_task.replace_existing = True
-    mesh_task.automated = True
-    mesh_task.save = True
-    mesh_task.options = build_fbx_mesh_options()
-    asset_tools.import_asset_tasks([mesh_task])
+    # 1. Import SkeletalMesh + Skeleton into Meshes/ (skipped when WANZER_ANIMS_ONLY=1)
+    if not anims_only:
+        mesh_task = unreal.AssetImportTask()
+        mesh_task.filename = mesh_fbx
+        mesh_task.destination_path = meshes_dest
+        mesh_task.destination_name = "SK_Zenith_HW2"
+        mesh_task.replace_existing = True
+        mesh_task.automated = True
+        mesh_task.save = True
+        mesh_task.options = build_fbx_mesh_options()
+        asset_tools.import_asset_tasks([mesh_task])
 
     skeleton = unreal.EditorAssetLibrary.load_asset(f"{meshes_dest}/SK_Zenith_HW2_Skeleton")
     if not skeleton:
@@ -103,7 +105,7 @@ def main():
     if not skeleton:
         raise RuntimeError(f"Failed to locate imported Skeleton under {meshes_dest}")
 
-    unreal.log(f"[import_zenith_ue] Imported Zenith SkeletalMesh + Skeleton: {skeleton.get_path_name()}")
+    unreal.log(f"[import_zenith_ue] Using Zenith Skeleton: {skeleton.get_path_name()} (anims_only={anims_only})")
 
     # 2. Import split animation FBXs into Animations/
     anims_dir = os.path.join(os.path.dirname(mesh_fbx), "anims")
@@ -125,12 +127,14 @@ def main():
             asset_tools.import_asset_tasks(tasks)
             unreal.log(f"[import_zenith_ue] Imported {len(tasks)} animation clips into {anims_dest}")
 
-    # 3. Setup master materials, import all 37 textures, create MI_Zenith_Part01..08 & bind to SK_Zenith_HW2
-    import setup_zenith_materials
-    setup_zenith_materials.run_all()
-
-    unreal.EditorAssetLibrary.save_directory("/Game/Materials", only_if_is_dirty=False, recursive=True)
-    unreal.EditorAssetLibrary.save_directory(dest_root, only_if_is_dirty=False, recursive=True)
+    if not anims_only:
+        # 3. Setup master materials, import all 37 textures, create MI_Zenith_Part01..08 & bind to SK_Zenith_HW2
+        import setup_zenith_materials
+        setup_zenith_materials.run_all()
+        unreal.EditorAssetLibrary.save_directory("/Game/Materials", only_if_is_dirty=False, recursive=True)
+        unreal.EditorAssetLibrary.save_directory(dest_root, only_if_is_dirty=False, recursive=True)
+    else:
+        unreal.EditorAssetLibrary.save_directory(anims_dest, only_if_is_dirty=False, recursive=True)
     unreal.log("[import_zenith_ue] Done.")
 
 

@@ -109,16 +109,20 @@ def main() -> None:
     unreal.EditorAssetLibrary.save_asset(f"{ROOT_DIR}/IMC_Wanzer_Core", only_if_is_dirty=False)
 
     # 3) IMC_Wanzer_LocomotionActions (Priority 5)
-    #    - Q / E alone   -> IA_MicroStepLateral (-1 / +1)
-    #    - Shift + Q / E -> IA_TurnInPlace (-1 / +1), gated by ChordAction(IA_Dash);
-    #      UE 5.9 Enhanced Input automatically inserts UInputTriggerChordBlocker on shared Q/E keys!
+    #    - Q / E alone   -> IA_TurnInPlace (-1 / +1 = 90 deg Left / Right zero-slide pivot)
+    #    - Shift + Q / E -> IA_MicroStepLateral (-1 / +1 = authentic LEFT ALIVE jet evade step),
+    #      gated by ChordAction(IA_Dash); UE 5.9 Enhanced Input auto-inserts ChordBlocker on Q/E!
     imc_loco = get_or_create_imc("IMC_Wanzer_LocomotionActions")
 
-    chord = unreal.InputTriggerChordAction(outer=actions["IA_TurnInPlace"])
-    chord.set_editor_property("chord_action", actions["IA_Dash"])
-    actions["IA_TurnInPlace"].set_editor_property("triggers", [chord])
+    actions["IA_TurnInPlace"].set_editor_property("triggers", [])
     actions["IA_TurnInPlace"].modify()
     unreal.EditorAssetLibrary.save_asset(f"{ACTIONS_DIR}/IA_TurnInPlace", only_if_is_dirty=False)
+
+    chord = unreal.InputTriggerChordAction(outer=actions["IA_MicroStepLateral"])
+    chord.set_editor_property("chord_action", actions["IA_Dash"])
+    actions["IA_MicroStepLateral"].set_editor_property("triggers", [chord])
+    actions["IA_MicroStepLateral"].modify()
+    unreal.EditorAssetLibrary.save_asset(f"{ACTIONS_DIR}/IA_MicroStepLateral", only_if_is_dirty=False)
 
     def make_mapping(action: unreal.InputAction, key_name: str, negate: bool = False) -> unreal.EnhancedActionKeyMapping:
         m = unreal.EnhancedActionKeyMapping()
@@ -133,10 +137,10 @@ def main() -> None:
     mapping_data.set_editor_property("mappings", [
         make_mapping(actions["IA_ToggleSit"],        "X"),
         make_mapping(actions["IA_Pickup"],           "P"),
-        make_mapping(actions["IA_TurnInPlace"],      "Q", negate=True),
-        make_mapping(actions["IA_TurnInPlace"],      "E", negate=False),
         make_mapping(actions["IA_MicroStepLateral"], "Q", negate=True),
         make_mapping(actions["IA_MicroStepLateral"], "E", negate=False),
+        make_mapping(actions["IA_TurnInPlace"],      "Q", negate=True),
+        make_mapping(actions["IA_TurnInPlace"],      "E", negate=False),
     ])
     imc_loco.set_editor_property("default_key_mappings", mapping_data)
     imc_loco.modify()

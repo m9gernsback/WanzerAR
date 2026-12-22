@@ -451,7 +451,7 @@ void AWanzerARPlayerController::OnMicroStepLateral(const FInputActionValue& Valu
 	{
 		const bool bRight = Axis >= 0.0f;
 		Wanzer->TriggerMicroStep(bRight ? EWanzerStepDirection::Right : EWanzerStepDirection::Left);
-		ShowToast(bRight ? TEXT("Action: Micro-Step Right (wap_IDO_step_R)") : TEXT("Action: Micro-Step Left (wap_IDO_step_L)"));
+		ShowToast(bRight ? TEXT("Action: Jet Evade Right (wap_IDO_step_R)") : TEXT("Action: Jet Evade Left (wap_IDO_step_L)"));
 	}
 }
 
@@ -462,7 +462,7 @@ void AWanzerARPlayerController::OnTurnInPlace(const FInputActionValue& Value)
 	{
 		const bool bRight = Axis >= 0.0f;
 		Wanzer->TriggerTurnInPlace(bRight ? 90.0f : -90.0f);
-		ShowToast(bRight ? TEXT("Action: Turn 90 Right (wap_IDO_walk_turn90_R)") : TEXT("Action: Turn 90 Left (wap_IDO_walk_turn90_L)"));
+		ShowToast(bRight ? TEXT("Action: Turn 90 Right (BS_Zenith_WalkTurn_R)") : TEXT("Action: Turn 90 Left (BS_Zenith_WalkTurn_L)"));
 	}
 }
 

@@ -1,20 +1,27 @@
 """Create and configure M2 UE 5.9 animation assets for Zenith HW2 (wap002):
   1. /Game/Wanzer/Animations/BS_Zenith_DashSwing   (UBlendSpace1D: 0=Left, 50=Center, 100=Right)
-  2. /Game/Wanzer/Animations/AC_Zenith_Walk_F_Cycle & AC_Zenith_Walk_B_Cycle (L+R looping UAnimComposites)
-  3. Bake monotonic "Distance" curves onto all Walk/Dash Stop AnimSequences for Distance Matching
-  4. Author "Sync" track footplant Sync Markers (L_FootPlant / R_FootPlant) on Walk/Dash clips & Composites
-  5. /Game/Wanzer/Animations/AM_Zenith_Pickup_L/R, SpawnIntro, Step_F/B/L/R (FullBody Inertialized Montages)
-  6. /Game/Wanzer/Animations/DA_Zenith_AnimSet     (UWanzerAnimSetDataAsset holding 40 clips + Cycles + BS + 7 Montages)
-  7. /Game/Wanzer/Animations/ABP_Zenith_HW2        (UAnimBlueprint parented to UWanzerAnimInstance with AnimSet bound)
+  2. /Game/Wanzer/Animations/BS_Zenith_WalkTurn_L & BS_Zenith_WalkTurn_R (authentic LEFT ALIVE TurnRate BlendSpaces)
+  3. /Game/Wanzer/Animations/AC_Zenith_Walk_F_Cycle & AC_Zenith_Walk_B_Cycle (L+R looping UAnimComposites)
+  4. Bake monotonic "Distance" curves onto Walk/Dash Stop clips + exact "RootYaw" curves onto Turn clips
+  5. Author "Sync" track footplant Sync Markers (L_FootPlant / R_FootPlant) on Walk/Dash clips
+  6. /Game/Wanzer/Animations/AM_Zenith_Pickup_L/R, SpawnIntro, Step_F/B/L/R (FullBody Inertialized Montages)
+  7. /Game/Wanzer/Animations/DA_Zenith_AnimSet     (UWanzerAnimSetDataAsset holding 40 clips + Cycles + 3 BS + 7 Montages)
+  8. /Game/Wanzer/Animations/ABP_Zenith_HW2        (UAnimBlueprint parented to UWanzerAnimInstance with AnimSet bound)
 
 Run inside Unreal Editor Python after WanzerAR C++ module is built.
 """
 
+import json
+import math
+import os
 import unreal
 
 SKELETON_PATH = "/Game/Wanzer/Imported/Zenith_wap002/Meshes/SK_Zenith_HW2_Skeleton.SK_Zenith_HW2_Skeleton"
 ANIM_DIR = "/Game/Wanzer/Imported/Zenith_wap002/Animations"
 OUT_DIR = "/Game/Wanzer/Animations"
+HLK_ANIM_JSON_CANDIDATES = [
+    r"E:\Games\LeftAlive\LeftAlive-Remake\assets\wap002_anim.json",
+]
 
 M2_LOCOMOTION_CLIPS = [
     # Idle / Landing / IK Ref (4)
@@ -164,6 +171,120 @@ def bake_distance_curves_and_sync_markers() -> None:
         baked_syncs += 1
 
     unreal.log(f"[M2] Baked Distance curves on {baked_curves} Stop clips and Sync markers on {baked_syncs} clips")
+
+
+def _load_hlk_root_yaw_curves() -> dict:
+    """Extract exact UE LH Z-up RootYaw(t) curves from lossless wap002_anim.json if available.
+    HLK is RH Y-up (turn right = negative yaw); UE is LH Z-up (turn right = positive yaw), so UE_Yaw = -HLK_Yaw.
+    """
+    out = {}
+    json_path = next((p for p in HLK_ANIM_JSON_CANDIDATES if os.path.exists(p)), None)
+    if not json_path:
+        return out
+    try:
+        with open(json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        fps = float(data.get("fps", 30.0))
+        for cl in data.get("clips", []):
+            cname = cl.get("name", "")
+            if cname not in ("IDO_walk_turn90_L", "IDO_walk_turn90_R"):
+                continue
+            rtr = next((tr for tr in cl.get("tracks", []) if tr.get("bone") == 0), None)
+            if not rtr:
+                continue
+            times = []
+            yaws = []
+            for k in rtr["keys"]:
+                fr = float(k[0])
+                qx, qy, qz, qw = k[1], k[2], k[3], k[4]
+                hlk_yaw_deg = math.degrees(math.atan2(2.0 * (qw * qy + qx * qz), 1.0 - 2.0 * (qy * qy + qz * qz)))
+                times.append(fr / fps)
+                yaws.append(-hlk_yaw_deg)
+            if times:
+                out[f"wap_{cname}"] = (times, yaws)
+    except Exception as exc:
+        unreal.log_warning(f"[M2] Could not read HLK RootYaw from {json_path}: {exc}")
+    return out
+
+
+def bake_turn_root_yaw_curves() -> None:
+    """Bake exact RootYaw (deg, UE LH Z-up: + = Right, - = Left) curves onto all 7 Turn clips."""
+    hlk_curves = _load_hlk_root_yaw_curves()
+    fallback_targets = {
+        "wap_IDO_walk_turn0_L": 0.0,
+        "wap_IDO_walk_turn0_R": 0.0,
+        "wap_IDO_walk_turn90_L": -90.0,
+        "wap_IDO_walk_turn90_R": 90.0,
+        "wap_IDO_walk_turn180_L": -180.0,
+        "wap_IDO_walk_turn180_R": 180.0,
+        "wap_IDO_turn_around": 180.0,
+    }
+    curve_name = unreal.Name("RootYaw")
+    baked = 0
+    for clip_name, target_deg in fallback_targets.items():
+        seq_path = f"{ANIM_DIR}/{clip_name}"
+        seq = unreal.load_asset(seq_path)
+        if not seq:
+            continue
+        seq_len = max(unreal.AnimationLibrary.get_sequence_length(seq), 0.1)
+        if unreal.AnimationLibrary.does_curve_exist(seq, curve_name, unreal.RawCurveTrackTypes.RCT_FLOAT):
+            unreal.AnimationLibrary.remove_curve(seq, curve_name, False)
+        unreal.AnimationLibrary.add_curve(seq, curve_name, unreal.RawCurveTrackTypes.RCT_FLOAT, False)
+
+        if clip_name in hlk_curves:
+            times, values = hlk_curves[clip_name]
+            # Clamp end time cleanly to UE sequence length
+            times = [min(t, seq_len) for t in times]
+        else:
+            num_samples = 24
+            times = [seq_len * (i / float(num_samples)) for i in range(num_samples + 1)]
+            values = [target_deg * 0.5 * (1.0 - math.cos(math.pi * (i / float(num_samples)))) for i in range(num_samples + 1)]
+
+        unreal.AnimationLibrary.add_float_curve_keys(seq, curve_name, times, values)
+        seq.modify()
+        unreal.EditorAssetLibrary.save_asset(seq_path, only_if_is_dirty=False)
+        baked += 1
+    unreal.log(f"[M2] Baked RootYaw curves on {baked} Turn clips (exact HLK source for: {sorted(hlk_curves.keys())})")
+
+
+def build_walk_turn_blendspaces(skeleton: unreal.Skeleton) -> tuple:
+    """Replicate LEFT ALIVE wap002.mcl IDO_walk_turn_L / IDO_walk_turn_R 1D TurnRate BlendSpaces
+    (X=0: wap_IDO_walk_turn0_* <-> X=100: wap_IDO_walk_turn90_*).
+    """
+    results = []
+    for bs_name, c0, c90 in (
+        ("BS_Zenith_WalkTurn_L", "wap_IDO_walk_turn0_L", "wap_IDO_walk_turn90_L"),
+        ("BS_Zenith_WalkTurn_R", "wap_IDO_walk_turn0_R", "wap_IDO_walk_turn90_R"),
+    ):
+        asset_path = f"{OUT_DIR}/{bs_name}"
+        if unreal.EditorAssetLibrary.does_asset_exist(asset_path):
+            bs = unreal.load_asset(asset_path)
+        else:
+            factory = unreal.BlendSpaceFactory1D()
+            factory.set_editor_property("target_skeleton", skeleton)
+            bs = unreal.AssetToolsHelpers.get_asset_tools().create_asset(bs_name, OUT_DIR, unreal.BlendSpace1D, factory)
+        if bs is None:
+            raise RuntimeError(f"Failed to create or load {bs_name}")
+
+        seq0 = unreal.load_asset(f"{ANIM_DIR}/{c0}")
+        seq90 = unreal.load_asset(f"{ANIM_DIR}/{c90}")
+        if seq0 is None or seq90 is None:
+            raise RuntimeError(f"Missing WalkTurn BlendSpace sequences: {c0}, {c90}")
+
+        samples = []
+        for seq, x_val in ((seq0, 0.0), (seq90, 100.0)):
+            sample = unreal.BlendSample()
+            sample.set_editor_property("animation", seq)
+            sample.set_editor_property("sample_value", unreal.Vector(x_val, 0.0, 0.0))
+            sample.set_editor_property("rate_scale", 1.0)
+            samples.append(sample)
+
+        bs.set_editor_property("sample_data", samples)
+        bs.modify()
+        unreal.EditorAssetLibrary.save_asset(asset_path, only_if_is_dirty=False)
+        unreal.log(f"[M2] Built {bs_name}: 0={c0}, 100={c90}")
+        results.append(bs)
+    return results[0], results[1]
 
 
 def build_dash_swing_blendspace(skeleton: unreal.Skeleton) -> unreal.BlendSpace1D:
@@ -336,6 +457,8 @@ def build_event_montages(skeleton: unreal.Skeleton) -> dict:
 
 def build_anim_set_data_asset(
     dash_bs: unreal.BlendSpace1D,
+    turn_l_bs: unreal.BlendSpace1D,
+    turn_r_bs: unreal.BlendSpace1D,
     walk_f_cycle: unreal.AnimComposite,
     walk_b_cycle: unreal.AnimComposite,
     montages: dict,
@@ -367,13 +490,15 @@ def build_anim_set_data_asset(
     da.set_editor_property("mech_id", unreal.Name("wap002"))
     da.set_editor_property("locomotion_clips", clip_map)
     da.set_editor_property("dash_swing_blend_space", dash_bs)
+    da.set_editor_property("walk_turn_left_blend_space", turn_l_bs)
+    da.set_editor_property("walk_turn_right_blend_space", turn_r_bs)
     da.set_editor_property("walk_forward_cycle", walk_f_cycle)
     da.set_editor_property("walk_backward_cycle", walk_b_cycle)
     da.set_editor_property("event_montages", montage_map)
     da.modify()
     unreal.EditorAssetLibrary.save_asset(asset_path, only_if_is_dirty=False)
     unreal.log(
-        f"[M2] Built DA_Zenith_AnimSet: {len(clip_map)} clips, 2 WalkCycles, BS_Zenith_DashSwing, {len(montage_map)} EventMontages"
+        f"[M2] Built DA_Zenith_AnimSet: {len(clip_map)} clips, 2 WalkCycles, 3 BlendSpaces, {len(montage_map)} EventMontages"
     )
     return da
 
@@ -414,12 +539,14 @@ def main() -> None:
         raise RuntimeError(f"Zenith skeleton not found at {SKELETON_PATH}")
 
     bake_distance_curves_and_sync_markers()
+    bake_turn_root_yaw_curves()
     dash_bs = build_dash_swing_blendspace(skeleton)
+    turn_l_bs, turn_r_bs = build_walk_turn_blendspaces(skeleton)
     walk_f_cycle, walk_b_cycle = build_walk_cycle_composites(skeleton)
     montages = build_event_montages(skeleton)
-    anim_set = build_anim_set_data_asset(dash_bs, walk_f_cycle, walk_b_cycle, montages)
+    anim_set = build_anim_set_data_asset(dash_bs, turn_l_bs, turn_r_bs, walk_f_cycle, walk_b_cycle, montages)
     build_and_bind_anim_blueprint(skeleton, anim_set)
-    unreal.log("[M2] Lyra-style animation asset setup complete (WalkCycle Composites, Distance curves, Sync markers, 7 FullBody Montages, DA_Zenith_AnimSet).")
+    unreal.log("[M2] Lyra-style animation asset setup complete (WalkTurn BlendSpaces, exact HLK RootYaw curves, WalkCycle Composites, Distance curves, Sync markers, 7 FullBody Montages, DA_Zenith_AnimSet).")
 
 
 if __name__ == "__main__":

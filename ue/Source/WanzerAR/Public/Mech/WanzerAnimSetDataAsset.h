@@ -39,6 +39,14 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
 	TObjectPtr<UBlendSpace> DashSwingBlendSpace;
 
+	/** Authentic LEFT ALIVE 1D TurnRate BlendSpace (X=0: wap_IDO_walk_turn0_L <-> X=100: wap_IDO_walk_turn90_L). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
+	TObjectPtr<UBlendSpace> WalkTurnLeftBlendSpace;
+
+	/** Authentic LEFT ALIVE 1D TurnRate BlendSpace (X=0: wap_IDO_walk_turn0_R <-> X=100: wap_IDO_walk_turn90_R). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
+	TObjectPtr<UBlendSpace> WalkTurnRightBlendSpace;
+
 	/** Seamless forward walk loop composite (wap_IDO_walk_f1_L + wap_IDO_walk_f1_R). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
 	TObjectPtr<UAnimComposite> WalkForwardCycle;

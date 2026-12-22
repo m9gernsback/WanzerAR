@@ -276,7 +276,7 @@ void AWanzerARHUD::DrawHUD()
 	CursorY += LineH + 3.0f;
 
 	DrawText(
-		TEXT("LMB: Nav | RMB: Face-Lock Nav | Shift: Dash | 1/2/3: Scale | X: Sit | P: Pickup | Q/E: Step/Turn"),
+		TEXT("LMB: Nav | RMB: Face-Lock | Shift: Dash | 1/2/3: Scale | X: Sit | P: Pickup | Q/E: Turn 90 | Shift+Q/E: Evade"),
 		FLinearColor(0.70f, 0.76f, 0.84f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
 	CursorY += LineH - 2.0f;
 	DrawText(
