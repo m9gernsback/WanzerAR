@@ -7,6 +7,7 @@
 #include "WanzerAnimInstance.generated.h"
 
 class UAnimSequence;
+class UAnimMontage;
 
 UENUM(BlueprintType)
 enum class EWanzerAnimPhase : uint8
@@ -40,12 +41,13 @@ enum class EWanzerStepDirection : uint8
 };
 
 /**
- * Zenith HW2 (wap002) AnimInstance driving the full 40-clip M2 Locomotion State Machine
- * following UE 5.x Best Practices:
- * - Data-driven UWanzerAnimSetDataAsset (zero C++ hardcoded asset paths, zero runtime LoadSynchronous).
- * - Split NativeUpdateAnimation (GameThread POD snapshot) + NativeThreadSafeUpdateAnimation (Worker Thread
- *   state machine & kinematics) to keep GameThread well inside the 16.6 ms / 60 FPS mobile budget.
- * - Dual crossfade slots (SlotA/SlotB + bUseSlotB) + BS_Zenith_DashSwing diagonal drift driver.
+ * Zenith HW2 (wap002) AnimInstance driving the native UE 5.9 AnimStateMachine + Inertialization
+ * pipeline across all 40 M2 Locomotion clips:
+ * - Data-driven UWanzerAnimSetDataAsset (zero hardcoded paths, async EventMontage streaming).
+ * - Split NativeUpdateAnimation (GameThread POD snapshot + Montage section telemetry) and
+ *   NativeThreadSafeUpdateAnimation (Worker Thread state machine, Distance Matching & kinematics).
+ * - Feeds native ABP_Zenith_HW2 StateMachine states (Automatic Start->Loop rules, SyncGroup
+ *   WalkLoop_L/R, SequenceEvaluator Distance Matching stops, BS_Zenith_DashSwing, FullBody/UpperBody Slots).
  */
 UCLASS(BlueprintType)
 class WANZERAR_API UWanzerAnimInstance : public UAnimInstance
@@ -67,6 +69,26 @@ public:
 		float InGroundSpeedCmPerSec,
 		float InARScale,
 		float InNativeWalkSpeedCmPerSec = 145.0f);
+
+	/**
+	 * Exact closed-form stopping distance matching CharacterMovementComponent::ApplyVelocityBraking:
+	 * dv/dt = -(BrakingDecel + GroundFriction * v).
+	 */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation")
+	static float ComputePredictedStopDistanceCm(
+		float InGroundSpeedCmPerSec,
+		float InBrakingDecelCmPerSecSq,
+		float InGroundFriction);
+
+	/**
+	 * Evaluates a Stop sequence's baked "Distance" float curve (monotonically decreasing to 0 at settle)
+	 * via binary search to return the matched ExplicitTime in seconds, or -1 if the curve is absent.
+	 */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation", meta = (BlueprintThreadSafe))
+	static float EvaluateSequenceTimeByDistance(
+		const UAnimSequence* Sequence,
+		float RemainingDistanceNativeCm,
+		FName CurveName = TEXT("Distance"));
 
 	/**
 	 * Pure signed movement direction in [-180, 180] deg relative to Actor forward (+X).
@@ -107,7 +129,10 @@ public:
 		float InARScale,
 		bool bInDashing,
 		bool bInGrounded,
-		float InNativeWalkSpeedCmPerSec = 145.0f);
+		float InNativeWalkSpeedCmPerSec = 145.0f,
+		float InBrakingDecelCmPerSecSq = 9.0f,
+		float InGroundFriction = 5.5f,
+		bool bInHasMoveInput = true);
 
 	// --- Explicit Skill / Action Triggers (GameThread callable) ---
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
@@ -138,11 +163,33 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation")
 	bool IsPlayingOneShotAction() const;
 
-	/** DataAsset providing all locomotion UAnimSequence & BlendSpace assets (assigned on ABP_Zenith_HW2). */
+	// --- Thread-Safe DataAsset Clip Getters consumed directly by ABP_Zenith_HW2 AnimGraph ---
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimGraph", meta = (BlueprintThreadSafe))
+	UAnimSequence* GetClip(FName ClipName) const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimGraph", meta = (BlueprintThreadSafe))
+	UAnimSequence* GetSelectedWalkStopClip() const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimGraph", meta = (BlueprintThreadSafe))
+	UAnimSequence* GetSelectedWalkBackStopClip() const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimGraph", meta = (BlueprintThreadSafe))
+	UAnimSequence* GetSelectedDashStartClip() const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimGraph", meta = (BlueprintThreadSafe))
+	UAnimSequence* GetSelectedDashStopClip() const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimGraph", meta = (BlueprintThreadSafe))
+	UAnimSequence* GetSelectedTurnClip() const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimGraph", meta = (BlueprintThreadSafe))
+	UAnimSequence* GetSelectedMicroStepClip() const;
+
+	/** DataAsset providing all locomotion UAnimSequence, BlendSpace, and EventMontage assets. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Assets")
 	TObjectPtr<UWanzerAnimSetDataAsset> AnimSet;
 
-	// --- Kinematic Telemetry (thread-safe read by AnimGraph Property Access) ---
+	// --- Kinematic Telemetry & Native StateMachine Drivers (thread-safe read by AnimGraph) ---
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Animation")
 	float GroundSpeedCmPerSec = 0.0f;
 
@@ -164,6 +211,10 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Animation")
 	bool bIsMoving = false;
 
+	/** True when CharacterMovement has active drive acceleration (false while coasting/braking to a stop). */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	bool bHasMoveInput = false;
+
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Animation")
 	bool bIsMovingBackward = false;
 
@@ -176,13 +227,40 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Animation")
 	bool bWantsSitPose = false;
 
-	/** Signed Dash drift angle in [-45, +45] deg feeding BS_Zenith_DashSwing. */
+	/** Signed Dash drift angle in [-45, +45] deg. */
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Animation")
 	float DashDriftAngleDeg = 0.0f;
 
-	/** True when ABP_Zenith_HW2 should evaluate BS_Zenith_DashSwing instead of single sequence slots. */
+	/** Remapped BlendSpace1D coordinate [0=Left, 50=Center, 100=Right] for BS_Zenith_DashSwing. */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	float DashBlendSpaceX = 50.0f;
+
+	/** True during DashLoop (telemetry + BlendSpace state indicator). */
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Animation")
 	bool bUseDashBlendSpace = false;
+
+	/** Native AnimStateMachine one-shot latches (auto-cleared on completion or movement preemption). */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	bool bPendingTurnInPlace = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	bool bPendingMicroStep = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	bool bPendingLanding = false;
+
+	/** Distance Matching drivers for SequenceEvaluator Stop states (scale-normalized to 1:1 cm). */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	float PredictedStopDistanceNativeCm = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	float WalkStopExplicitTime = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	float DashStopExplicitTime = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
+	bool bStopAnimFinished = false;
 
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Animation")
 	EWanzerAnimPhase CurrentPhase = EWanzerAnimPhase::Idle;
@@ -190,30 +268,24 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Animation")
 	FName ActiveClipName = TEXT("wap_IDO_wait_lp");
 
-	// --- Dual Crossfade Sequence Slots (read by ABP_Zenith_HW2 BlendListByBool) ---
+	/** Selected branch clip names for multi-variant states in ABP_Zenith_HW2. */
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
-	TObjectPtr<UAnimSequence> SlotASequence;
+	FName SelectedWalkStopClipName = TEXT("wap_IDO_walk_f2_L");
 
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
-	float SlotAPlayRate = 1.0f;
+	FName SelectedWalkBackStopClipName = TEXT("wap_IDO_walk_b2_L");
 
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
-	bool bSlotALooping = true;
+	FName SelectedDashStartClipName = TEXT("wap_IDO_dash_st");
 
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
-	TObjectPtr<UAnimSequence> SlotBSequence;
+	FName SelectedDashStopClipName = TEXT("wap_IDO_dash_ed");
 
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
-	float SlotBPlayRate = 1.0f;
+	FName SelectedTurnClipName = TEXT("wap_IDO_walk_turn90_R");
 
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
-	bool bSlotBLooping = true;
-
-	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
-	bool bUseSlotB = false;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|AnimGraph")
-	float CrossfadeDurationSec = 0.14f;
+	FName SelectedMicroStepClipName = TEXT("wap_IDO_step_F");
 
 	/** Reserved for M3 upper-body 61-bone aim offset / layered blend. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "WanzerAR|Animation")
@@ -225,10 +297,11 @@ public:
 protected:
 	UAnimSequence* ResolveClipByName(FName ClipName) const;
 	float GetClipDurationSec(FName ClipName, float FallbackSec = 1.0f) const;
-	void EnterPhase(EWanzerAnimPhase NewPhase, FName NewClipName, bool bLooping, float PlayRate = 1.0f, bool bEnableDashBS = false);
-	void UpdateActiveSlotPlayRate(float PlayRate);
+	void EnterPhase(EWanzerAnimPhase NewPhase, FName NewClipName, float PlayRate = 1.0f, bool bEnableDashBS = false);
+	bool TryPlayEventMontage(FName EventName, float PlayRate = 1.0f);
+	float AdvanceStopExplicitTime(FName StopClipName, float CurrentExplicitTime, float DeltaSeconds, float ScaledWalkSpeed) const;
 
-	// GameThread -> WorkerThread POD snapshot (written in NativeUpdateAnimation, read in NativeThreadSafeUpdateAnimation)
+	// GameThread -> WorkerThread POD snapshot
 	bool bHasPendingSnapshot = false;
 	float SnapshotGroundSpeedCmPerSec = 0.0f;
 	float SnapshotLocalMoveDirDeg = 0.0f;
@@ -237,13 +310,21 @@ protected:
 	bool bSnapshotDashing = false;
 	bool bSnapshotGrounded = true;
 	float SnapshotNativeWalkSpeedCmPerSec = 145.0f;
+	float SnapshotBrakingDecelCmPerSecSq = 9.0f;
+	float SnapshotGroundFriction = 5.5f;
+	bool bSnapshotHasMoveInput = false;
 
 	bool bNextStrideIsRight = false;
 	bool bLastGrounded = true;
 	bool bPickupUseRightHand = true;
 	float PrevActorYawDeg = 0.0f;
 	bool bHasPrevActorYaw = false;
+	float ActivePlayRate = 1.0f;
 	float PhaseElapsedSec = 0.0f;
 	float PhaseDurationSec = 1.0f;
 	float PeakDashSpeedRatio = 0.0f;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> ActiveEventMontage;
+	FName ActiveEventName = NAME_None;
 };

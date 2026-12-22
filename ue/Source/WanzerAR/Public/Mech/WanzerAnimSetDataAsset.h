@@ -44,8 +44,25 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet")
 	UAnimSequence* FindClip(FName ClipName) const;
 
+	/** Resolve a persistent EventMontage (loads on demand if async pre-stream has not finished yet). */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet")
+	UAnimMontage* FindEventMontage(FName EventName) const;
+
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet")
 	int32 GetLocomotionClipCount() const { return LocomotionClips.Num(); }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet")
+	int32 GetEventMontageCount() const { return EventMontages.Num(); }
+
+	/** Editor utility to assemble a multi-section AnimMontage (e.g. Start -> End) on a Slot track. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet")
+	static bool ConfigureChainedMontage(
+		UAnimMontage* Montage,
+		FName SlotName,
+		const TArray<UAnimSequence*>& Sequences,
+		const TArray<FName>& SectionNames,
+		float BlendInTime = 0.15f,
+		float BlendOutTime = 0.20f);
 
 	virtual FPrimaryAssetId GetPrimaryAssetId() const override;
 };

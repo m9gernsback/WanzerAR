@@ -27,9 +27,10 @@ AWanzerCharacter::AWanzerCharacter()
 		MoveComp->RotationRate = FRotator(0.0, 360.0, 0.0);
 		MoveComp->bConstrainToPlane = false;
 		MoveComp->bSnapToPlaneAtStart = false;
-		MoveComp->MaxAcceleration = 2048.0f;
-		MoveComp->BrakingDecelerationWalking = 2048.0f;
-		MoveComp->GroundFriction = 8.0f;
+		MoveComp->MaxAcceleration = 560.0f * 0.025f;
+		MoveComp->BrakingDecelerationWalking = 360.0f * 0.025f;
+		MoveComp->GroundFriction = 5.5f;
+		MoveComp->BrakingFrictionFactor = 1.0f;
 	}
 
 	// Single entry points for Mesh & AnimBP (all 40+ AnimSequences live strictly inside DA_Zenith_AnimSet)
@@ -270,6 +271,12 @@ void AWanzerCharacter::ApplyScaleMetricsToComponents()
 		MoveComp->MaxStepHeight = CurrentMetrics.MaxStepHeightCm;
 		const float WalkSpeed = NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale;
 		MoveComp->MaxWalkSpeed = bDashing ? CurrentMetrics.DashSpeedCmPerSec : WalkSpeed;
+		MoveComp->MaxAcceleration = NativeMaxAccelerationCmPerSecSq * CurrentMetrics.ARScale;
+
+		const bool bUseDashKinematics = bDashing || (GetVelocity().Size2D() > WalkSpeed * 1.15f);
+		MoveComp->BrakingDecelerationWalking = (bUseDashKinematics ? NativeDashBrakingDecelCmPerSecSq : NativeWalkBrakingDecelCmPerSecSq) * CurrentMetrics.ARScale;
+		MoveComp->GroundFriction = bUseDashKinematics ? DashGroundFriction : WalkGroundFriction;
+
 		MoveComp->NavAgentProps.AgentRadius = CurrentMetrics.NavAgentRadiusCm;
 		MoveComp->NavAgentProps.AgentHeight = CurrentMetrics.EffectiveHeightCm;
 		MoveComp->NavAgentProps.AgentStepHeight = CurrentMetrics.MaxStepHeightCm;
@@ -485,4 +492,20 @@ void AWanzerCharacter::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	UpdateNavigationFollow(DeltaSeconds);
 	UpdateFaceTargetRotation(DeltaSeconds);
+
+	// Smoothly restore walk friction/braking once post-dash roller glide finishes decelerating below walk speed
+	if (!bDashing)
+	{
+		if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+		{
+			const float WalkSpeed = NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale;
+			const bool bStillInDashSlide = (GetVelocity().Size2D() > WalkSpeed * 1.15f);
+			const float DesiredFriction = bStillInDashSlide ? DashGroundFriction : WalkGroundFriction;
+			if (!FMath::IsNearlyEqual(MoveComp->GroundFriction, DesiredFriction, 0.05f))
+			{
+				MoveComp->GroundFriction = DesiredFriction;
+				MoveComp->BrakingDecelerationWalking = (bStillInDashSlide ? NativeDashBrakingDecelCmPerSecSq : NativeWalkBrakingDecelCmPerSecSq) * CurrentMetrics.ARScale;
+			}
+		}
+	}
 }

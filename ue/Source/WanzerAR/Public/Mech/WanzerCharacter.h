@@ -116,6 +116,24 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
 	float NativeWalkSpeedCmPerSec = 145.0f;
 
+	/** Native 1:1 scale acceleration (cm/s^2), scaled proportionally by ARScale. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float NativeMaxAccelerationCmPerSecSq = 560.0f;
+
+	/** Native 1:1 scale walk braking deceleration (cm/s^2) aligned with Distance Matching Stop curves. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float NativeWalkBrakingDecelCmPerSecSq = 360.0f;
+
+	/** Native 1:1 scale dash braking deceleration (cm/s^2) for smooth roller brake deceleration. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float NativeDashBrakingDecelCmPerSecSq = 520.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float WalkGroundFriction = 5.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float DashGroundFriction = 1.6f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Scale")
 	EWanzerScalePreset InitialScalePreset = EWanzerScalePreset::Tabletop;
 

@@ -28,8 +28,26 @@ bool FWanzerM2Locomotion40ClipTest::RunTest(const FString& Parameters)
 	{
 		TestEqual(TEXT("DA_Zenith_AnimSet holds all 40 M2 locomotion clips"), AnimSet->GetLocomotionClipCount(), 40);
 		TestNotNull(TEXT("DA_Zenith_AnimSet binds BS_Zenith_DashSwing"), AnimSet->DashSwingBlendSpace.Get());
+		TestTrue(TEXT("DA_Zenith_AnimSet holds Pickup_L/R and SpawnIntro EventMontages"), AnimSet->GetEventMontageCount() >= 3);
 		Anim->AnimSet = AnimSet;
+
+		// Verify Distance curve baking & binary-search Distance Matching on Stop sequences
+		if (const UAnimSequence* RollerStop = AnimSet->FindClip(TEXT("wap_IDO_dash_roller_ed")))
+		{
+			const float TAtZero = UWanzerAnimInstance::EvaluateSequenceTimeByDistance(RollerStop, 0.0f);
+			const float TAtMax = UWanzerAnimInstance::EvaluateSequenceTimeByDistance(RollerStop, 9999.0f);
+			const float TAtMid = UWanzerAnimInstance::EvaluateSequenceTimeByDistance(RollerStop, 120.0f);
+			TestEqual(TEXT("Distance curve at huge distance starts at 0s"), TAtMax, 0.0f);
+			TestTrue(TEXT("Distance curve mid-stop maps strictly inside (0, PlayLen)"), TAtMid > 0.05f && TAtMid < RollerStop->GetPlayLength() - 0.05f);
+			TestTrue(TEXT("Distance curve at 0 cm reaches PlayLen"), FMath::IsNearlyEqual(TAtZero, RollerStop->GetPlayLength(), 0.05f));
+		}
 	}
+
+	// Verify closed-form CharacterMovement braking distance integration
+	const float StopDistZeroFriction = UWanzerAnimInstance::ComputePredictedStopDistanceCm(100.0f, 500.0f, 0.0f);
+	TestTrue(TEXT("Zero-friction stop distance == v^2 / (2*B) == 10 cm"), FMath::IsNearlyEqual(StopDistZeroFriction, 10.0f, 0.05f));
+	const float StopDistWithFriction = UWanzerAnimInstance::ComputePredictedStopDistanceCm(12.0f, 13.0f, 1.6f);
+	TestTrue(TEXT("Friction reduces stopping distance smoothly"), StopDistWithFriction > 1.0f && StopDistWithFriction < (12.0f * 12.0f) / (2.0f * 13.0f));
 
 	// 1) Pure angle & clip selection helpers
 	TestEqual(TEXT("Turn 30R -> walk_turn0_R"), UWanzerAnimInstance::SelectTurnClipName(30.0f), FName(TEXT("wap_IDO_walk_turn0_R")));
