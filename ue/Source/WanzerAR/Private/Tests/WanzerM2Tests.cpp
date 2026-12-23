@@ -1,6 +1,7 @@
 #include "Misc/AutomationTest.h"
 #include "Tests/AutomationCommon.h"
 #include "Animation/AnimComposite.h"
+#include "Animation/AnimMontage.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "AR/WanzerInputConfigDataAsset.h"
 #include "Mech/WanzerAnimInstance.h"
@@ -66,6 +67,21 @@ bool FWanzerM2Locomotion40ClipTest::RunTest(const FString& Parameters)
 			TestEqual(TEXT("Distance curve at huge distance starts at 0s"), TAtMax, 0.0f);
 			TestTrue(TEXT("Distance curve mid-stop maps strictly inside skid window (0, 0.55s)"), TAtMid > 0.05f && TAtMid < 0.52f);
 			TestTrue(TEXT("Distance curve at 0 cm stops at skid-end ~0.55s (preserves stand-up recovery)"), FMath::IsNearlyEqual(TAtZero, 0.55f, 0.06f));
+		}
+
+		// Verify trimmed Jet Evade Step Montages & baked C1-smooth HLK RootStepFwd/RootStepRight curves
+		if (const UAnimMontage* StepL = AnimSet->FindEventMontage(TEXT("Step_L")))
+		{
+			const float StepLen = StepL->GetPlayLength();
+			TestTrue(FString::Printf(TEXT("AM_Zenith_Step_L trimmed length (%.2fs) skips static f=11..24 hold"), StepLen), StepLen > 1.90f && StepLen < 2.15f);
+			const FVector2D OffStart = Anim->EvaluateEvadeStepRootOffsetCm(EWanzerStepDirection::Left, 0.0f);
+			const FVector2D OffSkidEnd = Anim->EvaluateEvadeStepRootOffsetCm(EWanzerStepDirection::Left, 1.567f);
+			const FVector2D OffEnd = Anim->EvaluateEvadeStepRootOffsetCm(EWanzerStepDirection::Left, StepLen);
+			TestTrue(TEXT("Step_L RootStep starts at (0,0)"), OffStart.Size() < 1.0f);
+			TestTrue(FString::Printf(TEXT("Step_L RootStep reaches ~-1265 cm Left (got %.1f)"), OffEnd.Y), OffEnd.Y < -1150.0f && OffEnd.Y > -1400.0f);
+			TestTrue(FString::Printf(TEXT("Step_L RootStep net Forward returns to ~0 cm (got %.1f)"), OffEnd.X), FMath::Abs(OffEnd.X) < 10.0f);
+			TestTrue(TEXT("Step_L stand-up preserves exact +50..+110 cm outer-foot pin re-centering"),
+				(OffEnd.X - OffSkidEnd.X) > 70.0f && (OffSkidEnd.Y - OffEnd.Y) > 45.0f);
 		}
 	}
 
@@ -672,6 +688,88 @@ bool FWanzerM2CharacterTurnPivotTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Mid-Dash 120 deg sharp turn triggered DashStop roller hockey-stop brake"), bDashSharpSawStop);
 	TestTrue(TEXT("Mid-Dash hockey-stop kept ActorForward aligned with braking velocity (zero backward spin)"), bDashSharpNoBackwardSlide);
 	TestTrue(TEXT("Mid-Dash 120 deg sharp turn pivoted via zero-slide BS_Zenith_WalkTurn after braking"), bDashSharpPivoted);
+
+	// 9) Stationary Shift+Q (Jet Evade Left): curve-locked 2D MoveSmooth displacement (~1.36 H = ~31.6 cm at Tabletop),
+	//    zero Actor Yaw spin, and clean return to Idle (wap_IDO_wait_lp).
+	Wanzer->StopNavigation();
+	if (UCharacterMovementComponent* MoveComp = Wanzer->GetCharacterMovement())
+	{
+		MoveComp->StopMovementImmediately();
+	}
+	Wanzer->SetActorLocation(FVector(0.0, 0.0, 12.0), false, nullptr, ETeleportType::TeleportPhysics);
+	Wanzer->SetActorRotation(FRotator(0.0, 0.0, 0.0));
+	Wanzer->SetDashing(true);
+	for (int32 Step = 0; Step < 8; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	const FVector StepStartLoc = Wanzer->GetActorLocation();
+	const float StepStartYaw = Wanzer->GetActorRotation().Yaw;
+	Wanzer->TriggerMicroStep(EWanzerStepDirection::Left);
+	float MaxStepYawDrift = 0.0f;
+	for (int32 Step = 0; Step < 40; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+		MaxStepYawDrift = FMath::Max(MaxStepYawDrift, FMath::Abs(FMath::UnwindDegrees(Wanzer->GetActorRotation().Yaw - StepStartYaw)));
+	}
+	const FVector StepDelta = Wanzer->GetActorLocation() - StepStartLoc;
+	TestTrue(
+		FString::Printf(TEXT("Stationary Shift+Q moved ~31.6 cm Left (-Y, got %.1f cm)"), StepDelta.Y),
+		StepDelta.Y < -26.0 && StepDelta.Y > -38.0);
+	TestTrue(
+		FString::Printf(TEXT("Stationary Shift+Q returned to ~0 cm net Forward (got %.1f cm)"), StepDelta.X),
+		FMath::Abs(StepDelta.X) < 3.0);
+	TestTrue(
+		FString::Printf(TEXT("Stationary Shift+Q kept Actor Yaw locked (max drift=%.2f deg)"), MaxStepYawDrift),
+		MaxStepYawDrift < 0.5f);
+	TestFalse(TEXT("Stationary Shift+Q completed cleanly"), Wanzer->IsEvadeStepActive());
+
+	// 10) Chained Shift+Q -> mid-boost Shift+E juke: buffers during boost/skid and executes both evades back-to-back
+	const FVector JukeStartLoc = Wanzer->GetActorLocation();
+	Wanzer->TriggerMicroStep(EWanzerStepDirection::Left);
+	for (int32 Step = 0; Step < 8; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f); // t=0.40s (mid-boost/skid -> Shift+E must buffer!)
+	}
+	const double MidJukeY = Wanzer->GetActorLocation().Y - JukeStartLoc.Y;
+	Wanzer->TriggerMicroStep(EWanzerStepDirection::Right);
+	for (int32 Step = 0; Step < 60; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	const double FinalJukeY = Wanzer->GetActorLocation().Y - JukeStartLoc.Y;
+	TestTrue(FString::Printf(TEXT("Chained Q->E juke first moved Left (mid dY=%.1f cm)"), MidJukeY), MidJukeY < -10.0);
+	TestTrue(
+		FString::Printf(TEXT("Chained Q->E juke buffered and executed Right evade back near start (final dY=%.1f cm)"), FinalJukeY),
+		FMath::Abs(FinalJukeY) < 8.0);
+
+	// 11) Mid-Dash Shift+Q diagonal rocket juke: preserves smooth forward carry momentum, no Yaw spin,
+	//     and settles cleanly into Idle (never stuck in DashStop!)
+	Wanzer->SetActorLocation(FVector(0.0, 0.0, 12.0), false, nullptr, ETeleportType::TeleportPhysics);
+	Wanzer->SetActorRotation(FRotator(0.0, 0.0, 0.0));
+	Wanzer->SetDashing(true);
+	Wanzer->NavigateToWorldLocation(FVector(300.0, 0.0, 12.0));
+	for (int32 Step = 0; Step < 20; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f); // accelerate into full DashLoop forward along +X
+	}
+	const FVector MidDashJukeStart = Wanzer->GetActorLocation();
+	Wanzer->TriggerMicroStep(EWanzerStepDirection::Left);
+	for (int32 Step = 0; Step < 40; ++Step)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	const FVector MidDashJukeDelta = Wanzer->GetActorLocation() - MidDashJukeStart;
+	TestTrue(
+		FString::Printf(TEXT("Mid-Dash Shift+Q carried smooth forward momentum (+X=%.1f cm > 0.5 cm)"), MidDashJukeDelta.X),
+		MidDashJukeDelta.X > 0.5);
+	TestTrue(
+		FString::Printf(TEXT("Mid-Dash Shift+Q evaded cleanly Left (-Y=%.1f cm)"), MidDashJukeDelta.Y),
+		MidDashJukeDelta.Y < -25.0);
+	if (Anim)
+	{
+		TestEqual(TEXT("Mid-Dash Shift+Q settled cleanly to Idle (not stuck in DashStop)"), Anim->GetCurrentPhase(), EWanzerAnimPhase::Idle);
+	}
 
 	WorldWrapper.DestroyTestWorld(false);
 	return true;

@@ -106,6 +106,95 @@ bool UWanzerAnimSetDataAsset::ConfigureChainedMontage(
 #endif
 }
 
+bool UWanzerAnimSetDataAsset::ConfigureTrimmedMontage(
+	UAnimMontage* Montage,
+	FName SlotName,
+	const TArray<UAnimSequence*>& Sequences,
+	const TArray<float>& StartTimes,
+	const TArray<float>& EndTimes,
+	const TArray<FName>& SectionNames,
+	float BlendInTime,
+	float BlendOutTime)
+{
+#if WITH_EDITOR
+	if (!Montage || Sequences.Num() == 0)
+	{
+		return false;
+	}
+
+	Montage->Modify();
+	Montage->SlotAnimTracks.Reset();
+	Montage->CompositeSections.Reset();
+
+	FSlotAnimationTrack& Track = Montage->SlotAnimTracks.AddDefaulted_GetRef();
+	Track.SlotName = SlotName;
+
+	float CursorPos = 0.0f;
+	for (int32 Idx = 0; Idx < Sequences.Num(); ++Idx)
+	{
+		UAnimSequence* Seq = Sequences[Idx];
+		if (!Seq)
+		{
+			continue;
+		}
+		const float SeqLen = FMath::Max(Seq->GetPlayLength(), 0.05f);
+		const float SegStart = StartTimes.IsValidIndex(Idx) ? FMath::Clamp(StartTimes[Idx], 0.0f, SeqLen - 0.05f) : 0.0f;
+		const float SegEnd = EndTimes.IsValidIndex(Idx) ? FMath::Clamp(EndTimes[Idx], SegStart + 0.05f, SeqLen) : SeqLen;
+		const float SegLen = SegEnd - SegStart;
+
+		FAnimSegment Seg;
+		Seg.SetAnimReference(Seq, true);
+		Seg.StartPos = CursorPos;
+		Seg.AnimStartTime = SegStart;
+		Seg.AnimEndTime = SegEnd;
+		Seg.AnimPlayRate = 1.0f;
+		Seg.LoopingCount = 1;
+		Track.AnimTrack.AnimSegments.Add(Seg);
+
+		if (Idx == 0 || SectionNames.IsValidIndex(Idx))
+		{
+			const FName SecName = SectionNames.IsValidIndex(Idx)
+				? SectionNames[Idx]
+				: FName(TEXT("Default"));
+			const int32 SecIdx = Montage->AddAnimCompositeSection(SecName, CursorPos);
+			if (SecIdx != INDEX_NONE && SecIdx > 0 && Montage->CompositeSections.IsValidIndex(SecIdx - 1))
+			{
+				Montage->CompositeSections[SecIdx - 1].NextSectionName = SecName;
+			}
+		}
+
+		CursorPos += SegLen;
+	}
+
+	if (Track.AnimTrack.AnimSegments.Num() == 0)
+	{
+		return false;
+	}
+
+	if (Montage->CompositeSections.Num() > 0)
+	{
+		Montage->CompositeSections.Last().NextSectionName = NAME_None;
+	}
+
+	const FFrameRate TargetRate = Montage->GetSamplingFrameRate();
+	const int32 TotalFrames = FMath::Max(TargetRate.AsFrameNumber(FMath::Max(CursorPos, 0.05f)).Value, 1);
+	Montage->GetController().OpenBracket(FText::FromString(TEXT("ConfigureTrimmedMontage")), false);
+	Montage->GetController().SetFrameRate(TargetRate, false);
+	Montage->GetController().SetNumberOfFrames(FFrameNumber(TotalFrames), false);
+	Montage->GetController().CloseBracket(false);
+	Montage->BlendIn.SetBlendTime(BlendInTime);
+	Montage->BlendOut.SetBlendTime(BlendOutTime);
+	Montage->BlendModeIn = EMontageBlendMode::Inertialization;
+	Montage->BlendModeOut = EMontageBlendMode::Inertialization;
+	Montage->bEnableAutoBlendOut = true;
+	Montage->PostEditChange();
+	Montage->MarkPackageDirty();
+	return true;
+#else
+	return false;
+#endif
+}
+
 bool UWanzerAnimSetDataAsset::ConfigureAnimComposite(
 	UAnimComposite* Composite,
 	const TArray<UAnimSequence*>& Sequences)

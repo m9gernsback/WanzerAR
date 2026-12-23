@@ -214,6 +214,62 @@ float UWanzerAnimInstance::GetActiveTurnClipDurationSec() const
 	return FMath::Max(ActiveTurnClipDurationSec, 0.2f);
 }
 
+static FName GetEvadeStepEventName(EWanzerStepDirection Direction)
+{
+	switch (Direction)
+	{
+	case EWanzerStepDirection::Forward:  return TEXT("Step_F");
+	case EWanzerStepDirection::Backward: return TEXT("Step_B");
+	case EWanzerStepDirection::Left:     return TEXT("Step_L");
+	case EWanzerStepDirection::Right:    return TEXT("Step_R");
+	}
+	return TEXT("Step_F");
+}
+
+float UWanzerAnimInstance::GetEvadeStepDurationSec(EWanzerStepDirection Direction) const
+{
+	if (AnimSet)
+	{
+		if (const UAnimMontage* Montage = AnimSet->FindEventMontage(GetEvadeStepEventName(Direction)))
+		{
+			return FMath::Max(Montage->GetPlayLength(), 0.2f);
+		}
+	}
+	return 2.033f;
+}
+
+FVector2D UWanzerAnimInstance::EvaluateEvadeStepRootOffsetCm(EWanzerStepDirection Direction, float MontageTimeSec) const
+{
+	if (AnimSet)
+	{
+		if (const UAnimMontage* Montage = AnimSet->FindEventMontage(GetEvadeStepEventName(Direction)))
+		{
+			const float PlayLen = FMath::Max(Montage->GetPlayLength(), 0.1f);
+			const float ClampedT = FMath::Clamp(MontageTimeSec, 0.0f, PlayLen);
+			const float EndFwd = Montage->EvaluateCurveData(TEXT("RootStepFwd"), FAnimExtractContext(static_cast<double>(PlayLen), false));
+			const float EndRight = Montage->EvaluateCurveData(TEXT("RootStepRight"), FAnimExtractContext(static_cast<double>(PlayLen), false));
+			if (FMath::Abs(EndFwd) > 1.0f || FMath::Abs(EndRight) > 1.0f)
+			{
+				const float Fwd = Montage->EvaluateCurveData(TEXT("RootStepFwd"), FAnimExtractContext(static_cast<double>(ClampedT), false));
+				const float Right = Montage->EvaluateCurveData(TEXT("RootStepRight"), FAnimExtractContext(static_cast<double>(ClampedT), false));
+				return FVector2D(Fwd, Right);
+			}
+		}
+	}
+
+	// Analytical smooth jet-evade fallback (1250 cm = ~1.34 H over 0..1.55s) when AnimSet curves are unavailable
+	const float U = FMath::Clamp(MontageTimeSec / 1.55f, 0.0f, 1.0f);
+	const float DistCm = 1250.0f * (U * U * (3.0f - 2.0f * U));
+	switch (Direction)
+	{
+	case EWanzerStepDirection::Forward:  return FVector2D(DistCm, 0.0f);
+	case EWanzerStepDirection::Backward: return FVector2D(-DistCm, 0.0f);
+	case EWanzerStepDirection::Left:     return FVector2D(0.0f, -DistCm);
+	case EWanzerStepDirection::Right:    return FVector2D(0.0f, DistCm);
+	}
+	return FVector2D::ZeroVector;
+}
+
 float UWanzerAnimInstance::EvaluateActiveTurnYawAtTimeDeg(float AnimTimeSec) const
 {
 	const FName CurveClipName = bUseTurnBlendSpace
@@ -425,21 +481,54 @@ void UWanzerAnimInstance::SetSitPose(bool bEnableSit)
 	}
 }
 
-void UWanzerAnimInstance::TriggerMicroStep(EWanzerStepDirection Direction)
+void UWanzerAnimInstance::TriggerMicroStep(EWanzerStepDirection Direction, float InPlayRate)
 {
 	bWantsSitPose = false;
+	const float SafePlayRate = FMath::Clamp(InPlayRate, 0.5f, 2.5f);
 	FName Clip = TEXT("wap_IDO_step_F");
-	FName EventName = TEXT("Step_F");
+	const FName EventName = GetEvadeStepEventName(Direction);
 	switch (Direction)
 	{
-	case EWanzerStepDirection::Forward:  Clip = TEXT("wap_IDO_step_F"); EventName = TEXT("Step_F"); break;
-	case EWanzerStepDirection::Backward: Clip = TEXT("wap_IDO_step_B"); EventName = TEXT("Step_B"); break;
-	case EWanzerStepDirection::Left:     Clip = TEXT("wap_IDO_step_L"); EventName = TEXT("Step_L"); break;
-	case EWanzerStepDirection::Right:    Clip = TEXT("wap_IDO_step_R"); EventName = TEXT("Step_R"); break;
+	case EWanzerStepDirection::Forward:  Clip = TEXT("wap_IDO_step_F"); break;
+	case EWanzerStepDirection::Backward: Clip = TEXT("wap_IDO_step_B"); break;
+	case EWanzerStepDirection::Left:     Clip = TEXT("wap_IDO_step_L"); break;
+	case EWanzerStepDirection::Right:    Clip = TEXT("wap_IDO_step_R"); break;
 	}
 	bPendingTurnInPlace = false;
-	TryPlayEventMontage(EventName, 1.25f);
-	EnterPhase(EWanzerAnimPhase::MicroStep, Clip, 1.25f, false);
+	// Ensure underlying LocomotionSM settles cleanly from Cycle/Stop -> Idle(Stand) in 1 frame
+	// beneath the FullBody Montage so blend-out never flashes a stale DashStop crouch pose.
+	bStopAnimFinished = true;
+	bWantsDashBrake = false;
+	bInDashPreEnd = false;
+	bHasMoveInput = false;
+	bIsMoving = false;
+	PeakDashSpeedRatio = 0.0f;
+
+	TryPlayEventMontage(EventName, SafePlayRate);
+	EnterPhase(EWanzerAnimPhase::MicroStep, Clip, SafePlayRate, false);
+	PhaseDurationSec = GetEvadeStepDurationSec(Direction);
+}
+
+void UWanzerAnimInstance::FinishMicroStep(float BlendOutSec)
+{
+	if (ActiveEventMontage &&
+		(ActiveEventName == TEXT("Step_F") || ActiveEventName == TEXT("Step_B") ||
+		 ActiveEventName == TEXT("Step_L") || ActiveEventName == TEXT("Step_R")))
+	{
+		if (Montage_IsPlaying(ActiveEventMontage))
+		{
+			Montage_Stop(FMath::Max(BlendOutSec, 0.0f), ActiveEventMontage);
+		}
+		ActiveEventMontage = nullptr;
+		ActiveEventName = NAME_None;
+	}
+	if (CurrentPhase == EWanzerAnimPhase::MicroStep)
+	{
+		EnterPhase(
+			bWantsSitPose ? EWanzerAnimPhase::SitIdle : EWanzerAnimPhase::Idle,
+			bWantsSitPose ? TEXT("wap_IDO_wait_sit_lp") : TEXT("wap_IDO_wait_lp"),
+			1.0f, false);
+	}
 }
 
 void UWanzerAnimInstance::TriggerTurnInPlace(float DeltaYawDeg, float InPlayRate)
@@ -586,10 +675,10 @@ void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 		CurrentPhase == EWanzerAnimPhase::MicroStep ||
 		CurrentPhase == EWanzerAnimPhase::TurnInPlace)
 	{
-		const bool bKeepTurnHolding = (CurrentPhase == EWanzerAnimPhase::TurnInPlace) && bInHoldMoveForTurn;
+		const bool bKeepActionHolding = (CurrentPhase == EWanzerAnimPhase::TurnInPlace || CurrentPhase == EWanzerAnimPhase::MicroStep) && bInHoldMoveForTurn;
 		const bool bCanPreempt = (CurrentPhase == EWanzerAnimPhase::TurnInPlace || CurrentPhase == EWanzerAnimPhase::MicroStep)
 			&& bShouldDriveMove && !bInHoldMoveForTurn;
-		if ((!bPhaseFinished || bKeepTurnHolding) && !bCanPreempt)
+		if ((!bPhaseFinished || bKeepActionHolding) && !bCanPreempt)
 		{
 			return;
 		}

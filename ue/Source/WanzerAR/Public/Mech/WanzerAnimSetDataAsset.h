@@ -90,6 +90,18 @@ public:
 		float BlendInTime = 0.15f,
 		float BlendOutTime = 0.20f);
 
+	/** Editor utility to assemble a trimmed multi-segment AnimMontage (e.g. skipping static mid-hover holds). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet")
+	static bool ConfigureTrimmedMontage(
+		UAnimMontage* Montage,
+		FName SlotName,
+		const TArray<UAnimSequence*>& Sequences,
+		const TArray<float>& StartTimes,
+		const TArray<float>& EndTimes,
+		const TArray<FName>& SectionNames,
+		float BlendInTime = 0.10f,
+		float BlendOutTime = 0.16f);
+
 	/** Editor utility to concatenate alternating stride clips (e.g. f1_L + f1_R) into one looping UAnimComposite. */
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet")
 	static bool ConfigureAnimComposite(

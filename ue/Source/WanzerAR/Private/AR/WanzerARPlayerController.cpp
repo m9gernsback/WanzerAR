@@ -153,7 +153,13 @@ void AWanzerARPlayerController::SetupInputComponent()
 	// Locomotion action shortcuts (1D Axis + Chorded TurnInPlace, zero IsInputKeyDown hacks)
 	BindStarted(InputConfig->IA_ToggleSit,         &AWanzerARPlayerController::OnToggleSit);
 	BindStarted(InputConfig->IA_Pickup,            &AWanzerARPlayerController::OnTriggerPickup);
-	BindStarted(InputConfig->IA_MicroStepLateral,  &AWanzerARPlayerController::OnMicroStepLateral);
+	if (InputConfig->IA_MicroStepLateral)
+	{
+		// Edge-sign tracking on Triggered catches rapid overlapping Q->E jukes while suppressing hold-repeat spam
+		EnhancedInput->BindAction(InputConfig->IA_MicroStepLateral, ETriggerEvent::Triggered, this, &AWanzerARPlayerController::OnMicroStepLateral);
+		EnhancedInput->BindAction(InputConfig->IA_MicroStepLateral, ETriggerEvent::Completed, this, &AWanzerARPlayerController::OnMicroStepLateralCompleted);
+		EnhancedInput->BindAction(InputConfig->IA_MicroStepLateral, ETriggerEvent::Canceled, this, &AWanzerARPlayerController::OnMicroStepLateralCompleted);
+	}
 	BindStarted(InputConfig->IA_TurnInPlace,       &AWanzerARPlayerController::OnTurnInPlace);
 
 	// AR Sandbox & Debug actions
@@ -447,12 +453,27 @@ void AWanzerARPlayerController::OnTriggerPickup(const FInputActionValue&)
 void AWanzerARPlayerController::OnMicroStepLateral(const FInputActionValue& Value)
 {
 	const float Axis = Value.Get<float>();
+	const int32 Sign = (Axis > 0.25f) ? 1 : ((Axis < -0.25f) ? -1 : 0);
+	if (Sign == LastMicroStepAxisSign)
+	{
+		return;
+	}
+	LastMicroStepAxisSign = Sign;
+	if (Sign == 0)
+	{
+		return;
+	}
 	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
 	{
-		const bool bRight = Axis >= 0.0f;
+		const bool bRight = Sign > 0;
 		Wanzer->TriggerMicroStep(bRight ? EWanzerStepDirection::Right : EWanzerStepDirection::Left);
-		ShowToast(bRight ? TEXT("Action: Jet Evade Right (wap_IDO_step_R)") : TEXT("Action: Jet Evade Left (wap_IDO_step_L)"));
+		ShowToast(bRight ? TEXT("Action: Jet Evade Right (AM_Zenith_Step_R)") : TEXT("Action: Jet Evade Left (AM_Zenith_Step_L)"));
 	}
+}
+
+void AWanzerARPlayerController::OnMicroStepLateralCompleted(const FInputActionValue&)
+{
+	LastMicroStepAxisSign = 0;
 }
 
 void AWanzerARPlayerController::OnTurnInPlace(const FInputActionValue& Value)

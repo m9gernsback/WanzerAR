@@ -103,6 +103,18 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation", meta = (BlueprintThreadSafe))
 	float GetActiveTurnClipDurationSec() const;
 
+	/** Duration (in montage seconds) of the trimmed 4-way Jet Evade Step montage (AM_Zenith_Step_F/B/L/R). */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation", meta = (BlueprintThreadSafe))
+	float GetEvadeStepDurationSec(EWanzerStepDirection Direction) const;
+
+	/**
+	 * Evaluates the baked 2D HLK root-motion curves ("RootStepFwd", "RootStepRight" in native 1:1 cm)
+	 * on AM_Zenith_Step_F/B/L/R at MontageTimeSec (in montage seconds).
+	 * Guarantees exact frame-locked capsule travel & zero planted-foot slide on crouch launch and stand-up.
+	 */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation", meta = (BlueprintThreadSafe))
+	FVector2D EvaluateEvadeStepRootOffsetCm(EWanzerStepDirection Direction, float MontageTimeSec) const;
+
 	/**
 	 * Pure signed movement direction in [-180, 180] deg relative to Actor forward (+X).
 	 * Positive = moving right (+Y in UE LH), Negative = moving left (-Y).
@@ -155,7 +167,11 @@ public:
 	void SetSitPose(bool bEnableSit);
 
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
-	void TriggerMicroStep(EWanzerStepDirection Direction);
+	void TriggerMicroStep(EWanzerStepDirection Direction, float InPlayRate = 1.50f);
+
+	/** Cleanly blends out an active Jet Evade Step montage (e.g. on early recovery cancel into navigation). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
+	void FinishMicroStep(float BlendOutSec = 0.14f);
 
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
 	void TriggerTurnInPlace(float DeltaYawDeg, float InPlayRate = 1.25f);

@@ -104,9 +104,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Locomotion")
 	float GetPendingTurnDeltaYawDeg() const { return PendingTurnDeltaYawDeg; }
 
-	/** True while holding forward translation briefly during braking/pivoting for a Turn-to-Move or standalone TurnInPlace. */
+	/** True while holding forward translation briefly during braking/pivoting for a Turn-to-Move, standalone TurnInPlace, or Jet Evade Step. */
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Locomotion")
-	bool IsHoldingMoveForTurn() const { return bCurveTurnActive || bTurningBeforeMove || bBrakingForTurn; }
+	bool IsHoldingMoveForTurn() const { return bCurveTurnActive || bTurningBeforeMove || bBrakingForTurn || bEvadeStepActive; }
+
+	/** True while executing a curve-driven 4-way Jet Evade Step (Shift + Q/E). */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Locomotion")
+	bool IsEvadeStepActive() const { return bEvadeStepActive; }
 
 	/** Signed upcoming turn angle (deg) while braking for a sharp Dash reversal so hockey-stop leans toward the turn side. */
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Locomotion")
@@ -183,6 +187,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
 	float BrakeToTurnWhileDashingDeg = 55.0f;
 
+	/** Playback speed for trimmed 2.03s Jet Evade Step montages (1.50x -> ~1.35s total, ~0.85s active boost+skid). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float EvadeStepDefaultPlayRate = 1.50f;
+
+	/** Montage time (s) after roller skid settles where buffered Shift+Q/E chains or Nav clicks cancel stand-up smoothly. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float EvadeStepCancelWindowSec = 1.28f;
+
+	/** Fraction of pre-existing horizontal velocity carried into a mid-dash Jet Evade (decays smoothly for diagonal jukes). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")
+	float EvadeCarryMomentumRatio = 0.50f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Scale")
 	EWanzerScalePreset InitialScalePreset = EWanzerScalePreset::Tabletop;
 
@@ -241,14 +257,24 @@ protected:
 	/** Queued manual/split turn delta (deg) executed seamlessly via IdleSM ping-pong once current foot step plants. */
 	float QueuedTurnDeltaYawDeg = 0.0f;
 
-	/** Smooth H-normalized jet-boost velocity burst for authentic LEFT ALIVE wap_IDO_step_F/B/L/R evade. */
-	FVector EvadeStepWorldDir = FVector::ZeroVector;
-	float EvadeStepElapsedSec = 0.0f;
-	float EvadeStepDurationSec = 0.0f;
-	float EvadeStepPeakSpeedCmPerSec = 0.0f;
+	/** Curve-locked 2D Jet Evade Step state (Shift+Q/E) synced 1:1 with baked HLK RootStepFwd/RootStepRight curves. */
+	bool bEvadeStepActive = false;
+	EWanzerStepDirection EvadeStepDirection = EWanzerStepDirection::Left;
+	uint64 EvadeStepStartTickCount = TNumericLimits<uint64>::Max();
+	FVector EvadeStepForward = FVector::ForwardVector;
+	FVector EvadeStepRight = FVector::RightVector;
+	FVector EvadeStepCarryVelocity = FVector::ZeroVector;
+	FVector2D EvadeStepPrevCurveOffsetCm = FVector2D::ZeroVector;
+	float EvadeStepAnimTimeSec = 0.0f;
+	float EvadeStepEndAnimTimeSec = 2.033f;
+	float EvadeStepPlayRate = 1.50f;
+	bool bHasQueuedEvadeStep = false;
+	EWanzerStepDirection QueuedEvadeStepDirection = EWanzerStepDirection::Left;
 
 	void BeginCurveDrivenTurn(float DeltaYawDeg, bool bFastChain = false, bool bQueueSplitRemainder = true);
 	bool StepCurveDrivenTurn(float DeltaSeconds);
-	void UpdateEvadeStepImpulse(float DeltaSeconds);
+	void BeginCurveDrivenEvadeStep(EWanzerStepDirection Direction);
+	bool StepCurveDrivenEvadeStep(float DeltaSeconds);
+	void FinishEvadeStep(bool bEarlyCancel);
 	bool QueryPathOnNavMesh(const FVector& TargetWorldCm, bool bAllowDirectFallback);
 };

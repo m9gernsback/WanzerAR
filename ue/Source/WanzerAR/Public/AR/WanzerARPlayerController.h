@@ -106,6 +106,7 @@ protected:
 	void OnToggleSit(const FInputActionValue& Value);
 	void OnTriggerPickup(const FInputActionValue& Value);
 	void OnMicroStepLateral(const FInputActionValue& Value);
+	void OnMicroStepLateralCompleted(const FInputActionValue& Value);
 	void OnTurnInPlace(const FInputActionValue& Value);
 	void OnConnectBrainAction(const FInputActionValue& Value);
 	void OnToggleCommandInputAction(const FInputActionValue& Value);
@@ -119,4 +120,5 @@ protected:
 	void OnSendDemoCommandF2(const FInputActionValue& Value);
 
 	bool bSitToggleState = false;
+	int32 LastMicroStepAxisSign = 0;
 };

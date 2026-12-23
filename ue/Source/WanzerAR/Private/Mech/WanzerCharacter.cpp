@@ -166,40 +166,28 @@ void AWanzerCharacter::SetSitPose(bool bEnableSit)
 
 void AWanzerCharacter::TriggerMicroStep(EWanzerStepDirection Direction)
 {
-	if (HasActiveNavigationPath())
+	if (HasActiveNavigationPath() || bHasPendingNavTarget)
 	{
 		StopNavigation();
 	}
-	bCurveTurnActive = false;
-	bTurningBeforeMove = false;
-	bBrakingForTurn = false;
-	CurveTurnAnimTimeSec = 0.0f;
-	QueuedTurnDeltaYawDeg = 0.0f;
 
-	FVector Dir = GetActorForwardVector();
-	switch (Direction)
+	// Input buffering + recovery cancel window:
+	// - During active rocket boost & hard roller skid (< EvadeStepCancelWindowSec), buffer the next Shift+Q/E
+	//   so rapid jukes chain cleanly the moment the skid settles without mid-thrust snapping.
+	// - Once inside the stand-up recovery tail (>= EvadeStepCancelWindowSec), chain immediately with Inertialization.
+	if (bEvadeStepActive)
 	{
-	case EWanzerStepDirection::Forward:  Dir = GetActorForwardVector(); break;
-	case EWanzerStepDirection::Backward: Dir = -GetActorForwardVector(); break;
-	case EWanzerStepDirection::Left:     Dir = -GetActorRightVector(); break;
-	case EWanzerStepDirection::Right:    Dir = GetActorRightVector(); break;
-	}
-	Dir.Z = 0.0;
-	if (Dir.Normalize())
-	{
-		// Authentic LEFT ALIVE wap_IDO_step_* is a 4-way jet evade step (~1.2H displacement over 0.55s)
-		EvadeStepWorldDir = Dir;
-		EvadeStepElapsedSec = 0.0f;
-		EvadeStepDurationSec = 0.55f;
-		const float TargetDistCm = CurrentMetrics.EffectiveHeightCm * 1.20f;
-		EvadeStepPeakSpeedCmPerSec = (2.0f * TargetDistCm) / EvadeStepDurationSec;
+		if (EvadeStepAnimTimeSec < EvadeStepCancelWindowSec)
+		{
+			bHasQueuedEvadeStep = true;
+			QueuedEvadeStepDirection = Direction;
+			return;
+		}
+		BeginCurveDrivenEvadeStep(Direction);
+		return;
 	}
 
-	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
-	{
-		AnimInst->FinishTurnInPlace();
-		AnimInst->TriggerMicroStep(Direction);
-	}
+	BeginCurveDrivenEvadeStep(Direction);
 }
 
 void AWanzerCharacter::TriggerTurnInPlace(float DeltaYawDeg)
@@ -215,6 +203,20 @@ void AWanzerCharacter::TriggerTurnInPlace(float DeltaYawDeg)
 		bTurningBeforeMove = false;
 		StuckProgressTimerSec = 0.0f;
 		ConsecutiveReplanCount = 0;
+
+		if (bEvadeStepActive)
+		{
+			if (EvadeStepAnimTimeSec >= EvadeStepCancelWindowSec)
+			{
+				FinishEvadeStep(true);
+				BeginCurveDrivenTurn(NormalizedDelta, false, true);
+			}
+			else
+			{
+				QueuedTurnDeltaYawDeg = FMath::Clamp(QueuedTurnDeltaYawDeg + NormalizedDelta, -180.0f, 180.0f);
+			}
+			return;
+		}
 
 		// Queue additional Q/E presses so the active step finishes planting cleanly (zero mid-air slide),
 		// then seamlessly chains via IdleSM ping-pong (TurnInPlace <-> TurnInPlaceAlt) with reset to t=0.
@@ -280,6 +282,10 @@ EWanzerStance AWanzerCharacter::GetCurrentStance() const
 	if (SkillController && SkillController->HasSkillStanceOverride())
 	{
 		return SkillController->GetSkillStanceOverride();
+	}
+	if (bEvadeStepActive)
+	{
+		return EWanzerStance::Dashing;
 	}
 	const float Speed2D = GetVelocity().Size2D();
 	const float ScaledWalk = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
@@ -362,6 +368,14 @@ bool AWanzerCharacter::NavigateToWorldLocation(const FVector& TargetWorldCm)
 	bWaitingForNavBuild = false;
 	bLastNavigationFailedDueToBlock = false;
 	QueuedTurnDeltaYawDeg = 0.0f;
+	bHasQueuedEvadeStep = false;
+
+	// If Zenith is inside a Jet Evade's stand-up recovery tail, cancel immediately into navigation;
+	// if still mid-boost/skid, let the active evade finish up to EvadeStepCancelWindowSec then hand off.
+	if (bEvadeStepActive && EvadeStepAnimTimeSec >= EvadeStepCancelWindowSec)
+	{
+		FinishEvadeStep(true);
+	}
 
 	// If Zenith is already mid-turn (e.g. Q/E or prior TurnBeforeMove), let the active step plant cleanly
 	// instead of snapping mid-air, then re-align to the new path (applies equally to Walk & Dash).
@@ -589,30 +603,176 @@ bool AWanzerCharacter::StepCurveDrivenTurn(float DeltaSeconds)
 	return false;
 }
 
-void AWanzerCharacter::UpdateEvadeStepImpulse(float DeltaSeconds)
+void AWanzerCharacter::BeginCurveDrivenEvadeStep(EWanzerStepDirection Direction)
 {
-	if (EvadeStepDurationSec <= 0.0f || EvadeStepElapsedSec >= EvadeStepDurationSec)
-	{
-		return;
-	}
-	EvadeStepElapsedSec += DeltaSeconds;
-	const float U = FMath::Clamp(EvadeStepElapsedSec / EvadeStepDurationSec, 0.0f, 1.0f);
-	const float S = FMath::Sin(PI * U);
-	const float Speed = EvadeStepPeakSpeedCmPerSec * (S * S);
+	bCurveTurnActive = false;
+	bTurningBeforeMove = false;
+	bBrakingForTurn = false;
+	BrakingTurnBiasDeg = 0.0f;
+	CurveTurnAnimTimeSec = 0.0f;
+	QueuedTurnDeltaYawDeg = 0.0f;
+	bHasQueuedEvadeStep = false;
+
+	// Preserve a decaying fraction of pre-existing horizontal velocity (e.g. dodging sideways mid-Dash)
+	// so lateral evades curve smoothly into a diagonal rocket juke instead of a jarring 90 deg velocity snap.
+	FVector PreVel2D = FVector::ZeroVector;
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
-		MoveComp->Velocity.X = EvadeStepWorldDir.X * Speed;
-		MoveComp->Velocity.Y = EvadeStepWorldDir.Y * Speed;
+		PreVel2D = FVector(MoveComp->Velocity.X, MoveComp->Velocity.Y, 0.0);
+		// Zero XY velocity so PhysWalking/ApplyVelocityBraking never fights our curve-locked MoveSmooth travel
+		MoveComp->Velocity.X = 0.0;
+		MoveComp->Velocity.Y = 0.0;
 	}
-	if (EvadeStepElapsedSec >= EvadeStepDurationSec)
+	EvadeStepCarryVelocity = PreVel2D * FMath::Clamp(EvadeCarryMomentumRatio, 0.0f, 1.0f);
+
+	FVector Fwd = GetActorForwardVector();
+	Fwd.Z = 0.0;
+	if (!Fwd.Normalize())
 	{
-		EvadeStepDurationSec = 0.0f;
-		EvadeStepElapsedSec = 0.0f;
+		Fwd = FVector::ForwardVector;
 	}
+	FVector Right = GetActorRightVector();
+	Right.Z = 0.0;
+	if (!Right.Normalize())
+	{
+		Right = FVector::RightVector;
+	}
+
+	EvadeStepForward = Fwd;
+	EvadeStepRight = Right;
+	EvadeStepDirection = Direction;
+	bEvadeStepActive = true;
+	EvadeStepStartTickCount = CharacterTickCount;
+	EvadeStepAnimTimeSec = 0.0f;
+	EvadeStepPrevCurveOffsetCm = FVector2D::ZeroVector;
+	EvadeStepPlayRate = FMath::Clamp(EvadeStepDefaultPlayRate, 0.5f, 2.5f);
+
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		AnimInst->FinishTurnInPlace();
+		AnimInst->TriggerMicroStep(Direction, EvadeStepPlayRate);
+		EvadeStepEndAnimTimeSec = FMath::Max(AnimInst->GetEvadeStepDurationSec(Direction) - 0.02f, 0.35f);
+	}
+	else
+	{
+		EvadeStepEndAnimTimeSec = 2.01f;
+	}
+}
+
+void AWanzerCharacter::FinishEvadeStep(bool bEarlyCancel)
+{
+	bEvadeStepActive = false;
+	bHasQueuedEvadeStep = false;
+	EvadeStepAnimTimeSec = 0.0f;
+	EvadeStepPrevCurveOffsetCm = FVector2D::ZeroVector;
+	EvadeStepCarryVelocity = FVector::ZeroVector;
+
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		AnimInst->FinishMicroStep(bEarlyCancel ? 0.14f : 0.10f);
+	}
+}
+
+bool AWanzerCharacter::StepCurveDrivenEvadeStep(float DeltaSeconds)
+{
+	if (!bEvadeStepActive)
+	{
+		return false;
+	}
+
+	UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+	if (MoveComp)
+	{
+		MoveComp->Velocity.X = 0.0;
+		MoveComp->Velocity.Y = 0.0;
+	}
+
+	// Let FullBody Montage enter at t=0.0 on the trigger tick before advancing curve displacement
+	if (CharacterTickCount == EvadeStepStartTickCount)
+	{
+		return true;
+	}
+
+	const float SafeDelta = FMath::Max(DeltaSeconds, 1e-4f);
+	EvadeStepAnimTimeSec = FMath::Min(EvadeStepAnimTimeSec + SafeDelta * EvadeStepPlayRate, EvadeStepEndAnimTimeSec);
+
+	FVector2D CurrCurveOffsetCm = FVector2D::ZeroVector;
+	if (const UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		CurrCurveOffsetCm = AnimInst->EvaluateEvadeStepRootOffsetCm(EvadeStepDirection, EvadeStepAnimTimeSec);
+	}
+	else
+	{
+		const float U = FMath::Clamp(EvadeStepAnimTimeSec / 1.55f, 0.0f, 1.0f);
+		const float DistCm = 1250.0f * (U * U * (3.0f - 2.0f * U));
+		switch (EvadeStepDirection)
+		{
+		case EWanzerStepDirection::Forward:  CurrCurveOffsetCm = FVector2D(DistCm, 0.0f); break;
+		case EWanzerStepDirection::Backward: CurrCurveOffsetCm = FVector2D(-DistCm, 0.0f); break;
+		case EWanzerStepDirection::Left:     CurrCurveOffsetCm = FVector2D(0.0f, -DistCm); break;
+		case EWanzerStepDirection::Right:    CurrCurveOffsetCm = FVector2D(0.0f, DistCm); break;
+		}
+	}
+
+	const FVector2D DeltaLocalCm = (CurrCurveOffsetCm - EvadeStepPrevCurveOffsetCm) * CurrentMetrics.ARScale;
+	EvadeStepPrevCurveOffsetCm = CurrCurveOffsetCm;
+
+	// Decaying forward carry momentum (smoothly vanishes by brake-brace phase)
+	const FVector CarryDeltaCm = EvadeStepCarryVelocity * SafeDelta;
+	EvadeStepCarryVelocity *= FMath::Exp(-SafeDelta / 0.16f);
+	if (EvadeStepCarryVelocity.SizeSquared2D() < 1e-3)
+	{
+		EvadeStepCarryVelocity = FVector::ZeroVector;
+	}
+
+	const FVector WorldDeltaCm =
+		EvadeStepForward * static_cast<double>(DeltaLocalCm.X) +
+		EvadeStepRight * static_cast<double>(DeltaLocalCm.Y) +
+		CarryDeltaCm;
+
+	if (MoveComp && !WorldDeltaCm.IsNearlyZero(1e-5))
+	{
+		// MoveSmooth runs MoveAlongFloor (swept obstacle/wall sliding, ramp adherence, <=0.25H autostep)
+		// without ApplyVelocityBraking distorting the exact HLK root-motion displacement curve.
+		MoveComp->MoveSmooth(WorldDeltaCm / SafeDelta, SafeDelta);
+		MoveComp->Velocity.X = 0.0;
+		MoveComp->Velocity.Y = 0.0;
+	}
+
+	// Recovery cancel window: once the roller brake skid has settled, chain buffered Shift+Q/E
+	// or hand off cleanly to a queued navigation click / turn without waiting for the stand-up tail.
+	if (EvadeStepAnimTimeSec >= EvadeStepCancelWindowSec)
+	{
+		if (bHasQueuedEvadeStep)
+		{
+			const EWanzerStepDirection NextDir = QueuedEvadeStepDirection;
+			bHasQueuedEvadeStep = false;
+			BeginCurveDrivenEvadeStep(NextDir);
+			return true;
+		}
+		if (HasActiveNavigationPath() || bHasPendingNavTarget || FMath::Abs(QueuedTurnDeltaYawDeg) >= 5.0f)
+		{
+			FinishEvadeStep(true);
+			return false;
+		}
+	}
+
+	if (EvadeStepAnimTimeSec >= (EvadeStepEndAnimTimeSec - 1e-4f))
+	{
+		FinishEvadeStep(false);
+		return false;
+	}
+
+	return true;
 }
 
 void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
 {
+	if (bEvadeStepActive)
+	{
+		return;
+	}
+
 	if (bWaitingForNavBuild && bHasPendingNavTarget)
 	{
 		if (UWorld* World = GetWorld())
@@ -792,7 +952,7 @@ void AWanzerCharacter::UpdateNavigationFollow(float DeltaSeconds)
 
 void AWanzerCharacter::UpdateFaceTargetRotation(float DeltaSeconds)
 {
-	if (!bHasFaceTarget)
+	if (!bHasFaceTarget || bEvadeStepActive)
 	{
 		return;
 	}
@@ -852,12 +1012,12 @@ void AWanzerCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	PendingTurnDeltaYawDeg = 0.0f;
-	UpdateEvadeStepImpulse(DeltaSeconds);
+	StepCurveDrivenEvadeStep(DeltaSeconds);
 	UpdateNavigationFollow(DeltaSeconds);
 	UpdateFaceTargetRotation(DeltaSeconds);
 
 	// Step standalone explicit TriggerTurnInPlace (e.g. Q/E keys & queued/split turns) along exact RootYaw curve
-	if (!bHasFaceTarget && !bTurningBeforeMove && !HasActiveNavigationPath())
+	if (!bHasFaceTarget && !bTurningBeforeMove && !bEvadeStepActive && !HasActiveNavigationPath())
 	{
 		const float ScaledWalkSpeed = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
 		if (bBrakingForTurn && !bCurveTurnActive)

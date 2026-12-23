@@ -460,6 +460,162 @@ def build_dash_stop_composites(skeleton: unreal.Skeleton) -> tuple:
     return results[0], results[1]
 
 
+def _load_hlk_step_root_curves() -> dict:
+    """Extract C1-smooth spliced 2D UE root-motion curves (RootStepFwd, RootStepRight in native cm)
+    for IDO_step_L / R / F / B from lossless wap002_anim.json.
+
+    Spliced montage layout (2.033s = 61 frames @ 30fps, zero pop since f=10..24 has <0.2 deg pose delta):
+      - Seg 0: f=0..11  (0.000..0.367s) Crouch lean & thruster ignition (exact 1:1 HLK push-off foot pin)
+      - Seg 1: f=24..74 (0.800..2.467s) Brake brace, roller hockey-stop skid & stand-up recovery
+        (f=34..74 preserves exact 1:1 HLK root shift so outer planted foot stays pinned within 0.3 cm!)
+      - Bridge f=10..34 (t_m=0.333..0.700s): C1 cubic Hermite spanning 620 cm along primary evade axis
+        for ~1.30-1.36 H total displacement (~31 cm at Tabletop scale) with zero velocity discontinuity.
+    """
+    out = {}
+    json_path = next((p for p in HLK_ANIM_JSON_CANDIDATES if os.path.exists(p)), None)
+    if not json_path:
+        return out
+    try:
+        with open(json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        fps = float(data.get("fps", 30.0))
+
+        def hermite(p0: float, v0: float, p1: float, v1: float, u: float, dur: float) -> float:
+            h00 = 2.0 * (u ** 3) - 3.0 * (u ** 2) + 1.0
+            h10 = ((u ** 3) - 2.0 * (u ** 2) + u) * dur
+            h01 = -2.0 * (u ** 3) + 3.0 * (u ** 2)
+            h11 = ((u ** 3) - (u ** 2)) * dur
+            return h00 * p0 + h10 * v0 + h01 * p1 + h11 * v1
+
+        for cl in data.get("clips", []):
+            cname = cl.get("name", "")
+            if cname not in ("IDO_step_F", "IDO_step_B", "IDO_step_L", "IDO_step_R"):
+                continue
+            rtr = next((tr for tr in cl.get("tracks", []) if tr.get("bone") == 0), None)
+            if not rtr:
+                continue
+            km = {int(k[0]): (float(k[5]), float(k[7])) for k in rtr["keys"]}
+            if 0 not in km or 74 not in km:
+                continue
+            x0, z0 = km[0]
+
+            def to_ue_cm(fr: int) -> tuple:
+                x, z = km[fr]
+                # HLK +Z = Forward -> UE +X; HLK +X = Left -> UE -Y (so UE Right = -HLK_X)
+                return ((z - z0) * 100.0, -(x - x0) * 100.0)
+
+            t_a = 10.0 / fps
+            t_b = 21.0 / fps  # 11 + (34 - 24)
+            bridge_dur = t_b - t_a
+
+            p_a = to_ue_cm(10)
+            p_a_prev = to_ue_cm(9)
+            v_a = ((p_a[0] - p_a_prev[0]) * fps, (p_a[1] - p_a_prev[1]) * fps)
+
+            p_b_raw = to_ue_cm(34)
+            p_b_next = to_ue_cm(35)
+            v_b = ((p_b_next[0] - p_b_raw[0]) * fps, (p_b_next[1] - p_b_raw[1]) * fps)
+
+            p_end_raw = to_ue_cm(74)
+            primary_fwd = abs(p_end_raw[0]) > abs(p_end_raw[1])
+            if primary_fwd:
+                sign = 1.0 if p_end_raw[0] >= 0.0 else -1.0
+                p_b_target = (p_a[0] + sign * 620.0, p_b_raw[1])
+            else:
+                sign = 1.0 if p_end_raw[1] >= 0.0 else -1.0
+                p_b_target = (p_b_raw[0], p_a[1] + sign * 620.0)
+
+            offset_after_b = (p_b_target[0] - p_b_raw[0], p_b_target[1] - p_b_raw[1])
+
+            times, fwds, rights = [], [], []
+            for idx in range(62):
+                tm = idx / fps
+                if idx <= 10:
+                    f_val, r_val = to_ue_cm(idx)
+                elif idx < 21:
+                    u = (tm - t_a) / bridge_dur
+                    f_val = hermite(p_a[0], v_a[0], p_b_target[0], v_b[0], u, bridge_dur)
+                    r_val = hermite(p_a[1], v_a[1], p_b_target[1], v_b[1], u, bridge_dur)
+                else:
+                    src_fr = 24 + (idx - 11)
+                    raw_f, raw_r = to_ue_cm(src_fr)
+                    f_val = raw_f + offset_after_b[0]
+                    r_val = raw_r + offset_after_b[1]
+                times.append(tm)
+                fwds.append(f_val)
+                rights.append(r_val)
+            out[f"wap_{cname}"] = (times, fwds, rights)
+    except Exception as exc:
+        unreal.log_warning(f"[M2] Could not read HLK Step root curves from {json_path}: {exc}")
+    return out
+
+
+def create_or_update_evade_step_montage(
+    skeleton: unreal.Skeleton,
+    asset_name: str,
+    clip_name: str,
+    hlk_step_curves: dict,
+) -> unreal.AnimMontage:
+    """Build trimmed, zero-pop Jet Evade Step Montage (skipping static f=11..24 hover hold)
+    and bake exact C1-smooth HLK RootStepFwd / RootStepRight (cm) displacement curves.
+    """
+    asset_path = f"{OUT_DIR}/{asset_name}"
+    seq = unreal.load_asset(f"{ANIM_DIR}/{clip_name}")
+    if seq is None:
+        raise RuntimeError(f"Missing Evade Step source AnimSequence: {clip_name}")
+
+    seq_len = max(unreal.AnimationLibrary.get_sequence_length(seq), 2.40)
+    seg0_end = 11.0 / 30.0   # 0.3667s (end of crouch/launch into identical hover pose)
+    seg1_start = 24.0 / 30.0 # 0.8000s (0.16 deg pose diff from f=11 -> zero pop!)
+
+    if unreal.EditorAssetLibrary.does_asset_exist(asset_path):
+        montage = unreal.load_asset(asset_path)
+    else:
+        factory = unreal.AnimMontageFactory()
+        factory.set_editor_property("target_skeleton", skeleton)
+        factory.set_editor_property("source_animation", seq)
+        montage = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+            asset_name, OUT_DIR, unreal.AnimMontage, factory
+        )
+    if montage is None:
+        raise RuntimeError(f"Failed to create or load {asset_name}")
+
+    ok = unreal.WanzerAnimSetDataAsset.configure_trimmed_montage(
+        montage,
+        unreal.Name("FullBody"),
+        [seq, seq],
+        [0.0, seg1_start],
+        [seg0_end, seq_len],
+        [unreal.Name("Step")],
+        0.08,
+        0.14,
+    )
+    if not ok:
+        raise RuntimeError(f"ConfigureTrimmedMontage failed for {asset_name}")
+
+    if clip_name in hlk_step_curves:
+        times, fwds, rights = hlk_step_curves[clip_name]
+        montage_len = max(unreal.AnimationLibrary.get_sequence_length(montage), 0.1)
+        clamped_times = [min(t, montage_len) for t in times]
+        ok_f = unreal.WanzerAnimSetDataAsset.bake_float_curve(
+            montage, unreal.Name("RootStepFwd"), clamped_times, fwds
+        )
+        ok_r = unreal.WanzerAnimSetDataAsset.bake_float_curve(
+            montage, unreal.Name("RootStepRight"), clamped_times, rights
+        )
+        if not ok_f or not ok_r:
+            raise RuntimeError(f"BakeFloatCurve RootStep failed for {asset_name}")
+        unreal.log(
+            f"[M2] Built trimmed Jet Evade Montage {asset_name} ({montage_len:.2f}s) "
+            f"with baked HLK RootStep curves -> final=({fwds[-1]:+.1f}, {rights[-1]:+.1f}) cm"
+        )
+    else:
+        unreal.log_warning(f"[M2] Built {asset_name} without HLK RootStep curves (source JSON unavailable)")
+
+    unreal.EditorAssetLibrary.save_asset(asset_path, only_if_is_dirty=False)
+    return montage
+
+
 def build_event_montages(skeleton: unreal.Skeleton) -> dict:
     m_pickup_l = create_or_update_montage(
         skeleton,
@@ -485,18 +641,11 @@ def build_event_montages(skeleton: unreal.Skeleton) -> dict:
         0.10,
         0.30,
     )
-    m_step_f = create_or_update_montage(
-        skeleton, "AM_Zenith_Step_F", ["wap_IDO_step_F"], ["Step"], 0.14, 0.18
-    )
-    m_step_b = create_or_update_montage(
-        skeleton, "AM_Zenith_Step_B", ["wap_IDO_step_B"], ["Step"], 0.14, 0.18
-    )
-    m_step_l = create_or_update_montage(
-        skeleton, "AM_Zenith_Step_L", ["wap_IDO_step_L"], ["Step"], 0.14, 0.18
-    )
-    m_step_r = create_or_update_montage(
-        skeleton, "AM_Zenith_Step_R", ["wap_IDO_step_R"], ["Step"], 0.14, 0.18
-    )
+    hlk_step_curves = _load_hlk_step_root_curves()
+    m_step_f = create_or_update_evade_step_montage(skeleton, "AM_Zenith_Step_F", "wap_IDO_step_F", hlk_step_curves)
+    m_step_b = create_or_update_evade_step_montage(skeleton, "AM_Zenith_Step_B", "wap_IDO_step_B", hlk_step_curves)
+    m_step_l = create_or_update_evade_step_montage(skeleton, "AM_Zenith_Step_L", "wap_IDO_step_L", hlk_step_curves)
+    m_step_r = create_or_update_evade_step_montage(skeleton, "AM_Zenith_Step_R", "wap_IDO_step_R", hlk_step_curves)
     return {
         "Pickup_L": m_pickup_l,
         "Pickup_R": m_pickup_r,
