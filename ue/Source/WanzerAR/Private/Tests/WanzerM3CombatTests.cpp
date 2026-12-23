@@ -123,7 +123,7 @@ bool FWanzerM3CombatAnimSetTest::RunTest(const FString& Parameters)
 			{ TEXT("Melee_PileDash_L"),      TEXT("FullBody") },
 			{ TEXT("Melee_Rod_L"),           TEXT("UpperBody") },
 			{ TEXT("Melee_Tackle"),          TEXT("FullBody") },
-			{ TEXT("Defend_Shield"),         TEXT("UpperBody") },
+			{ TEXT("Defend_Shield"),         TEXT("LeftArm") },
 			{ TEXT("Cover_L"),               TEXT("FullBody") },
 			{ TEXT("Cover_R"),               TEXT("FullBody") },
 		};
@@ -221,10 +221,18 @@ bool FWanzerM3CombatLayeringAndSkillTest::RunTest(const FString& Parameters)
 		WorldWrapper.TickTestWorld(0.05f);
 	}
 	MeshComp->RefreshBoneTransforms();
+	const auto GetPelvisRelRot = [&](const TCHAR* BoneName) -> FQuat
+	{
+		const FQuat PelvisQ = MeshComp->GetSocketTransform(TEXT("J_pelvis_001"), RTS_Component).GetRotation();
+		const FQuat BoneQ = MeshComp->GetSocketTransform(BoneName, RTS_Component).GetRotation();
+		return PelvisQ.Inverse() * BoneQ;
+	};
 	const FQuat BaseRightArmRot = MeshComp->GetSocketTransform(TEXT("J_R_wrist_weapon_800"), RTS_Component).GetRotation();
+	const FQuat BaseRightRelRot = GetPelvisRelRot(TEXT("J_R_wrist_weapon_800"));
+	const FQuat BaseLeftRelRot = GetPelvisRelRot(TEXT("J_L_wrist_weapon_801"));
 	const FQuat BaseHipRot = MeshComp->GetSocketTransform(TEXT("J_hip_400"), RTS_Component).GetRotation();
 
-	// 1) Native 2D AimOffset (AO_Zenith_Handgun) rotates upper-body weapon arm & torso without disturbing J_hip_400
+	// 1) Native 2D AimOffset (AO_Zenith_Handgun) rotates right weapon arm & torso without disturbing J_hip_400 OR mirroring left shield arm
 	const FVector AimPt = Wanzer->GetAimOriginWorldLocation() + FVector(80.0, 70.0, 60.0); // ~+41 deg Right, ~+30 deg Up
 	Wanzer->SetEquippedWeapon(EWanzerWeaponType::Handgun);
 	Wanzer->SetAimTargetWorldLocation(AimPt);
@@ -234,34 +242,69 @@ bool FWanzerM3CombatLayeringAndSkillTest::RunTest(const FString& Parameters)
 	}
 	MeshComp->RefreshBoneTransforms();
 	const FQuat AimedRightArmRot = MeshComp->GetSocketTransform(TEXT("J_R_wrist_weapon_800"), RTS_Component).GetRotation();
+	const FQuat AimedRightRelRot = GetPelvisRelRot(TEXT("J_R_wrist_weapon_800"));
+	const FQuat AimedLeftRelRot = GetPelvisRelRot(TEXT("J_L_wrist_weapon_801"));
 	const FQuat AimedHipRot = MeshComp->GetSocketTransform(TEXT("J_hip_400"), RTS_Component).GetRotation();
 	const float ArmDeltaDeg = FMath::RadiansToDegrees(BaseRightArmRot.AngularDistance(AimedRightArmRot));
+	const float RightRelDeltaDeg = FMath::RadiansToDegrees(BaseRightRelRot.AngularDistance(AimedRightRelRot));
+	const float LeftRelDeltaDeg = FMath::RadiansToDegrees(BaseLeftRelRot.AngularDistance(AimedLeftRelRot));
 	const float HipDeltaDeg = FMath::RadiansToDegrees(BaseHipRot.AngularDistance(AimedHipRot));
 
 	TestTrue(FString::Printf(TEXT("AimOffset Yaw converged right (+%.1f deg > 25)"), Anim->UpperBodyAimYawDeg), Anim->UpperBodyAimYawDeg > 25.0f);
 	TestTrue(FString::Printf(TEXT("AimOffset Pitch converged up (+%.1f deg > 15)"), Anim->UpperBodyAimPitchDeg), Anim->UpperBodyAimPitchDeg > 15.0f);
 	TestTrue(FString::Printf(TEXT("HandgunAimAlpha active (%.2f > 0.8)"), Anim->HandgunAimAlpha), Anim->HandgunAimAlpha > 0.8f);
-	TestTrue(FString::Printf(TEXT("AO_Zenith_Handgun rotated J_R_wrist_weapon_800 (%.1f deg > 10 deg)"), ArmDeltaDeg), ArmDeltaDeg > 10.0f);
+	TestTrue(FString::Printf(TEXT("AO_Zenith_Handgun rotated J_R_wrist_weapon_800 (%.1f deg > 10 deg, pelvis-rel %.1f deg)"), ArmDeltaDeg, RightRelDeltaDeg), ArmDeltaDeg > 10.0f && RightRelDeltaDeg > 10.0f);
+	TestTrue(FString::Printf(TEXT("Left shield arm stayed locked relative to torso during right-hand AimOffset (%.2f deg < 2.0 deg)"), LeftRelDeltaDeg), LeftRelDeltaDeg < 2.0f);
 	TestTrue(FString::Printf(TEXT("Lower-body J_hip_400 stayed locked during AimOffset (%.2f deg < 2 deg)"), HipDeltaDeg), HipDeltaDeg < 2.0f);
 
-	// 2) 62/69 Upper/Lower Layering: Walk forward while holding Shield (UpperBody slot on J_pelvis_001)
+	// 2) Per-Arm Shield Guard (LeftArm slot on J_L_shoulder_300): raises left shield WITHOUT mirroring right rifle arm
 	Wanzer->ClearAimTargetWorldLocation();
+	for (int32 i = 0; i < 12; ++i)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	MeshComp->RefreshBoneTransforms();
+	const FQuat PreGuardRightRelRot = GetPelvisRelRot(TEXT("J_R_wrist_weapon_800"));
+	const FQuat PreGuardLeftRelRot = GetPelvisRelRot(TEXT("J_L_wrist_weapon_801"));
+
 	Wanzer->SetDefending(true);
+	for (int32 i = 0; i < 14; ++i)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	MeshComp->RefreshBoneTransforms();
+	const FQuat GuardRightRelRot = GetPelvisRelRot(TEXT("J_R_wrist_weapon_800"));
+	const FQuat GuardLeftRelRot = GetPelvisRelRot(TEXT("J_L_wrist_weapon_801"));
+	const float GuardLeftDeltaDeg = FMath::RadiansToDegrees(PreGuardLeftRelRot.AngularDistance(GuardLeftRelRot));
+	const float GuardRightDeltaDeg = FMath::RadiansToDegrees(PreGuardRightRelRot.AngularDistance(GuardRightRelRot));
+	TestTrue(FString::Printf(TEXT("LeftArm slot raised left shield arm (%.1f deg > 25 deg)"), GuardLeftDeltaDeg), GuardLeftDeltaDeg > 25.0f);
+	TestTrue(FString::Printf(TEXT("Right rifle arm stayed undisturbed during Shield Guard (%.2f deg < 2.0 deg)"), GuardRightDeltaDeg), GuardRightDeltaDeg < 2.0f);
+	TestTrue(FString::Printf(TEXT("UpperBody slot remained free during LeftArm shield guard (%.2f < 0.05)"), Anim->UpperBodySlotBlendWeight), Anim->UpperBodySlotBlendWeight < 0.05f);
+
+	// 2b) Simultaneous Shield Guard (LeftArm) + Live AimOffset (RightArm) + Walking (LowerBody)
+	Wanzer->SetAimTargetWorldLocation(AimPt);
 	const FVector WalkStartLoc = Wanzer->GetActorLocation();
 	Wanzer->NavigateToWorldLocation(WalkStartLoc + FVector(45.0, 0.0, 0.0));
 	bool bSawLayeredWalkAndShield = false;
+	bool bSawShieldAndAimTogether = false;
 	for (int32 i = 0; i < 16; ++i)
 	{
 		WorldWrapper.TickTestWorld(0.05f);
-		if (Anim->UpperBodySlotBlendWeight > 0.85f &&
+		if (Anim->LeftArmSlotBlendWeight > 0.85f &&
 			(Anim->GetCurrentPhase() == EWanzerAnimPhase::WalkStart || Anim->GetCurrentPhase() == EWanzerAnimPhase::WalkLoop) &&
-			(Anim->GetActiveUpperBodyClipName() == TEXT("wap_DEF_hand_st") || Anim->GetActiveUpperBodyClipName() == TEXT("wap_DEF_hand_lp")))
+			(Anim->GetActiveLeftArmClipName() == TEXT("wap_DEF_hand_st") || Anim->GetActiveLeftArmClipName() == TEXT("wap_DEF_hand_lp")))
 		{
 			bSawLayeredWalkAndShield = true;
 		}
+		if (Anim->LeftArmSlotBlendWeight > 0.85f && Anim->HandgunAimAlpha > 0.80f)
+		{
+			bSawShieldAndAimTogether = true;
+		}
 	}
-	TestTrue(TEXT("Lower-body walked while UpperBody slot held shield (62/69 LayeredBoneBlend)"), bSawLayeredWalkAndShield);
+	TestTrue(TEXT("Lower-body walked while LeftArm slot held shield (J_L_shoulder_300 LayeredBoneBlend)"), bSawLayeredWalkAndShield);
+	TestTrue(TEXT("LeftArm Shield Guard composed simultaneously with RightArm Handgun AimOffset"), bSawShieldAndAimTogether);
 	TestTrue(TEXT("Character advanced forward while guarding"), (Wanzer->GetActorLocation().X - WalkStartLoc.X) > 1.5);
+	Wanzer->ClearAimTargetWorldLocation();
 	Wanzer->SetDefending(false);
 	Wanzer->StopNavigation();
 

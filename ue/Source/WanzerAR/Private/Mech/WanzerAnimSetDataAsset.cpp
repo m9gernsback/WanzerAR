@@ -71,6 +71,24 @@ bool UWanzerAnimSetDataAsset::ConfigureChainedMontage(
 	Montage->SlotAnimTracks.Reset();
 	Montage->CompositeSections.Reset();
 
+	// Register dedicated SlotGroups for per-arm and additive layers so they never preempt DefaultGroup montages
+	if (USkeleton* Skel = Montage->GetSkeleton())
+	{
+		Skel->RegisterSlotNode(SlotName);
+		if (SlotName == TEXT("LeftArm"))
+		{
+			Skel->AddSlotGroupName(TEXT("LeftArmGroup"));
+			Skel->SetSlotGroupName(SlotName, TEXT("LeftArmGroup"));
+			Skel->MarkPackageDirty();
+		}
+		else if (SlotName == TEXT("AdditiveRecoil"))
+		{
+			Skel->AddSlotGroupName(TEXT("AdditiveGroup"));
+			Skel->SetSlotGroupName(SlotName, TEXT("AdditiveGroup"));
+			Skel->MarkPackageDirty();
+		}
+	}
+
 	FSlotAnimationTrack& Track = Montage->SlotAnimTracks.AddDefaulted_GetRef();
 	Track.SlotName = SlotName;
 
@@ -145,6 +163,24 @@ bool UWanzerAnimSetDataAsset::ConfigureTrimmedMontage(
 	Montage->Modify();
 	Montage->SlotAnimTracks.Reset();
 	Montage->CompositeSections.Reset();
+
+	// Register dedicated SlotGroups for per-arm and additive layers so they never preempt DefaultGroup montages
+	if (USkeleton* Skel = Montage->GetSkeleton())
+	{
+		Skel->RegisterSlotNode(SlotName);
+		if (SlotName == TEXT("LeftArm"))
+		{
+			Skel->AddSlotGroupName(TEXT("LeftArmGroup"));
+			Skel->SetSlotGroupName(SlotName, TEXT("LeftArmGroup"));
+			Skel->MarkPackageDirty();
+		}
+		else if (SlotName == TEXT("AdditiveRecoil"))
+		{
+			Skel->AddSlotGroupName(TEXT("AdditiveGroup"));
+			Skel->SetSlotGroupName(SlotName, TEXT("AdditiveGroup"));
+			Skel->MarkPackageDirty();
+		}
+	}
 
 	FSlotAnimationTrack& Track = Montage->SlotAnimTracks.AddDefaulted_GetRef();
 	Track.SlotName = SlotName;
@@ -437,6 +473,24 @@ bool UWanzerAnimSetDataAsset::ConfigureLoopingHoldMontage(
 	Montage->SlotAnimTracks.Reset();
 	Montage->CompositeSections.Reset();
 
+	// Register dedicated SlotGroups for per-arm and additive layers so they never preempt DefaultGroup montages
+	if (USkeleton* Skel = Montage->GetSkeleton())
+	{
+		Skel->RegisterSlotNode(SlotName);
+		if (SlotName == TEXT("LeftArm"))
+		{
+			Skel->AddSlotGroupName(TEXT("LeftArmGroup"));
+			Skel->SetSlotGroupName(SlotName, TEXT("LeftArmGroup"));
+			Skel->MarkPackageDirty();
+		}
+		else if (SlotName == TEXT("AdditiveRecoil"))
+		{
+			Skel->AddSlotGroupName(TEXT("AdditiveGroup"));
+			Skel->SetSlotGroupName(SlotName, TEXT("AdditiveGroup"));
+			Skel->MarkPackageDirty();
+		}
+	}
+
 	FSlotAnimationTrack& Track = Montage->SlotAnimTracks.AddDefaulted_GetRef();
 	Track.SlotName = SlotName;
 
@@ -507,6 +561,48 @@ bool UWanzerAnimSetDataAsset::ConfigureLoopingHoldMontage(
 #endif
 }
 
+namespace
+{
+#if WITH_EDITOR
+	bool IsBoneInExcludedSubtree(
+		const FReferenceSkeleton& RefSkel,
+		int32 BoneIdx,
+		const TSet<int32>& ExcludedRootIndices)
+	{
+		if (ExcludedRootIndices.Num() == 0)
+		{
+			return false;
+		}
+		int32 Cur = BoneIdx;
+		while (Cur != INDEX_NONE)
+		{
+			if (ExcludedRootIndices.Contains(Cur))
+			{
+				return true;
+			}
+			Cur = RefSkel.GetParentIndex(Cur);
+		}
+		return false;
+	}
+
+	TSet<int32> ResolveExcludedRootIndices(
+		const FReferenceSkeleton& RefSkel,
+		const TArray<FName>& ExcludedBoneRoots)
+	{
+		TSet<int32> Out;
+		for (const FName& RootName : ExcludedBoneRoots)
+		{
+			const int32 Idx = RefSkel.FindBoneIndex(RootName);
+			if (Idx != INDEX_NONE)
+			{
+				Out.Add(Idx);
+			}
+		}
+		return Out;
+	}
+#endif
+}
+
 UAnimSequence* UWanzerAnimSetDataAsset::CreateComposedAimOffsetPose(
 	const FString& PackageDir,
 	const FString& AssetName,
@@ -520,7 +616,8 @@ UAnimSequence* UWanzerAnimSetDataAsset::CreateComposedAimOffsetPose(
 	float ExtraPelvisYawDeg,
 	float ExtraNeckYawDeg,
 	float ExtraNeckPitchDeg,
-	UAnimSequence* RefPoseSeq)
+	UAnimSequence* RefPoseSeq,
+	const TArray<FName>& ExcludedBoneRoots)
 {
 #if WITH_EDITOR
 	if (PackageDir.IsEmpty() || AssetName.IsEmpty() || !Skeleton)
@@ -549,6 +646,8 @@ UAnimSequence* UWanzerAnimSetDataAsset::CreateComposedAimOffsetPose(
 	{
 		return nullptr;
 	}
+
+	const TSet<int32> ExcludedRootIndices = ResolveExcludedRootIndices(RefSkel, ExcludedBoneRoots);
 
 	// Precompute component-space reference rotations so extra torso/head Yaw/Pitch is exact in Mesh Component Space
 	TArray<FQuat> CompRefRots;
@@ -603,38 +702,42 @@ UAnimSequence* UWanzerAnimSetDataAsset::CreateComposedAimOffsetPose(
 		FVector FinalPos = RefTm.GetTranslation();
 		FVector FinalScale = RefTm.GetScale3D();
 
-		if (PitchModel && PitchTrackSet.Contains(BoneName))
+		const bool bExcluded = IsBoneInExcludedSubtree(RefSkel, BoneIdx, ExcludedRootIndices);
+		if (!bExcluded)
 		{
-			const FTransform NeutralTm = PitchModel->GetBoneTrackTransform(BoneName, PitchNeutralFn);
-			const FTransform SampleTm = PitchModel->GetBoneTrackTransform(BoneName, PitchSampleFn);
-			const FQuat DeltaQ = NeutralTm.GetRotation().Inverse() * SampleTm.GetRotation();
-			FinalRot = FinalRot * DeltaQ;
-			FinalPos += (SampleTm.GetTranslation() - NeutralTm.GetTranslation());
-		}
+			if (PitchModel && PitchTrackSet.Contains(BoneName))
+			{
+				const FTransform NeutralTm = PitchModel->GetBoneTrackTransform(BoneName, PitchNeutralFn);
+				const FTransform SampleTm = PitchModel->GetBoneTrackTransform(BoneName, PitchSampleFn);
+				const FQuat DeltaQ = NeutralTm.GetRotation().Inverse() * SampleTm.GetRotation();
+				FinalRot = FinalRot * DeltaQ;
+				FinalPos += (SampleTm.GetTranslation() - NeutralTm.GetTranslation());
+			}
 
-		if (YawModel && YawTrackSet.Contains(BoneName))
-		{
-			const FTransform NeutralTm = YawModel->GetBoneTrackTransform(BoneName, YawNeutralFn);
-			const FTransform SampleTm = YawModel->GetBoneTrackTransform(BoneName, YawSampleFn);
-			const FQuat DeltaQ = NeutralTm.GetRotation().Inverse() * SampleTm.GetRotation();
-			FinalRot = FinalRot * DeltaQ;
-			FinalPos += (SampleTm.GetTranslation() - NeutralTm.GetTranslation());
-		}
+			if (YawModel && YawTrackSet.Contains(BoneName))
+			{
+				const FTransform NeutralTm = YawModel->GetBoneTrackTransform(BoneName, YawNeutralFn);
+				const FTransform SampleTm = YawModel->GetBoneTrackTransform(BoneName, YawSampleFn);
+				const FQuat DeltaQ = NeutralTm.GetRotation().Inverse() * SampleTm.GetRotation();
+				FinalRot = FinalRot * DeltaQ;
+				FinalPos += (SampleTm.GetTranslation() - NeutralTm.GetTranslation());
+			}
 
-		// Optional component-space torso/head aim tracking (+Yaw = Right around +Z; +Pitch = Up around Mesh +X)
-		if (BoneName == PelvisName && !FMath::IsNearlyZero(ExtraPelvisYawDeg))
-		{
-			const FQuat CompDelta(FVector::UpVector, FMath::DegreesToRadians(ExtraPelvisYawDeg));
-			const FQuat LocalDelta = CompRefRots[BoneIdx].Inverse() * CompDelta * CompRefRots[BoneIdx];
-			FinalRot = FinalRot * LocalDelta;
-		}
-		else if (BoneName == NeckName && (!FMath::IsNearlyZero(ExtraNeckYawDeg) || !FMath::IsNearlyZero(ExtraNeckPitchDeg)))
-		{
-			const FQuat CompYaw(FVector::UpVector, FMath::DegreesToRadians(ExtraNeckYawDeg));
-			const FQuat CompPitch(FVector::ForwardVector, FMath::DegreesToRadians(ExtraNeckPitchDeg));
-			const FQuat CompDelta = CompYaw * CompPitch;
-			const FQuat LocalDelta = CompRefRots[BoneIdx].Inverse() * CompDelta * CompRefRots[BoneIdx];
-			FinalRot = FinalRot * LocalDelta;
+			// Optional component-space torso/head aim tracking (+Yaw = Right around +Z; +Pitch = Up around Mesh +X)
+			if (BoneName == PelvisName && !FMath::IsNearlyZero(ExtraPelvisYawDeg))
+			{
+				const FQuat CompDelta(FVector::UpVector, FMath::DegreesToRadians(ExtraPelvisYawDeg));
+				const FQuat LocalDelta = CompRefRots[BoneIdx].Inverse() * CompDelta * CompRefRots[BoneIdx];
+				FinalRot = FinalRot * LocalDelta;
+			}
+			else if (BoneName == NeckName && (!FMath::IsNearlyZero(ExtraNeckYawDeg) || !FMath::IsNearlyZero(ExtraNeckPitchDeg)))
+			{
+				const FQuat CompYaw(FVector::UpVector, FMath::DegreesToRadians(ExtraNeckYawDeg));
+				const FQuat CompPitch(FVector::ForwardVector, FMath::DegreesToRadians(ExtraNeckPitchDeg));
+				const FQuat CompDelta = CompYaw * CompPitch;
+				const FQuat LocalDelta = CompRefRots[BoneIdx].Inverse() * CompDelta * CompRefRots[BoneIdx];
+				FinalRot = FinalRot * LocalDelta;
+			}
 		}
 
 		FinalRot.Normalize();
@@ -665,6 +768,8 @@ UAnimSequence* UWanzerAnimSetDataAsset::CreateComposedAimOffsetPose(
 	}
 
 	PoseSeq->PostEditChange();
+	PoseSeq->CacheDerivedDataForCurrentPlatform();
+	PoseSeq->WaitOnExistingCompression(true);
 	PoseSeq->MarkPackageDirty();
 	return PoseSeq;
 #else
@@ -677,7 +782,8 @@ UAnimSequence* UWanzerAnimSetDataAsset::CreateAdditiveRecoilSequence(
 	const FString& AssetName,
 	USkeleton* Skeleton,
 	UAnimSequence* SourceSeq,
-	int32 NeutralFrameIndex)
+	int32 NeutralFrameIndex,
+	const TArray<FName>& ExcludedBoneRoots)
 {
 #if WITH_EDITOR
 	if (PackageDir.IsEmpty() || AssetName.IsEmpty() || !Skeleton || !SourceSeq)
@@ -708,7 +814,11 @@ UAnimSequence* UWanzerAnimSetDataAsset::CreateAdditiveRecoilSequence(
 
 	const int32 NumFrames = FMath::Max(SrcModel->GetNumberOfFrames(), 1);
 	const int32 NumKeys = NumFrames + 1;
+	const int32 ResolvedNeutral = (NeutralFrameIndex < 0) ? NumFrames : FMath::Clamp(NeutralFrameIndex, 0, NumFrames);
 	const FFrameRate SrcRate = SrcModel->GetFrameRate();
+
+	const FReferenceSkeleton& RefSkel = Skeleton->GetReferenceSkeleton();
+	const TSet<int32> ExcludedRootIndices = ResolveExcludedRootIndices(RefSkel, ExcludedBoneRoots);
 
 	TArray<FName> TrackNames;
 	SrcModel->GetBoneTrackNames(TrackNames);
@@ -729,6 +839,10 @@ UAnimSequence* UWanzerAnimSetDataAsset::CreateAdditiveRecoilSequence(
 		{
 			continue;
 		}
+		const int32 BoneIdx = RefSkel.FindBoneIndex(BoneName);
+		const bool bExcluded = (BoneIdx != INDEX_NONE) && IsBoneInExcludedSubtree(RefSkel, BoneIdx, ExcludedRootIndices);
+		const FTransform& NeutralTm = Transforms[FMath::Min(ResolvedNeutral, Transforms.Num() - 1)];
+
 		TArray<FVector3f> PosKeys;
 		TArray<FQuat4f> RotKeys;
 		TArray<FVector3f> ScaleKeys;
@@ -737,7 +851,7 @@ UAnimSequence* UWanzerAnimSetDataAsset::CreateAdditiveRecoilSequence(
 		ScaleKeys.Reserve(NumKeys);
 		for (int32 k = 0; k < NumKeys; ++k)
 		{
-			const FTransform& Tm = Transforms[FMath::Min(k, Transforms.Num() - 1)];
+			const FTransform& Tm = bExcluded ? NeutralTm : Transforms[FMath::Min(k, Transforms.Num() - 1)];
 			PosKeys.Add(FVector3f(Tm.GetTranslation()));
 			RotKeys.Add(FQuat4f(Tm.GetRotation().GetNormalized()));
 			ScaleKeys.Add(FVector3f(Tm.GetScale3D()));
@@ -749,12 +863,13 @@ UAnimSequence* UWanzerAnimSetDataAsset::CreateAdditiveRecoilSequence(
 	Controller.NotifyPopulated();
 	Controller.CloseBracket(false);
 
-	const int32 ResolvedNeutral = (NeutralFrameIndex < 0) ? NumFrames : FMath::Clamp(NeutralFrameIndex, 0, NumFrames);
 	AddSeq->AdditiveAnimType = EAdditiveAnimationType::AAT_RotationOffsetMeshSpace;
 	AddSeq->RefPoseType = EAdditiveBasePoseType::ABPT_LocalAnimFrame;
 	AddSeq->RefPoseSeq = nullptr;
 	AddSeq->RefFrameIndex = ResolvedNeutral;
 	AddSeq->PostEditChange();
+	AddSeq->CacheDerivedDataForCurrentPlatform();
+	AddSeq->WaitOnExistingCompression(true);
 	AddSeq->MarkPackageDirty();
 	return AddSeq;
 #else

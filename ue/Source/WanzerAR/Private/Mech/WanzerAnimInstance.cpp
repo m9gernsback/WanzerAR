@@ -36,6 +36,7 @@ void UWanzerAnimInstance::NativeInitializeAnimation()
 	UpperBodyAimYawDeg = 0.0f;
 	UpperBodyAimPitchDeg = 0.0f;
 	UpperBodySlotBlendWeight = 0.0f;
+	LeftArmSlotBlendWeight = 0.0f;
 	HandgunAimAlpha = 0.0f;
 	BothShotAimAlpha = 0.0f;
 	RailgunAimAlpha = 0.0f;
@@ -46,6 +47,7 @@ void UWanzerAnimInstance::NativeInitializeAnimation()
 	ActiveWeaponType = EWanzerWeaponType::Handgun;
 	ActiveCoverSide = EWanzerCoverSide::None;
 	ActiveUpperBodyClipName = NAME_None;
+	ActiveLeftArmClipName = NAME_None;
 
 	// Async pre-stream EventMontages (Pickup, SpawnIntro, 4-way MicroSteps) without blocking startup
 	if (IsInGameThread() && AnimSet && AnimSet->EventMontages.Num() > 0)
@@ -808,7 +810,10 @@ bool UWanzerAnimInstance::TriggerRangedAttack(EWanzerWeaponType Weapon, bool bRi
 		return false;
 	}
 	bWantsSitPose = false;
-	bIsDefending = false;
+	if (bIsDefending)
+	{
+		SetDefendStance(false);
+	}
 	ActiveWeaponType = Weapon;
 	SnapshotWeaponType = Weapon;
 
@@ -864,7 +869,10 @@ bool UWanzerAnimInstance::TriggerMeleeAttack(
 	float PlayRate)
 {
 	bWantsSitPose = false;
-	bIsDefending = false;
+	if (bIsDefending)
+	{
+		SetDefendStance(false);
+	}
 	ActiveWeaponType = EWanzerWeaponType::Melee;
 
 	const FName MontageKey = SelectCombatMontageName(
@@ -898,24 +906,24 @@ void UWanzerAnimInstance::SetDefendStance(bool bEnableDefend)
 	if (bEnableDefend)
 	{
 		bWantsSitPose = false;
-		const bool bPlayed = TryPlaySlotMontage(TEXT("Defend_Shield"), 1.0f, ActiveUpperBodyMontage, &ActiveUpperBodyEventName);
-		ActiveUpperBodyClipName = TEXT("wap_DEF_hand_st");
+		const bool bPlayed = TryPlaySlotMontage(TEXT("Defend_Shield"), 1.0f, ActiveLeftArmMontage, &ActiveLeftArmEventName);
+		ActiveLeftArmClipName = TEXT("wap_DEF_hand_st");
 		if (bPlayed)
 		{
-			UpperBodySlotBlendWeight = 1.0f;
-			bSnapshotUpperBodyMontagePlaying = true;
+			LeftArmSlotBlendWeight = 1.0f;
+			bSnapshotLeftArmMontagePlaying = true;
 		}
 	}
 	else
 	{
-		if (ActiveUpperBodyMontage && ActiveUpperBodyEventName == TEXT("Defend_Shield") && Montage_IsPlaying(ActiveUpperBodyMontage))
+		if (ActiveLeftArmMontage && ActiveLeftArmEventName == TEXT("Defend_Shield") && Montage_IsPlaying(ActiveLeftArmMontage))
 		{
-			Montage_JumpToSection(TEXT("End"), ActiveUpperBodyMontage);
-			ActiveUpperBodyClipName = TEXT("wap_DEF_hand_ed");
+			Montage_JumpToSection(TEXT("End"), ActiveLeftArmMontage);
+			ActiveLeftArmClipName = TEXT("wap_DEF_hand_ed");
 		}
 		else
 		{
-			ActiveUpperBodyClipName = NAME_None;
+			ActiveLeftArmClipName = NAME_None;
 		}
 	}
 }
@@ -949,6 +957,10 @@ void UWanzerAnimInstance::StopActiveCombatMontages(float BlendOutSec)
 	{
 		Montage_Stop(SafeBlend, ActiveUpperBodyMontage);
 	}
+	if (ActiveLeftArmMontage && Montage_IsPlaying(ActiveLeftArmMontage))
+	{
+		Montage_Stop(SafeBlend, ActiveLeftArmMontage);
+	}
 	if (ActiveRecoilMontage && Montage_IsPlaying(ActiveRecoilMontage))
 	{
 		Montage_Stop(SafeBlend, ActiveRecoilMontage);
@@ -959,17 +971,24 @@ void UWanzerAnimInstance::StopActiveCombatMontages(float BlendOutSec)
 	}
 	ActiveUpperBodyMontage = nullptr;
 	ActiveUpperBodyEventName = NAME_None;
+	ActiveLeftArmMontage = nullptr;
+	ActiveLeftArmEventName = NAME_None;
 	ActiveRecoilMontage = nullptr;
 	ActiveCoverMontage = nullptr;
 	bIsDefending = false;
 	bIsInCover = false;
 	ActiveCoverSide = EWanzerCoverSide::None;
 	ActiveUpperBodyClipName = NAME_None;
+	ActiveLeftArmClipName = NAME_None;
 }
 
 bool UWanzerAnimInstance::IsPlayingCombatMontage() const
 {
 	if (ActiveUpperBodyMontage && Montage_IsPlaying(ActiveUpperBodyMontage))
+	{
+		return true;
+	}
+	if (ActiveLeftArmMontage && Montage_IsPlaying(ActiveLeftArmMontage))
 	{
 		return true;
 	}
@@ -999,7 +1018,8 @@ void UWanzerAnimInstance::AdvanceCombatLayerState(
 	float InTargetAimPitchDeg,
 	EWanzerWeaponType InWeapon,
 	bool bInUpperBodyMontagePlaying,
-	bool bInRecoilMontagePlaying)
+	bool bInRecoilMontagePlaying,
+	bool bInLeftArmMontagePlaying)
 {
 	const float SafeDelta = FMath::Clamp(DeltaSeconds, 0.0f, 0.25f);
 	bIsAiming = bInAiming;
@@ -1013,19 +1033,30 @@ void UWanzerAnimInstance::AdvanceCombatLayerState(
 	UpperBodyAimYawDeg = FMath::FInterpTo(UpperBodyAimYawDeg, ClampedYaw, SafeDelta, 12.0f);
 	UpperBodyAimPitchDeg = FMath::FInterpTo(UpperBodyAimPitchDeg, ClampedPitch, SafeDelta, 12.0f);
 
-	// Drive J_pelvis_001 LayeredBoneBlend cleanly: 1.0 while any UpperBody slot montage runs, 0.0 otherwise
-	const float TargetUpperWeight = (bInUpperBodyMontagePlaying || bIsDefending) ? 1.0f : 0.0f;
+	// Drive J_pelvis_001 UpperBody LayeredBoneBlend: 1.0 while any UpperBody slot montage runs, 0.0 otherwise
+	const float TargetUpperWeight = bInUpperBodyMontagePlaying ? 1.0f : 0.0f;
 	UpperBodySlotBlendWeight = FMath::FInterpTo(UpperBodySlotBlendWeight, TargetUpperWeight, SafeDelta, 14.0f);
 	if (FMath::Abs(UpperBodySlotBlendWeight - TargetUpperWeight) < 0.01f)
 	{
 		UpperBodySlotBlendWeight = TargetUpperWeight;
 	}
 
-	// Route AimOffset BlendSpace alphas cleanly by equipped weapon (suppressed while raising shield or meleeing)
-	const bool bAllowAimOffset = bIsAiming && !bIsDefending && (ActiveWeaponType != EWanzerWeaponType::Melee);
-	const float TargetHandgunAlpha  = (bAllowAimOffset && (ActiveWeaponType == EWanzerWeaponType::Handgun || ActiveWeaponType == EWanzerWeaponType::ShoulderCannon || ActiveWeaponType == EWanzerWeaponType::None)) ? 1.0f : 0.0f;
-	const float TargetBothShotAlpha = (bAllowAimOffset && ActiveWeaponType == EWanzerWeaponType::BothShot) ? 1.0f : 0.0f;
-	const float TargetRailgunAlpha  = (bAllowAimOffset && ActiveWeaponType == EWanzerWeaponType::Railgun)  ? 1.0f : 0.0f;
+	// Drive J_L_shoulder_300 LeftArm LayeredBoneBlend: isolates forearm shield guard to left arm only
+	const float TargetLeftArmWeight = (bInLeftArmMontagePlaying || bIsDefending) ? 1.0f : 0.0f;
+	LeftArmSlotBlendWeight = FMath::FInterpTo(LeftArmSlotBlendWeight, TargetLeftArmWeight, SafeDelta, 14.0f);
+	if (FMath::Abs(LeftArmSlotBlendWeight - TargetLeftArmWeight) < 0.01f)
+	{
+		LeftArmSlotBlendWeight = TargetLeftArmWeight;
+	}
+
+	// Route AimOffset BlendSpace alphas by equipped weapon.
+	// Single-right-arm AimOffsets (Handgun / ShoulderCannon / Railgun) exclude J_L_shoulder_300 so they compose cleanly
+	// even while the left arm holds the forearm shield; dual-arm BothShot yields when defending.
+	const bool bAllowSingleArmAim = bIsAiming && (ActiveWeaponType != EWanzerWeaponType::Melee);
+	const bool bAllowDualArmAim = bAllowSingleArmAim && !bIsDefending;
+	const float TargetHandgunAlpha  = (bAllowSingleArmAim && (ActiveWeaponType == EWanzerWeaponType::Handgun || ActiveWeaponType == EWanzerWeaponType::ShoulderCannon || ActiveWeaponType == EWanzerWeaponType::None)) ? 1.0f : 0.0f;
+	const float TargetBothShotAlpha = (bAllowDualArmAim && ActiveWeaponType == EWanzerWeaponType::BothShot) ? 1.0f : 0.0f;
+	const float TargetRailgunAlpha  = (bAllowSingleArmAim && ActiveWeaponType == EWanzerWeaponType::Railgun)  ? 1.0f : 0.0f;
 
 	HandgunAimAlpha  = FMath::FInterpTo(HandgunAimAlpha,  TargetHandgunAlpha,  SafeDelta, 10.0f);
 	BothShotAimAlpha = FMath::FInterpTo(BothShotAimAlpha, TargetBothShotAlpha, SafeDelta, 10.0f);
@@ -1412,7 +1443,7 @@ void UWanzerAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		ActiveEventName = NAME_None;
 	}
 
-	// Sync UpperBody / Cover / AdditiveRecoil slot montage telemetry
+	// Sync UpperBody / LeftArm / Cover / AdditiveRecoil slot montage telemetry
 	bSnapshotUpperBodyMontagePlaying = false;
 	if (ActiveUpperBodyMontage && Montage_IsPlaying(ActiveUpperBodyMontage))
 	{
@@ -1432,6 +1463,24 @@ void UWanzerAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		{
 			ActiveUpperBodyClipName = NAME_None;
 		}
+	}
+
+	bSnapshotLeftArmMontagePlaying = false;
+	if (ActiveLeftArmMontage && Montage_IsPlaying(ActiveLeftArmMontage))
+	{
+		bSnapshotLeftArmMontagePlaying = true;
+		const FName CurSec = Montage_GetCurrentSection(ActiveLeftArmMontage);
+		const FName LogicalClip = ResolveLogicalClipForCombatEvent(ActiveLeftArmEventName, CurSec);
+		if (!LogicalClip.IsNone())
+		{
+			ActiveLeftArmClipName = LogicalClip;
+		}
+	}
+	else if (ActiveLeftArmMontage)
+	{
+		ActiveLeftArmMontage = nullptr;
+		ActiveLeftArmEventName = NAME_None;
+		ActiveLeftArmClipName = NAME_None;
 	}
 
 	if (ActiveCoverMontage && Montage_IsPlaying(ActiveCoverMontage))
@@ -1557,5 +1606,6 @@ void UWanzerAnimInstance::NativeThreadSafeUpdateAnimation(float DeltaSeconds)
 		SnapshotTargetAimPitchDeg,
 		SnapshotWeaponType,
 		bSnapshotUpperBodyMontagePlaying,
-		bSnapshotRecoilMontagePlaying);
+		bSnapshotRecoilMontagePlaying,
+		bSnapshotLeftArmMontagePlaying);
 }

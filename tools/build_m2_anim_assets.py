@@ -756,15 +756,18 @@ def build_m3_aim_offsets(skeleton: unreal.Skeleton) -> tuple:
     if not seq_hand_du or not seq_hand_rl or not seq_both_du:
         raise RuntimeError("Missing native AimOffset source AnimSequences")
 
-    # 1) AO_Zenith_Handgun (9-point 2D grid)
+    # 1) AO_Zenith_Handgun (9-point 2D grid, right-arm masked: exclude J_L_shoulder_300 so left shield stays natural)
+    right_only_mask = [unreal.Name("J_L_shoulder_300")]
+    no_mask = []
+
     hand_ref = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
         ao_dir, "AO_Pose_Hand_Ref", skeleton,
         seq_hand_du, 140, 140, seq_hand_rl, 100, 100,
-        0.0, 0.0, 0.0, None
+        0.0, 0.0, 0.0, None, right_only_mask,
     )
     if hand_ref is None:
         raise RuntimeError("Failed to create AO_Pose_Hand_Ref")
-    unreal.EditorAssetLibrary.save_asset(f"{ao_dir}/AO_Pose_Hand_Ref", only_if_is_dirty=False)
+    unreal.EditorAssetLibrary.save_loaded_asset(hand_ref, only_if_is_dirty=False)
 
     hand_samples = []
     hand_coords = []
@@ -781,10 +784,11 @@ def build_m3_aim_offsets(skeleton: unreal.Skeleton) -> tuple:
                 y_deg * 0.30,
                 p_deg * 0.35,
                 hand_ref,
+                right_only_mask,
             )
             if pose is None:
                 raise RuntimeError(f"Failed to create {pose_name}")
-            unreal.EditorAssetLibrary.save_asset(f"{ao_dir}/{pose_name}", only_if_is_dirty=False)
+            unreal.EditorAssetLibrary.save_loaded_asset(pose, only_if_is_dirty=False)
             hand_samples.append(pose)
             hand_coords.append(unreal.Vector2D(y_deg, p_deg))
 
@@ -796,15 +800,15 @@ def build_m3_aim_offsets(skeleton: unreal.Skeleton) -> tuple:
     )
     if ao_hand is None:
         raise RuntimeError("Failed to build AO_Zenith_Handgun")
-    unreal.EditorAssetLibrary.save_asset(f"{OUT_DIR}/AO_Zenith_Handgun", only_if_is_dirty=False)
+    unreal.EditorAssetLibrary.save_loaded_asset(ao_hand, only_if_is_dirty=False)
 
-    # 2) AO_Zenith_BothShot (5-point 1D pitch)
+    # 2) AO_Zenith_BothShot (5-point 1D pitch, dual shoulder cannons -> keep both arms)
     both_ref = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
         ao_dir, "AO_Pose_BothShot_Ref", skeleton,
         seq_both_du, 40, 40, None, 0, 0,
-        0.0, 0.0, 0.0, None
+        0.0, 0.0, 0.0, None, no_mask,
     )
-    unreal.EditorAssetLibrary.save_asset(f"{ao_dir}/AO_Pose_BothShot_Ref", only_if_is_dirty=False)
+    unreal.EditorAssetLibrary.save_loaded_asset(both_ref, only_if_is_dirty=False)
 
     both_samples = []
     both_coords = []
@@ -813,9 +817,9 @@ def build_m3_aim_offsets(skeleton: unreal.Skeleton) -> tuple:
         pose = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
             ao_dir, pose_name, skeleton,
             seq_both_du, p_fr, 40, None, 0, 0,
-            0.0, 0.0, p_deg * 0.35, both_ref,
+            0.0, 0.0, p_deg * 0.35, both_ref, no_mask,
         )
-        unreal.EditorAssetLibrary.save_asset(f"{ao_dir}/{pose_name}", only_if_is_dirty=False)
+        unreal.EditorAssetLibrary.save_loaded_asset(pose, only_if_is_dirty=False)
         both_samples.append(pose)
         both_coords.append(p_deg)
 
@@ -826,15 +830,15 @@ def build_m3_aim_offsets(skeleton: unreal.Skeleton) -> tuple:
     )
     if ao_both is None:
         raise RuntimeError("Failed to build AO_Zenith_BothShot")
-    unreal.EditorAssetLibrary.save_asset(f"{OUT_DIR}/AO_Zenith_BothShot", only_if_is_dirty=False)
+    unreal.EditorAssetLibrary.save_loaded_asset(ao_both, only_if_is_dirty=False)
 
-    # 3) AO_Zenith_Railgun (5-point 1D pitch combining torso + shoulder pitch)
+    # 3) AO_Zenith_Railgun (5-point 1D pitch, right-shoulder mount -> exclude J_L_shoulder_300)
     rail_ref = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
         ao_dir, "AO_Pose_Railgun_Ref", skeleton,
         seq_both_du, 40, 40, seq_hand_du, 140, 140,
-        0.0, 0.0, 0.0, None
+        0.0, 0.0, 0.0, None, right_only_mask,
     )
-    unreal.EditorAssetLibrary.save_asset(f"{ao_dir}/AO_Pose_Railgun_Ref", only_if_is_dirty=False)
+    unreal.EditorAssetLibrary.save_loaded_asset(rail_ref, only_if_is_dirty=False)
 
     rail_samples = []
     rail_coords = []
@@ -850,9 +854,9 @@ def build_m3_aim_offsets(skeleton: unreal.Skeleton) -> tuple:
             ao_dir, pose_name, skeleton,
             seq_both_du, both_fr, 40,
             seq_hand_du, hand_fr, 140,
-            0.0, 0.0, p_deg * 0.30, rail_ref,
+            0.0, 0.0, p_deg * 0.30, rail_ref, right_only_mask,
         )
-        unreal.EditorAssetLibrary.save_asset(f"{ao_dir}/{pose_name}", only_if_is_dirty=False)
+        unreal.EditorAssetLibrary.save_loaded_asset(pose, only_if_is_dirty=False)
         rail_samples.append(pose)
         rail_coords.append(p_deg)
 
@@ -863,7 +867,7 @@ def build_m3_aim_offsets(skeleton: unreal.Skeleton) -> tuple:
     )
     if ao_rail is None:
         raise RuntimeError("Failed to build AO_Zenith_Railgun")
-    unreal.EditorAssetLibrary.save_asset(f"{OUT_DIR}/AO_Zenith_Railgun", only_if_is_dirty=False)
+    unreal.EditorAssetLibrary.save_loaded_asset(ao_rail, only_if_is_dirty=False)
 
     unreal.log("[M3] Built 3 native AimOffsets: AO_Zenith_Handgun (9pt 2D), AO_Zenith_BothShot (5pt 1D), AO_Zenith_Railgun (5pt 1D)")
     return ao_hand, ao_both, ao_rail
@@ -874,24 +878,27 @@ def build_m3_combat_montages(skeleton: unreal.Skeleton) -> dict:
     add_dir = f"{OUT_DIR}/Additive"
     ensure_dir(add_dir)
 
-    # Create non-destructive MeshSpace Additive recoil copies referencing their neutral end frame
+    # Create non-destructive MeshSpace Additive recoil copies referencing their neutral end frame.
+    # Single-right-arm weapons mask out J_L_shoulder_300 so left shield does not kick back in mirror.
+    right_only_mask = [unreal.Name("J_L_shoulder_300")]
+    no_mask = []
     recoil_sources = [
-        ("ADD_wap_ATK_shot_hand_atk", "wap_ATK_shot_hand_atk", -1),
-        ("ADD_wap_ATK_shoulder_atk",  "wap_ATK_shoulder_atk",  0),
-        ("ADD_wap_ATK_bothshot_atk",  "wap_ATK_bothshot_atk",  0),
+        ("ADD_wap_ATK_shot_hand_atk", "wap_ATK_shot_hand_atk", -1, right_only_mask),
+        ("ADD_wap_ATK_shoulder_atk",  "wap_ATK_shoulder_atk",  0,  right_only_mask),
+        ("ADD_wap_ATK_bothshot_atk",  "wap_ATK_bothshot_atk",  0,  no_mask),
         # HLK wap_ATK_railgun_atk has identity tracks; pair heavy bothshot recoil for tangible railgun kick
-        ("ADD_wap_ATK_railgun_atk",   "wap_ATK_bothshot_atk",  0),
+        ("ADD_wap_ATK_railgun_atk",   "wap_ATK_bothshot_atk",  0,  right_only_mask),
     ]
-    for add_name, src_name, neutral_fr in recoil_sources:
+    for add_name, src_name, neutral_fr, excl_roots in recoil_sources:
         src_seq = unreal.load_asset(f"{ANIM_DIR}/{src_name}")
         if src_seq is None:
             raise RuntimeError(f"Missing recoil source: {src_name}")
         add_seq = unreal.WanzerAnimSetDataAsset.create_additive_recoil_sequence(
-            add_dir, add_name, skeleton, src_seq, neutral_fr
+            add_dir, add_name, skeleton, src_seq, neutral_fr, excl_roots
         )
         if add_seq is None:
             raise RuntimeError(f"Failed to create additive recoil {add_name}")
-        unreal.EditorAssetLibrary.save_asset(f"{add_dir}/{add_name}", only_if_is_dirty=False)
+        unreal.EditorAssetLibrary.save_loaded_asset(add_seq, only_if_is_dirty=False)
 
     m = {}
     # Ranged Combat Montages (UpperBody & FullBody)
@@ -972,11 +979,11 @@ def build_m3_combat_montages(skeleton: unreal.Skeleton) -> dict:
             skeleton, asset_name, [clip], ["Strike"], 0.10, 0.18, slot_name=slot,
         )
 
-    # Shield Defense & Directional Cover Hold Montages (Start -> Loop[hold] -> End)
+    # Shield Defense (LeftArm J_L_shoulder_300 only so right weapon arm stays unaffected) & Directional Cover Hold Montages
     m["Defend_Shield"] = create_or_update_montage(
         skeleton, "AM_Zenith_Defend",
         ["wap_DEF_hand_st", "wap_DEF_hand_lp", "wap_DEF_hand_ed"], ["Start", "Loop", "End"],
-        0.10, 0.16, slot_name="UpperBody", loop_section_index=1,
+        0.10, 0.16, slot_name="LeftArm", loop_section_index=1,
     )
     m["Cover_L"] = create_or_update_montage(
         skeleton, "AM_Zenith_Cover_L",
@@ -1182,6 +1189,7 @@ def main() -> None:
     ao_hand, ao_both, ao_rail = build_m3_aim_offsets(skeleton)
     montages = build_event_montages(skeleton)
     montages.update(build_m3_combat_montages(skeleton))
+    unreal.EditorAssetLibrary.save_asset(SKELETON_PATH, only_if_is_dirty=False)
     build_scorch_decal_material()
     anim_set = build_anim_set_data_asset(
         dash_bs, turn_l_bs, turn_r_bs, walk_f_cycle, walk_b_cycle, dash_stop_r, dash_stop_l,

@@ -237,17 +237,28 @@ void AWanzerARHUD::DrawHUD()
 		const FString UpperStr = (AnimInst && !AnimInst->GetActiveUpperBodyClipName().IsNone())
 			? AnimInst->GetActiveUpperBodyClipName().ToString()
 			: TEXT("None");
+		const FString LeftArmStr = (AnimInst && !AnimInst->GetActiveLeftArmClipName().IsNone())
+			? AnimInst->GetActiveLeftArmClipName().ToString()
+			: TEXT("None");
 		const float UpperW = AnimInst ? AnimInst->UpperBodySlotBlendWeight : 0.0f;
+		const float LeftArmW = AnimInst ? AnimInst->LeftArmSlotBlendWeight : 0.0f;
 		const float AimY = AnimInst ? AnimInst->UpperBodyAimYawDeg : 0.0f;
 		const float AimP = AnimInst ? AnimInst->UpperBodyAimPitchDeg : 0.0f;
+		const TCHAR* ModeStr = TEXT("Ready");
+		if (Wanzer->IsDefending() && Wanzer->HasAimTarget()) { ModeStr = TEXT("SHIELD+AIM"); }
+		else if (Wanzer->IsDefending()) { ModeStr = TEXT("SHIELD"); }
+		else if (Wanzer->IsInCover()) { ModeStr = TEXT("COVER"); }
+		else if (Wanzer->HasAimTarget()) { ModeStr = TEXT("AIMING"); }
 		DrawText(
-			FString::Printf(TEXT("Combat: [%s] | Upper(62b): %s (W=%.2f) | Aim=(%+.0f, %+.0f) | %s"),
+			FString::Printf(TEXT("Combat: [%s] | Upper: %s (%.2f) | L-Arm: %s (%.2f) | Aim=(%+.0f, %+.0f) | %s"),
 				WpnStr,
 				*UpperStr,
 				UpperW,
+				*LeftArmStr,
+				LeftArmW,
 				AimY,
 				AimP,
-				Wanzer->IsDefending() ? TEXT("SHIELD") : (Wanzer->IsInCover() ? TEXT("COVER") : (Wanzer->HasAimTarget() ? TEXT("AIMING") : TEXT("Ready")))),
+				ModeStr),
 			FLinearColor(1.0f, 0.76f, 0.45f), TextX, CursorY, GEngine->GetSmallFont(), 0.96f);
 		CursorY += LineH;
 	}

@@ -206,8 +206,10 @@ public:
 	 * Editor utility to extract & compose a 1-frame MeshSpace Additive AimOffset pose sequence
 	 * from orthogonal native Pitch/Yaw sweep clips (e.g. wap_ATK_shot_hand_downup + rightleft),
 	 * with optional component-space torso (J_pelvis_001) and head (J_neck_001) tracking rotation.
+	 * Any bone under ExcludedBoneRoots keeps its neutral reference pose (0 additive delta),
+	 * preventing mirrored off-hand motion from dual-arm native LEFT ALIVE clips.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet|Combat")
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet|Combat", meta = (AutoCreateRefTerm = "ExcludedBoneRoots"))
 	static UAnimSequence* CreateComposedAimOffsetPose(
 		const FString& PackageDir,
 		const FString& AssetName,
@@ -221,19 +223,22 @@ public:
 		float ExtraPelvisYawDeg,
 		float ExtraNeckYawDeg,
 		float ExtraNeckPitchDeg,
-		UAnimSequence* RefPoseSeq);
+		UAnimSequence* RefPoseSeq,
+		const TArray<FName>& ExcludedBoneRoots);
 
 	/**
 	 * Editor utility to duplicate a native recoil AnimSequence into a MeshSpace Additive asset
 	 * referencing its own neutral frame (e.g. last frame where recoil returns to 0).
+	 * Any bone under ExcludedBoneRoots is pinned to its neutral-frame pose (0 additive recoil).
 	 */
-	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet|Combat")
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet|Combat", meta = (AutoCreateRefTerm = "ExcludedBoneRoots"))
 	static UAnimSequence* CreateAdditiveRecoilSequence(
 		const FString& PackageDir,
 		const FString& AssetName,
 		USkeleton* Skeleton,
 		UAnimSequence* SourceSeq,
-		int32 NeutralFrameIndex = -1);
+		int32 NeutralFrameIndex,
+		const TArray<FName>& ExcludedBoneRoots);
 
 	/** Editor utility to create or update a 2D UAimOffsetBlendSpace with exact axis bounds & grid samples. */
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet|Combat")

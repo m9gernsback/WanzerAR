@@ -1,9 +1,12 @@
 """Rebuild /Game/Wanzer/Animations/ABP_Zenith_HW2 into the compact Lyra-style UE 5.9 hierarchy
-with M3 62/69 Upper/Lower Body Combat Layering + 3 Native AimOffsets + AdditiveRecoil:
+with M3 62/69 Upper/Lower Body Combat Layering + Per-Arm LeftArm Shield Slot + 3 Native AimOffsets + AdditiveRecoil:
   - AnimGraph:
       MainStates -> SaveCachedPose("Locomotion")
       UseCachedPose("Locomotion") -> Slot(UpperBody)
       LayeredBoneBlend(Base=Locomotion, BlendPoses_0=UpperBody, BranchFilter=J_pelvis_001 [62 upper bones], MeshSpaceRotationBlend=true)
+        -> SaveCachedPose("UpperBlended")
+      UseCachedPose("UpperBlended") -> Slot(LeftArm)
+      LayeredBoneBlend(Base=UpperBlended, BlendPoses_0=LeftArm, BranchFilter=J_L_shoulder_300 [left shield arm only], MeshSpaceRotationBlend=false)
         -> RotationOffsetBlendSpace(AO_Zenith_Handgun,  X=AimYaw, Y=AimPitch, Alpha=HandgunAimAlpha)
         -> RotationOffsetBlendSpace(AO_Zenith_BothShot, X=AimPitch, Alpha=BothShotAimAlpha)
         -> RotationOffsetBlendSpace(AO_Zenith_Railgun,  X=AimPitch, Alpha=RailgunAimAlpha)
@@ -35,8 +38,18 @@ LYRA_DSL = r"""(animgraph `AnimGraph`
     :`BlendWeights_0` (`self.UpperBodySlotBlendWeight`)
     :`bMeshSpaceRotationBlend` true
     :`LayerSetup` [(struct :`BranchFilters` [(struct :`BoneName` J_pelvis_001 :`BlendDepth` 0)])]))
+  (bind CacheUpper (`SaveCachedPose` :`Pose` UpperLayer :`CacheName` "UpperBlended"))
+  (bind UpperForLeftBase (`UseCachedPose` :`Cache` "UpperBlended"))
+  (bind UpperForLeftSlot (`UseCachedPose` :`Cache` "UpperBlended"))
+  (bind LeftArmSlot (`Slot` :`Source` UpperForLeftSlot :`SlotName` LeftArm))
+  (bind LeftArmLayer (`LayeredBoneBlend`
+    :`BasePose` UpperForLeftBase
+    :`BlendPoses_0` LeftArmSlot
+    :`BlendWeights_0` (`self.LeftArmSlotBlendWeight`)
+    :`bMeshSpaceRotationBlend` false
+    :`LayerSetup` [(struct :`BranchFilters` [(struct :`BoneName` J_L_shoulder_300 :`BlendDepth` 0)])]))
   (bind AimHandgun (`RotationOffsetBlendSpace`
-    :`BasePose` UpperLayer
+    :`BasePose` LeftArmLayer
     :`X` (`self.UpperBodyAimYawDeg`)
     :`Y` (`self.UpperBodyAimPitchDeg`)
     :`Alpha` (`self.HandgunAimAlpha`)

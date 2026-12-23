@@ -625,7 +625,7 @@ void AWanzerARPlayerController::OnDefendStarted(const FInputActionValue&)
 	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
 	{
 		Wanzer->SetDefending(true);
-		ShowToast(TEXT("Shield Guard: UP (UpperBody Layering - walk while guarding!)"));
+		ShowToast(TEXT("Shield Guard: UP (LeftArm J_L_shoulder_300 - walk & aim while guarding!)"));
 	}
 }
 

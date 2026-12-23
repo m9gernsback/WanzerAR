@@ -247,7 +247,8 @@ public:
 
 	/**
 	 * Deterministic thread-safe combat layer update (UpperBody 62-bone blend weight,
-	 * AimOffset Yaw/Pitch smoothing, AimOffset alphas, and AdditiveRecoil alpha).
+	 * LeftArm J_L_shoulder_300 shield blend weight, AimOffset Yaw/Pitch smoothing,
+	 * AimOffset alphas, and AdditiveRecoil alpha).
 	 */
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
 	void AdvanceCombatLayerState(
@@ -257,7 +258,8 @@ public:
 		float InTargetAimPitchDeg,
 		EWanzerWeaponType InWeapon,
 		bool bInUpperBodyMontagePlaying,
-		bool bInRecoilMontagePlaying);
+		bool bInRecoilMontagePlaying,
+		bool bInLeftArmMontagePlaying = false);
 
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
 	void SetAimState(bool bEnableAim, float InTargetYawDeg, float InTargetPitchDeg, EWanzerWeaponType InWeapon);
@@ -282,6 +284,9 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
 	FName GetActiveUpperBodyClipName() const { return ActiveUpperBodyClipName; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	FName GetActiveLeftArmClipName() const { return ActiveLeftArmClipName; }
 
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
 	bool IsPlayingCombatMontage() const;
@@ -448,6 +453,10 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
 	float UpperBodySlotBlendWeight = 0.0f;
 
+	/** Smoothly blends LeftArm slot over UpperBody on J_L_shoulder_300 (left shield arm only; right weapon arm untouched). */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	float LeftArmSlotBlendWeight = 0.0f;
+
 	/** Individual AimOffset BlendSpace alphas (0..1) so Handgun / BothShot / Railgun blend smoothly without pops. */
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
 	float HandgunAimAlpha = 0.0f;
@@ -479,6 +488,9 @@ public:
 
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
 	FName ActiveUpperBodyClipName = NAME_None;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	FName ActiveLeftArmClipName = NAME_None;
 
 protected:
 	UAnimSequence* ResolveClipByName(FName ClipName) const;
@@ -526,11 +538,16 @@ protected:
 	float SnapshotTargetAimPitchDeg = 0.0f;
 	EWanzerWeaponType SnapshotWeaponType = EWanzerWeaponType::Handgun;
 	bool bSnapshotUpperBodyMontagePlaying = false;
+	bool bSnapshotLeftArmMontagePlaying = false;
 	bool bSnapshotRecoilMontagePlaying = false;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UAnimMontage> ActiveUpperBodyMontage;
 	FName ActiveUpperBodyEventName = NAME_None;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> ActiveLeftArmMontage;
+	FName ActiveLeftArmEventName = NAME_None;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UAnimMontage> ActiveRecoilMontage;
