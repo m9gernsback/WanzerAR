@@ -1,7 +1,6 @@
 #include "Misc/AutomationTest.h"
 #include "Tests/AutomationCommon.h"
 #include "Animation/AimOffsetBlendSpace.h"
-#include "Animation/AimOffsetBlendSpace1D.h"
 #include "Animation/AnimMontage.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -102,11 +101,11 @@ bool FWanzerM3CombatAnimSetTest::RunTest(const FString& Parameters)
 		}
 		if (AnimSet->BothShotAimOffset)
 		{
-			TestEqual(TEXT("AO_Zenith_BothShot has 5-point 1D pitch samples"), AnimSet->BothShotAimOffset->GetNumSamples(), 5);
+			TestEqual(TEXT("AO_Zenith_BothShot has 9-point 2D grid"), AnimSet->BothShotAimOffset->GetNumSamples(), 9);
 		}
 		if (AnimSet->RailgunAimOffset)
 		{
-			TestEqual(TEXT("AO_Zenith_Railgun has 5-point 1D pitch samples"), AnimSet->RailgunAimOffset->GetNumSamples(), 5);
+			TestEqual(TEXT("AO_Zenith_Railgun has 9-point 2D grid"), AnimSet->RailgunAimOffset->GetNumSamples(), 9);
 		}
 
 		// Verify key M3 montages exist & use exact intended slots
@@ -230,7 +229,21 @@ bool FWanzerM3CombatLayeringAndSkillTest::RunTest(const FString& Parameters)
 	const FQuat BaseRightArmRot = MeshComp->GetSocketTransform(TEXT("J_R_wrist_weapon_800"), RTS_Component).GetRotation();
 	const FQuat BaseRightRelRot = GetPelvisRelRot(TEXT("J_R_wrist_weapon_800"));
 	const FQuat BaseLeftRelRot = GetPelvisRelRot(TEXT("J_L_wrist_weapon_801"));
+	const FQuat BasePelvisRot = MeshComp->GetSocketTransform(TEXT("J_pelvis_001"), RTS_Component).GetRotation();
 	const FQuat BaseHipRot = MeshComp->GetSocketTransform(TEXT("J_hip_400"), RTS_Component).GetRotation();
+	const FQuat BaseLLegRot = MeshComp->GetSocketTransform(TEXT("J_L_upLeg_600"), RTS_Component).GetRotation();
+	const FQuat BaseRLegRot = MeshComp->GetSocketTransform(TEXT("J_R_upLeg_500"), RTS_Component).GetRotation();
+	const FVector BaseJointRootLoc = MeshComp->GetSocketTransform(TEXT("jointroot_000"), RTS_Component).GetLocation();
+
+	const auto MeasureShoulderRollDeg = [&]() -> float
+	{
+		const FVector LSh = MeshComp->GetSocketTransform(TEXT("J_L_shoulder_300"), RTS_Component).GetLocation();
+		const FVector RSh = MeshComp->GetSocketTransform(TEXT("J_R_shoulder_200"), RTS_Component).GetLocation();
+		const FVector Span = LSh - RSh;
+		const double Len = Span.Size();
+		return (Len > 1e-3) ? static_cast<float>(FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FMath::Abs(Span.Z) / Len, 0.0, 1.0)))) : 0.0f;
+	};
+	const float BaseShoulderRollDeg = MeasureShoulderRollDeg();
 
 	// 1) Native 2D AimOffset (AO_Zenith_Handgun) rotates right weapon arm & torso without disturbing J_hip_400 OR mirroring left shield arm
 	const FVector AimPt = Wanzer->GetAimOriginWorldLocation() + FVector(80.0, 70.0, 60.0); // ~+41 deg Right, ~+30 deg Up
@@ -256,6 +269,50 @@ bool FWanzerM3CombatLayeringAndSkillTest::RunTest(const FString& Parameters)
 	TestTrue(FString::Printf(TEXT("AO_Zenith_Handgun rotated J_R_wrist_weapon_800 (%.1f deg > 10 deg, pelvis-rel %.1f deg)"), ArmDeltaDeg, RightRelDeltaDeg), ArmDeltaDeg > 10.0f && RightRelDeltaDeg > 10.0f);
 	TestTrue(FString::Printf(TEXT("Left shield arm stayed locked relative to torso during right-hand AimOffset (%.2f deg < 2.0 deg)"), LeftRelDeltaDeg), LeftRelDeltaDeg < 2.0f);
 	TestTrue(FString::Printf(TEXT("Lower-body J_hip_400 stayed locked during AimOffset (%.2f deg < 2 deg)"), HipDeltaDeg), HipDeltaDeg < 2.0f);
+
+	// 1b) Cycling R to BothShot & Railgun while aiming down-right at tabletop cursor:
+	//     both 2D AimOffsets must track Yaw+Pitch with ZERO sideways body roll and ZERO lower-body / root distortion
+	const FVector DownRightAimPt = Wanzer->GetAimOriginWorldLocation() + FVector(70.0, 55.0, -55.0); // ~+38 deg Right, ~-32 deg Down
+	Wanzer->SetAimTargetWorldLocation(DownRightAimPt);
+	for (EWanzerWeaponType HeavyWpn : { EWanzerWeaponType::BothShot, EWanzerWeaponType::Railgun })
+	{
+		const TCHAR* WpnTag = (HeavyWpn == EWanzerWeaponType::BothShot) ? TEXT("BothShot") : TEXT("Railgun");
+		Wanzer->SetEquippedWeapon(HeavyWpn);
+		for (int32 i = 0; i < 16; ++i)
+		{
+			WorldWrapper.TickTestWorld(0.05f);
+		}
+		MeshComp->RefreshBoneTransforms();
+
+		const float ActiveAlpha = (HeavyWpn == EWanzerWeaponType::BothShot) ? Anim->BothShotAimAlpha : Anim->RailgunAimAlpha;
+		const FQuat CurPelvisRot = MeshComp->GetSocketTransform(TEXT("J_pelvis_001"), RTS_Component).GetRotation();
+		const FQuat CurHipRot = MeshComp->GetSocketTransform(TEXT("J_hip_400"), RTS_Component).GetRotation();
+		const FQuat CurLLegRot = MeshComp->GetSocketTransform(TEXT("J_L_upLeg_600"), RTS_Component).GetRotation();
+		const FQuat CurRLegRot = MeshComp->GetSocketTransform(TEXT("J_R_upLeg_500"), RTS_Component).GetRotation();
+		const FVector CurJointRootLoc = MeshComp->GetSocketTransform(TEXT("jointroot_000"), RTS_Component).GetLocation();
+		const float PelvisTrackDeg = FMath::RadiansToDegrees(BasePelvisRot.AngularDistance(CurPelvisRot));
+		const float ShoulderRollDeltaDeg = FMath::Abs(MeasureShoulderRollDeg() - BaseShoulderRollDeg);
+		const float HeavyHipDeltaDeg = FMath::RadiansToDegrees(BaseHipRot.AngularDistance(CurHipRot));
+		const float HeavyLLegDeltaDeg = FMath::RadiansToDegrees(BaseLLegRot.AngularDistance(CurLLegRot));
+		const float HeavyRLegDeltaDeg = FMath::RadiansToDegrees(BaseRLegRot.AngularDistance(CurRLegRot));
+		const float RootShiftCm = static_cast<float>(FVector::Dist(BaseJointRootLoc, CurJointRootLoc));
+
+		TestTrue(FString::Printf(TEXT("%s 2D AimOffset alpha active (%.2f > 0.85)"), WpnTag, ActiveAlpha), ActiveAlpha > 0.85f);
+		TestTrue(FString::Printf(TEXT("%s torso tracked 2D down-right target (%.1f deg > 15 deg)"), WpnTag, PelvisTrackDeg), PelvisTrackDeg > 15.0f);
+		TestTrue(FString::Printf(TEXT("%s shoulder horizon stayed level / zero sideways body tilt (roll delta %.2f deg < 2.0 deg)"), WpnTag, ShoulderRollDeltaDeg), ShoulderRollDeltaDeg < 2.0f);
+		TestTrue(FString::Printf(TEXT("%s jointroot_000 stayed pinned (shift %.2f cm < 0.5 cm)"), WpnTag, RootShiftCm), RootShiftCm < 0.5f);
+		TestTrue(FString::Printf(TEXT("%s J_hip_400 stayed locked (%.2f deg < 1.0 deg)"), WpnTag, HeavyHipDeltaDeg), HeavyHipDeltaDeg < 1.0f);
+		TestTrue(FString::Printf(TEXT("%s legs stayed locked (L=%.2f deg, R=%.2f deg < 1.0 deg)"), WpnTag, HeavyLLegDeltaDeg, HeavyRLegDeltaDeg), HeavyLLegDeltaDeg < 1.0f && HeavyRLegDeltaDeg < 1.0f);
+
+		if (HeavyWpn == EWanzerWeaponType::Railgun)
+		{
+			const float RailRightRelDeg = FMath::RadiansToDegrees(BaseRightRelRot.AngularDistance(GetPelvisRelRot(TEXT("J_R_wrist_weapon_800"))));
+			const float RailLeftRelDeg = FMath::RadiansToDegrees(BaseLeftRelRot.AngularDistance(GetPelvisRelRot(TEXT("J_L_wrist_weapon_801"))));
+			TestTrue(FString::Printf(TEXT("Railgun right weapon arm tracked independently (%.1f deg > 15 deg)"), RailRightRelDeg), RailRightRelDeg > 15.0f);
+			TestTrue(FString::Printf(TEXT("Railgun left shield arm stayed locked (%.2f deg < 2.0 deg)"), RailLeftRelDeg), RailLeftRelDeg < 2.0f);
+		}
+	}
+	Wanzer->SetEquippedWeapon(EWanzerWeaponType::Handgun);
 
 	// 2) Per-Arm Shield Guard (LeftArm slot on J_L_shoulder_300): raises left shield WITHOUT mirroring right rifle arm
 	Wanzer->ClearAimTargetWorldLocation();

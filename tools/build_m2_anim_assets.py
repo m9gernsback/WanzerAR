@@ -737,23 +737,33 @@ def build_event_montages(skeleton: unreal.Skeleton) -> dict:
 
 
 def build_m3_aim_offsets(skeleton: unreal.Skeleton) -> tuple:
-    """Build Zenith's 3 native MeshSpace Additive AimOffset BlendSpaces from exact FK-verified HLK sweep frames:
-      1) AO_Zenith_Handgun (2D, Yaw [-45,+45] x Pitch [-45,+45]):
+    """Build Zenith's 3 native 2D MeshSpace Additive AimOffset BlendSpaces (all zero-roll, upper-body isolated):
+      1) AO_Zenith_Handgun (2D, Yaw [-45,+45] x Pitch [-45,+45], right-arm masked):
            - Pitch: wap_ATK_shot_hand_downup (0.5 deg/f around f=140 -> -45=f50, 0=f140, +45=f230)
            - Yaw:   wap_ATK_shot_hand_rightleft (0.5 deg/f around f=100 -> -45L=f180, 0=f100, +45R=f10)
-           - Plus subtle component-space J_pelvis_001 torso yaw & J_neck_001 head tracking.
-      2) AO_Zenith_BothShot (1D, Pitch [-30,+30]):
-           - Pitch: wap_ATK_bothshot_atk_downup (f=0=-30, f=40=0, f=80=+30) + head pitch tracking.
-      3) AO_Zenith_Railgun (1D, Pitch [-35,+45]):
-           - Composed torso pitch (bothshot_atk_downup) + shoulder elevation (shot_hand_downup) + head pitch.
+           - Component-space J_pelvis_001 torso yaw & J_neck_001 head tracking (0 deg Roll, 0 lower-body shift).
+      2) AO_Zenith_BothShot (2D, Yaw [-45,+45] x Pitch [-35,+35], dual shoulder cannons):
+           - Pure component-space J_pelvis_001 Yaw * Pitch + J_neck_001 tracking (replaces oblique-axis
+             wap_ATK_bothshot_atk_downup which carried -11.8 deg Roll and lower-body leg distortion).
+      3) AO_Zenith_Railgun (2D, Yaw [-45,+45] x Pitch [-45,+45], right-arm masked):
+           - Right-arm wap_ATK_shot_hand_downup + steady right-arm yaw assist + pure zero-roll J_pelvis_001
+             Yaw * Pitch + J_neck_001 tracking (excludes J_L_shoulder_300 so left shield stays unaffected).
     """
     ao_dir = f"{OUT_DIR}/AimOffsets"
     ensure_dir(ao_dir)
 
+    # Clean up legacy 1D pitch-only pose assets from prior builds
+    for legacy_pose in (
+        "AO_Pose_BothShot_D30", "AO_Pose_BothShot_D15", "AO_Pose_BothShot_C0", "AO_Pose_BothShot_U15", "AO_Pose_BothShot_U30",
+        "AO_Pose_Railgun_D35", "AO_Pose_Railgun_D15", "AO_Pose_Railgun_C0", "AO_Pose_Railgun_U20", "AO_Pose_Railgun_U45",
+    ):
+        legacy_path = f"{ao_dir}/{legacy_pose}"
+        if unreal.EditorAssetLibrary.does_asset_exist(legacy_path):
+            unreal.EditorAssetLibrary.delete_asset(legacy_path)
+
     seq_hand_du = unreal.load_asset(f"{ANIM_DIR}/wap_ATK_shot_hand_downup")
     seq_hand_rl = unreal.load_asset(f"{ANIM_DIR}/wap_ATK_shot_hand_rightleft")
-    seq_both_du = unreal.load_asset(f"{ANIM_DIR}/wap_ATK_bothshot_atk_downup")
-    if not seq_hand_du or not seq_hand_rl or not seq_both_du:
+    if not seq_hand_du or not seq_hand_rl:
         raise RuntimeError("Missing native AimOffset source AnimSequences")
 
     # 1) AO_Zenith_Handgun (9-point 2D grid, right-arm masked: exclude J_L_shoulder_300 so left shield stays natural)
@@ -763,7 +773,7 @@ def build_m3_aim_offsets(skeleton: unreal.Skeleton) -> tuple:
     hand_ref = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
         ao_dir, "AO_Pose_Hand_Ref", skeleton,
         seq_hand_du, 140, 140, seq_hand_rl, 100, 100,
-        0.0, 0.0, 0.0, None, right_only_mask,
+        0.0, 0.0, 0.0, 0.0, None, right_only_mask,
     )
     if hand_ref is None:
         raise RuntimeError("Failed to create AO_Pose_Hand_Ref")
@@ -781,6 +791,7 @@ def build_m3_aim_offsets(skeleton: unreal.Skeleton) -> tuple:
                 seq_hand_du, p_fr, 140,
                 seq_hand_rl, y_fr, 100,
                 y_deg * 0.45,
+                0.0,
                 y_deg * 0.30,
                 p_deg * 0.35,
                 hand_ref,
@@ -802,74 +813,95 @@ def build_m3_aim_offsets(skeleton: unreal.Skeleton) -> tuple:
         raise RuntimeError("Failed to build AO_Zenith_Handgun")
     unreal.EditorAssetLibrary.save_loaded_asset(ao_hand, only_if_is_dirty=False)
 
-    # 2) AO_Zenith_BothShot (5-point 1D pitch, dual shoulder cannons -> keep both arms)
+    # 2) AO_Zenith_BothShot (9-point 2D grid, dual shoulder cannons -> pure zero-roll torso Yaw*Pitch + head tracking)
     both_ref = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
         ao_dir, "AO_Pose_BothShot_Ref", skeleton,
-        seq_both_du, 40, 40, None, 0, 0,
-        0.0, 0.0, 0.0, None, no_mask,
+        None, 0, 0, None, 0, 0,
+        0.0, 0.0, 0.0, 0.0, None, no_mask,
     )
+    if both_ref is None:
+        raise RuntimeError("Failed to create AO_Pose_BothShot_Ref")
     unreal.EditorAssetLibrary.save_loaded_asset(both_ref, only_if_is_dirty=False)
 
     both_samples = []
     both_coords = []
-    for tag, p_deg, p_fr in (("D30", -30.0, 0), ("D15", -15.0, 20), ("C0", 0.0, 40), ("U15", 15.0, 60), ("U30", 30.0, 80)):
-        pose_name = f"AO_Pose_BothShot_{tag}"
-        pose = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
-            ao_dir, pose_name, skeleton,
-            seq_both_du, p_fr, 40, None, 0, 0,
-            0.0, 0.0, p_deg * 0.35, both_ref, no_mask,
-        )
-        unreal.EditorAssetLibrary.save_loaded_asset(pose, only_if_is_dirty=False)
-        both_samples.append(pose)
-        both_coords.append(p_deg)
+    both_yaw_grid = [("L", -45.0), ("C", 0.0), ("R", 45.0)]
+    both_pitch_grid = [("D", -35.0), ("C", 0.0), ("U", 35.0)]
+    for p_tag, p_deg in both_pitch_grid:
+        for y_tag, y_deg in both_yaw_grid:
+            pose_name = f"AO_Pose_BothShot_{p_tag}{y_tag}"
+            pose = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
+                ao_dir, pose_name, skeleton,
+                None, 0, 0,
+                None, 0, 0,
+                y_deg * 0.75,
+                p_deg * 0.65,
+                y_deg * 0.25,
+                p_deg * 0.35,
+                both_ref,
+                no_mask,
+            )
+            if pose is None:
+                raise RuntimeError(f"Failed to create {pose_name}")
+            unreal.EditorAssetLibrary.save_loaded_asset(pose, only_if_is_dirty=False)
+            both_samples.append(pose)
+            both_coords.append(unreal.Vector2D(y_deg, p_deg))
 
-    ao_both = unreal.WanzerAnimSetDataAsset.create_or_update_aim_offset1d(
+    ao_both = unreal.WanzerAnimSetDataAsset.create_or_update_aim_offset2d(
         OUT_DIR, "AO_Zenith_BothShot", skeleton,
-        "AimPitch", -30.0, 30.0,
+        "AimYaw", -45.0, 45.0,
+        "AimPitch", -35.0, 35.0,
         both_samples, both_coords,
     )
     if ao_both is None:
         raise RuntimeError("Failed to build AO_Zenith_BothShot")
     unreal.EditorAssetLibrary.save_loaded_asset(ao_both, only_if_is_dirty=False)
 
-    # 3) AO_Zenith_Railgun (5-point 1D pitch, right-shoulder mount -> exclude J_L_shoulder_300)
+    # 3) AO_Zenith_Railgun (9-point 2D grid, right-wrist heavy railgun -> right-arm elevation/yaw + zero-roll torso Yaw*Pitch)
     rail_ref = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
         ao_dir, "AO_Pose_Railgun_Ref", skeleton,
-        seq_both_du, 40, 40, seq_hand_du, 140, 140,
-        0.0, 0.0, 0.0, None, right_only_mask,
+        seq_hand_du, 140, 140, seq_hand_rl, 100, 100,
+        0.0, 0.0, 0.0, 0.0, None, right_only_mask,
     )
+    if rail_ref is None:
+        raise RuntimeError("Failed to create AO_Pose_Railgun_Ref")
     unreal.EditorAssetLibrary.save_loaded_asset(rail_ref, only_if_is_dirty=False)
 
     rail_samples = []
     rail_coords = []
-    for tag, p_deg, both_fr, hand_fr in (
-        ("D35", -35.0, 0, 70),
-        ("D15", -15.0, 20, 110),
-        ("C0", 0.0, 40, 140),
-        ("U20", 20.0, 65, 180),
-        ("U45", 45.0, 80, 230),
-    ):
-        pose_name = f"AO_Pose_Railgun_{tag}"
-        pose = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
-            ao_dir, pose_name, skeleton,
-            seq_both_du, both_fr, 40,
-            seq_hand_du, hand_fr, 140,
-            0.0, 0.0, p_deg * 0.30, rail_ref, right_only_mask,
-        )
-        unreal.EditorAssetLibrary.save_loaded_asset(pose, only_if_is_dirty=False)
-        rail_samples.append(pose)
-        rail_coords.append(p_deg)
+    rail_yaw_grid = [("L", -45.0, 145), ("C", 0.0, 100), ("R", 45.0, 55)]
+    rail_pitch_grid = [("D", -45.0, 50), ("C", 0.0, 140), ("U", 45.0, 230)]
+    for p_tag, p_deg, p_fr in rail_pitch_grid:
+        for y_tag, y_deg, y_fr in rail_yaw_grid:
+            pose_name = f"AO_Pose_Railgun_{p_tag}{y_tag}"
+            pose = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
+                ao_dir, pose_name, skeleton,
+                seq_hand_du, p_fr, 140,
+                seq_hand_rl, y_fr, 100,
+                y_deg * 0.55,
+                p_deg * 0.30,
+                y_deg * 0.30,
+                p_deg * 0.35,
+                rail_ref,
+                right_only_mask,
+            )
+            if pose is None:
+                raise RuntimeError(f"Failed to create {pose_name}")
+            unreal.EditorAssetLibrary.save_loaded_asset(pose, only_if_is_dirty=False)
+            rail_samples.append(pose)
+            rail_coords.append(unreal.Vector2D(y_deg, p_deg))
 
-    ao_rail = unreal.WanzerAnimSetDataAsset.create_or_update_aim_offset1d(
+    ao_rail = unreal.WanzerAnimSetDataAsset.create_or_update_aim_offset2d(
         OUT_DIR, "AO_Zenith_Railgun", skeleton,
-        "AimPitch", -35.0, 45.0,
+        "AimYaw", -45.0, 45.0,
+        "AimPitch", -45.0, 45.0,
         rail_samples, rail_coords,
     )
     if ao_rail is None:
         raise RuntimeError("Failed to build AO_Zenith_Railgun")
     unreal.EditorAssetLibrary.save_loaded_asset(ao_rail, only_if_is_dirty=False)
 
-    unreal.log("[M3] Built 3 native AimOffsets: AO_Zenith_Handgun (9pt 2D), AO_Zenith_BothShot (5pt 1D), AO_Zenith_Railgun (5pt 1D)")
+    unreal.log("[M3] Built 3 native 2D AimOffsets: AO_Zenith_Handgun (9pt), AO_Zenith_BothShot (9pt), AO_Zenith_Railgun (9pt)")
     return ao_hand, ao_both, ao_rail
 
 
@@ -880,14 +912,24 @@ def build_m3_combat_montages(skeleton: unreal.Skeleton) -> dict:
 
     # Create non-destructive MeshSpace Additive recoil copies referencing their neutral end frame.
     # Single-right-arm weapons mask out J_L_shoulder_300 so left shield does not kick back in mirror.
+    # Heavy bothshot/railgun recoil also masks out J_hip_400 + hip skirt armor (and pins jointroot_000)
+    # so firing while walking/dashing never disturbs lower-body stride or tilts legs.
     right_only_mask = [unreal.Name("J_L_shoulder_300")]
-    no_mask = []
+    lower_body_mask = [
+        unreal.Name("J_hip_400"),
+        unreal.Name("J_hip_parts01_410"),
+        unreal.Name("J_hip_parts02_430"),
+        unreal.Name("J_hip_parts04_440"),
+        unreal.Name("J_hip_parts03_420"),
+        unreal.Name("J_hip_parts02_450"),
+        unreal.Name("J_hip_parts04_460"),
+    ]
     recoil_sources = [
         ("ADD_wap_ATK_shot_hand_atk", "wap_ATK_shot_hand_atk", -1, right_only_mask),
         ("ADD_wap_ATK_shoulder_atk",  "wap_ATK_shoulder_atk",  0,  right_only_mask),
-        ("ADD_wap_ATK_bothshot_atk",  "wap_ATK_bothshot_atk",  0,  no_mask),
+        ("ADD_wap_ATK_bothshot_atk",  "wap_ATK_bothshot_atk",  0,  lower_body_mask),
         # HLK wap_ATK_railgun_atk has identity tracks; pair heavy bothshot recoil for tangible railgun kick
-        ("ADD_wap_ATK_railgun_atk",   "wap_ATK_bothshot_atk",  0,  right_only_mask),
+        ("ADD_wap_ATK_railgun_atk",   "wap_ATK_bothshot_atk",  0,  right_only_mask + lower_body_mask),
     ]
     for add_name, src_name, neutral_fr, excl_roots in recoil_sources:
         src_seq = unreal.load_asset(f"{ANIM_DIR}/{src_name}")
@@ -1083,8 +1125,8 @@ def build_anim_set_data_asset(
     dash_stop_r: unreal.AnimComposite,
     dash_stop_l: unreal.AnimComposite,
     ao_hand: unreal.AimOffsetBlendSpace,
-    ao_both: unreal.AimOffsetBlendSpace1D,
-    ao_rail: unreal.AimOffsetBlendSpace1D,
+    ao_both: unreal.AimOffsetBlendSpace,
+    ao_rail: unreal.AimOffsetBlendSpace,
     montages: dict,
 ) -> unreal.WanzerAnimSetDataAsset:
     asset_path = f"{OUT_DIR}/DA_Zenith_AnimSet"

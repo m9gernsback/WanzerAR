@@ -8,8 +8,8 @@ with M3 62/69 Upper/Lower Body Combat Layering + Per-Arm LeftArm Shield Slot + 3
       UseCachedPose("UpperBlended") -> Slot(LeftArm)
       LayeredBoneBlend(Base=UpperBlended, BlendPoses_0=LeftArm, BranchFilter=J_L_shoulder_300 [left shield arm only], MeshSpaceRotationBlend=false)
         -> RotationOffsetBlendSpace(AO_Zenith_Handgun,  X=AimYaw, Y=AimPitch, Alpha=HandgunAimAlpha)
-        -> RotationOffsetBlendSpace(AO_Zenith_BothShot, X=AimPitch, Alpha=BothShotAimAlpha)
-        -> RotationOffsetBlendSpace(AO_Zenith_Railgun,  X=AimPitch, Alpha=RailgunAimAlpha)
+        -> RotationOffsetBlendSpace(AO_Zenith_BothShot, X=AimYaw, Y=AimPitch, Alpha=BothShotAimAlpha)
+        -> RotationOffsetBlendSpace(AO_Zenith_Railgun,  X=AimYaw, Y=AimPitch, Alpha=RailgunAimAlpha)
         -> ApplyMeshSpaceAdditive(Additive=Slot(AdditiveRecoil, Source=IdentityPose), Alpha=AdditiveRecoilAlpha)
         -> Slot(FullBody)
         -> Inertialization -> Root
@@ -56,12 +56,14 @@ LYRA_DSL = r"""(animgraph `AnimGraph`
     :`BlendSpace` /Game/Wanzer/Animations/AO_Zenith_Handgun.AO_Zenith_Handgun))
   (bind AimBothShot (`RotationOffsetBlendSpace`
     :`BasePose` AimHandgun
-    :`X` (`self.UpperBodyAimPitchDeg`)
+    :`X` (`self.UpperBodyAimYawDeg`)
+    :`Y` (`self.UpperBodyAimPitchDeg`)
     :`Alpha` (`self.BothShotAimAlpha`)
     :`BlendSpace` /Game/Wanzer/Animations/AO_Zenith_BothShot.AO_Zenith_BothShot))
   (bind AimRailgun (`RotationOffsetBlendSpace`
     :`BasePose` AimBothShot
-    :`X` (`self.UpperBodyAimPitchDeg`)
+    :`X` (`self.UpperBodyAimYawDeg`)
+    :`Y` (`self.UpperBodyAimPitchDeg`)
     :`Alpha` (`self.RailgunAimAlpha`)
     :`BlendSpace` /Game/Wanzer/Animations/AO_Zenith_Railgun.AO_Zenith_Railgun))
   (bind RecoilRef (`IdentityPose`))

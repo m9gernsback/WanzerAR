@@ -102,13 +102,13 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet|Combat")
 	TObjectPtr<UAimOffsetBlendSpace> HandgunAimOffset;
 
-	/** Native 1D AimOffset for Dual Shoulder Cannons (Pitch [-30,+30] from wap_ATK_bothshot_atk_downup). */
+	/** Native 2D AimOffset for Dual Shoulder Cannons (Yaw [-45,+45] x Pitch [-35,+35], zero-roll upper torso). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet|Combat")
-	TObjectPtr<UAimOffsetBlendSpace1D> BothShotAimOffset;
+	TObjectPtr<UAimOffsetBlendSpace> BothShotAimOffset;
 
-	/** Native 1D AimOffset for Heavy Railgun (Pitch [-35,+45] composed on top of wap_ATK_railgun_lp). */
+	/** Native 2D AimOffset for Heavy Railgun (Yaw [-45,+45] x Pitch [-45,+45], right-arm masked, zero-roll torso). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet|Combat")
-	TObjectPtr<UAimOffsetBlendSpace1D> RailgunAimOffset;
+	TObjectPtr<UAimOffsetBlendSpace> RailgunAimOffset;
 
 	/** Authentic LEFT ALIVE 1D TurnRate BlendSpace (X=0: wap_IDO_walk_turn0_L <-> X=100: wap_IDO_walk_turn90_L). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
@@ -221,6 +221,7 @@ public:
 		int32 YawFrame,
 		int32 YawNeutralFrame,
 		float ExtraPelvisYawDeg,
+		float ExtraPelvisPitchDeg,
 		float ExtraNeckYawDeg,
 		float ExtraNeckPitchDeg,
 		UAnimSequence* RefPoseSeq,

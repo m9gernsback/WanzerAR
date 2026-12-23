@@ -614,6 +614,7 @@ UAnimSequence* UWanzerAnimSetDataAsset::CreateComposedAimOffsetPose(
 	int32 YawFrame,
 	int32 YawNeutralFrame,
 	float ExtraPelvisYawDeg,
+	float ExtraPelvisPitchDeg,
 	float ExtraNeckYawDeg,
 	float ExtraNeckPitchDeg,
 	UAnimSequence* RefPoseSeq,
@@ -723,10 +724,14 @@ UAnimSequence* UWanzerAnimSetDataAsset::CreateComposedAimOffsetPose(
 				FinalPos += (SampleTm.GetTranslation() - NeutralTm.GetTranslation());
 			}
 
-			// Optional component-space torso/head aim tracking (+Yaw = Right around +Z; +Pitch = Up around Mesh +X)
-			if (BoneName == PelvisName && !FMath::IsNearlyZero(ExtraPelvisYawDeg))
+			// Optional component-space torso/head aim tracking (+Yaw = Right around +Z; +Pitch = Up around Mesh +X).
+			// Compose as CompYaw * CompPitch (pitch around horizontal +X first, then yaw around vertical +Z) so
+			// shoulder horizon stays strictly level (0.0 deg Roll) across every Yaw x Pitch corner.
+			if (BoneName == PelvisName && (!FMath::IsNearlyZero(ExtraPelvisYawDeg) || !FMath::IsNearlyZero(ExtraPelvisPitchDeg)))
 			{
-				const FQuat CompDelta(FVector::UpVector, FMath::DegreesToRadians(ExtraPelvisYawDeg));
+				const FQuat CompYaw(FVector::UpVector, FMath::DegreesToRadians(ExtraPelvisYawDeg));
+				const FQuat CompPitch(FVector::ForwardVector, FMath::DegreesToRadians(ExtraPelvisPitchDeg));
+				const FQuat CompDelta = CompYaw * CompPitch;
 				const FQuat LocalDelta = CompRefRots[BoneIdx].Inverse() * CompDelta * CompRefRots[BoneIdx];
 				FinalRot = FinalRot * LocalDelta;
 			}
@@ -819,6 +824,7 @@ UAnimSequence* UWanzerAnimSetDataAsset::CreateAdditiveRecoilSequence(
 
 	const FReferenceSkeleton& RefSkel = Skeleton->GetReferenceSkeleton();
 	const TSet<int32> ExcludedRootIndices = ResolveExcludedRootIndices(RefSkel, ExcludedBoneRoots);
+	const bool bPinJointRoot = ExcludedBoneRoots.Contains(TEXT("J_hip_400"));
 
 	TArray<FName> TrackNames;
 	SrcModel->GetBoneTrackNames(TrackNames);
@@ -840,7 +846,9 @@ UAnimSequence* UWanzerAnimSetDataAsset::CreateAdditiveRecoilSequence(
 			continue;
 		}
 		const int32 BoneIdx = RefSkel.FindBoneIndex(BoneName);
-		const bool bExcluded = (BoneIdx != INDEX_NONE) && IsBoneInExcludedSubtree(RefSkel, BoneIdx, ExcludedRootIndices);
+		const bool bExcluded =
+			(bPinJointRoot && BoneName == TEXT("jointroot_000")) ||
+			((BoneIdx != INDEX_NONE) && IsBoneInExcludedSubtree(RefSkel, BoneIdx, ExcludedRootIndices));
 		const FTransform& NeutralTm = Transforms[FMath::Min(ResolvedNeutral, Transforms.Num() - 1)];
 
 		TArray<FVector3f> PosKeys;
@@ -903,8 +911,18 @@ UAimOffsetBlendSpace* UWanzerAnimSetDataAsset::CreateOrUpdateAimOffset2D(
 	{
 		return nullptr;
 	}
+	Package->FullyLoad();
 
-	UAimOffsetBlendSpace* AO = FindObject<UAimOffsetBlendSpace>(Package, *AssetName);
+	UObject* ExistingObj = StaticFindObjectFast(UObject::StaticClass(), Package, *AssetName);
+	UAimOffsetBlendSpace* AO = (ExistingObj && ExistingObj->GetClass() == UAimOffsetBlendSpace::StaticClass())
+		? Cast<UAimOffsetBlendSpace>(ExistingObj)
+		: nullptr;
+	if (ExistingObj && !AO)
+	{
+		// Cleanly vacate a previously saved incompatible class (e.g. UAimOffsetBlendSpace1D -> 2D upgrade)
+		ExistingObj->ClearFlags(RF_Public | RF_Standalone);
+		ExistingObj->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional);
+	}
 	if (!AO)
 	{
 		AO = NewObject<UAimOffsetBlendSpace>(Package, *AssetName, RF_Public | RF_Standalone);
