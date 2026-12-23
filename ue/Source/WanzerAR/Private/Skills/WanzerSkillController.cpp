@@ -125,6 +125,9 @@ void UWanzerSkillController::CancelAllSkills(const FString& Reason)
 	{
 		Wanzer->StopNavigation();
 		Wanzer->ClearFaceTargetWorldLocation();
+		Wanzer->ClearAimTargetWorldLocation();
+		Wanzer->SetDefending(false);
+		Wanzer->SetInCover(false);
 		Wanzer->SetDashing(false);
 	}
 }
@@ -192,6 +195,14 @@ void UWanzerSkillController::FinishActiveDirective(
 	if (AWanzerCharacter* Wanzer = GetOwnerWanzer())
 	{
 		Wanzer->ClearFaceTargetWorldLocation();
+		if (ActiveDirective.Skill == EWanzerSkillType::Defend)
+		{
+			Wanzer->SetDefending(false);
+		}
+		if (ActiveDirective.Skill == EWanzerSkillType::AttackTarget)
+		{
+			Wanzer->ClearAimTargetWorldLocation();
+		}
 		Wanzer->SetDashing(false);
 	}
 
@@ -316,56 +327,145 @@ void UWanzerSkillController::BeginDirectiveExecution(const FWanzerSkillDirective
 		ActiveTimedDurationSec = FMath::Clamp(static_cast<float>(Dur), 0.5f, 30.0f);
 		bUseSkillStanceOverride = true;
 		SkillStanceOverride = EWanzerStance::Guarding;
+		Wanzer->SetDefending(true);
 		break;
 	}
 
 	case EWanzerSkillType::TakeCover:
 	{
+		ActiveCoverSide = EWanzerCoverSide::Left;
 		if (ExtractBrainVec3ToUeCm(Params, TEXT("threatPos"), ActiveFaceTargetUeCm))
 		{
 			bActiveHasFaceTarget = true;
+			const FVector ToThreat = ActiveFaceTargetUeCm - Wanzer->GetActorLocation();
+			const double RightDot = FVector::DotProduct(Wanzer->GetActorRightVector(), ToThreat);
+			ActiveCoverSide = (RightDot >= 0.0) ? EWanzerCoverSide::Right : EWanzerCoverSide::Left;
+		}
+		FString StanceParam;
+		if (Params.IsValid() && Params->TryGetStringField(TEXT("side"), StanceParam))
+		{
+			if (StanceParam.Equals(TEXT("R"), ESearchCase::IgnoreCase) || StanceParam.Equals(TEXT("right"), ESearchCase::IgnoreCase))
+			{
+				ActiveCoverSide = EWanzerCoverSide::Right;
+			}
+			else if (StanceParam.Equals(TEXT("L"), ESearchCase::IgnoreCase) || StanceParam.Equals(TEXT("left"), ESearchCase::IgnoreCase))
+			{
+				ActiveCoverSide = EWanzerCoverSide::Left;
+			}
 		}
 		if (ExtractBrainVec3ToUeCm(Params, TEXT("coverPos"), ActiveTargetUeCm))
 		{
 			ActiveStopRadiusCm = FMath::Max(0.35f * Hcm, Metrics.CapsuleRadiusCm * 1.2f);
-			if (!Wanzer->NavigateToWorldLocation(ActiveTargetUeCm))
+			if (FVector::Dist2D(Wanzer->GetActorLocation(), ActiveTargetUeCm) > ActiveStopRadiusCm)
 			{
-				FinishActiveDirective(EWanzerSkillStatus::Failed, EWanzerFailureCode::PathBlocked, TEXT("Cannot reach coverPos"));
+				if (!Wanzer->NavigateToWorldLocation(ActiveTargetUeCm))
+				{
+					FinishActiveDirective(EWanzerSkillStatus::Failed, EWanzerFailureCode::PathBlocked, TEXT("Cannot reach coverPos"));
+					return;
+				}
+				bSubPhaseApproachDone = false;
 				return;
 			}
-			bSubPhaseApproachDone = false;
 		}
-		else
+
+		bSubPhaseApproachDone = true;
+		bUseSkillStanceOverride = true;
+		SkillStanceOverride = EWanzerStance::InCover;
+		if (bActiveHasFaceTarget)
 		{
-			bSubPhaseApproachDone = true;
-			bUseSkillStanceOverride = true;
-			SkillStanceOverride = EWanzerStance::InCover;
-			Wanzer->SetSitPose(true);
-			FinishActiveDirective(EWanzerSkillStatus::Succeeded, EWanzerFailureCode::None, TEXT("Entered cover stance"));
+			Wanzer->SetFaceTargetWorldLocation(ActiveFaceTargetUeCm);
+			Wanzer->SetAimTargetWorldLocation(ActiveFaceTargetUeCm);
 		}
+		Wanzer->SetInCover(true, ActiveCoverSide);
+		const bool bOccluded = bActiveHasFaceTarget && Wanzer->IsTargetOccludedByScene(Wanzer->GetAimOriginWorldLocation(), ActiveFaceTargetUeCm);
+		FinishActiveDirective(
+			EWanzerSkillStatus::Succeeded,
+			EWanzerFailureCode::None,
+			bOccluded ? TEXT("Entered cover (occluded from threat)") : TEXT("Entered directional cover stance"));
 		break;
 	}
 
 	case EWanzerSkillType::AttackTarget:
 	{
-		Wanzer->StopNavigation();
-		if (ExtractBrainVec3ToUeCm(Params, TEXT("targetPos"), ActiveFaceTargetUeCm))
-		{
-			Wanzer->SetFaceTargetWorldLocation(ActiveFaceTargetUeCm);
-			const FVector Delta = ActiveFaceTargetUeCm - Wanzer->GetActorLocation();
-			const float TargetYaw = Delta.Rotation().Yaw;
-			const float DeltaYaw = FMath::UnwindDegrees(TargetYaw - Wanzer->GetActorRotation().Yaw);
-			if (FMath::Abs(DeltaYaw) > 25.0f)
-			{
-				Wanzer->TriggerTurnInPlace(DeltaYaw);
-			}
-		}
+		FString WeaponStr = TEXT("gun");
+		FString MeleeStyleStr = TEXT("strike");
 		double BurstCount = 1.0;
 		if (Params.IsValid())
 		{
+			Params->TryGetStringField(TEXT("weapon"), WeaponStr);
+			Params->TryGetStringField(TEXT("meleeStyle"), MeleeStyleStr);
 			Params->TryGetNumberField(TEXT("burstCount"), BurstCount);
 		}
-		ActiveTimedDurationSec = FMath::Clamp(static_cast<float>(BurstCount) * 1.2f, 0.8f, 8.0f);
+
+		if (WeaponStr.Equals(TEXT("shoulder"), ESearchCase::IgnoreCase))      { ActiveAttackWeapon = EWanzerWeaponType::ShoulderCannon; }
+		else if (WeaponStr.Equals(TEXT("both"), ESearchCase::IgnoreCase))     { ActiveAttackWeapon = EWanzerWeaponType::BothShot; }
+		else if (WeaponStr.Equals(TEXT("railgun"), ESearchCase::IgnoreCase))  { ActiveAttackWeapon = EWanzerWeaponType::Railgun; }
+		else if (WeaponStr.Equals(TEXT("melee"), ESearchCase::IgnoreCase))    { ActiveAttackWeapon = EWanzerWeaponType::Melee; }
+		else                                                                  { ActiveAttackWeapon = EWanzerWeaponType::Handgun; }
+
+		if (MeleeStyleStr.Equals(TEXT("pile"), ESearchCase::IgnoreCase))        { ActiveAttackMeleeStyle = EWanzerMeleeStyle::PileBunker; }
+		else if (MeleeStyleStr.Equals(TEXT("rod"), ESearchCase::IgnoreCase))    { ActiveAttackMeleeStyle = EWanzerMeleeStyle::StunRod; }
+		else if (MeleeStyleStr.Equals(TEXT("tackle"), ESearchCase::IgnoreCase)) { ActiveAttackMeleeStyle = EWanzerMeleeStyle::Tackle; }
+		else                                                                    { ActiveAttackMeleeStyle = EWanzerMeleeStyle::Strike; }
+
+		ActiveAttackBurstTotal = FMath::Clamp(FMath::RoundToInt(static_cast<float>(BurstCount)), 1, 6);
+		ActiveAttackBurstFired = 0;
+
+		const bool bHasTargetPos = ExtractBrainVec3ToUeCm(Params, TEXT("targetPos"), ActiveFaceTargetUeCm);
+		if (!bHasTargetPos)
+		{
+			ActiveFaceTargetUeCm = Wanzer->GetActorLocation() + Wanzer->GetActorForwardVector() * (Hcm * 3.0f);
+		}
+		bActiveHasFaceTarget = true;
+
+		// Close into melee range (0.85 H) automatically before swinging when weapon == "melee"
+		if (ActiveAttackWeapon == EWanzerWeaponType::Melee)
+		{
+			const float MeleeRangeCm = FMath::Max(Metrics.MeleeRangeCm, Hcm * 0.85f);
+			const double Dist2D = FVector::Dist2D(Wanzer->GetActorLocation(), ActiveFaceTargetUeCm);
+			if (Dist2D > MeleeRangeCm * 1.15f)
+			{
+				ActiveTargetUeCm = ActiveFaceTargetUeCm;
+				ActiveStopRadiusCm = MeleeRangeCm;
+				Wanzer->SetDashing(Dist2D > Hcm * 1.8f);
+				if (!Wanzer->NavigateToWorldLocation(ActiveTargetUeCm))
+				{
+					FinishActiveDirective(EWanzerSkillStatus::Failed, EWanzerFailureCode::PathBlocked, TEXT("Cannot close to melee range"));
+					return;
+				}
+				bSubPhaseApproachDone = false;
+				bUseSkillStanceOverride = true;
+				SkillStanceOverride = EWanzerStance::Attacking;
+				return;
+			}
+			Wanzer->StopNavigation();
+			bSubPhaseApproachDone = true;
+			Wanzer->TriggerMeleeAttack(ActiveAttackMeleeStyle, true, Wanzer->IsDashing());
+			ActiveAttackBurstFired = 1;
+			ActiveAttackNextShotSec = 0.75f;
+			ActiveTimedDurationSec = FMath::Clamp(static_cast<float>(ActiveAttackBurstTotal) * 0.85f, 0.9f, 6.0f);
+			bUseSkillStanceOverride = true;
+			SkillStanceOverride = EWanzerStance::Attacking;
+			break;
+		}
+
+		// Ranged attack: aim 62-bone upper body toward targetPos, pivot if outside AimOffset +/-40 deg cone
+		Wanzer->StopNavigation();
+		Wanzer->SetFaceTargetWorldLocation(ActiveFaceTargetUeCm);
+		Wanzer->SetAimTargetWorldLocation(ActiveFaceTargetUeCm);
+		const FVector Delta = ActiveFaceTargetUeCm - Wanzer->GetActorLocation();
+		const float DeltaYaw = FMath::UnwindDegrees(Delta.Rotation().Yaw - Wanzer->GetActorRotation().Yaw);
+		if (FMath::Abs(DeltaYaw) > 40.0f)
+		{
+			Wanzer->TriggerTurnInPlace(DeltaYaw);
+		}
+		bSubPhaseApproachDone = true;
+		Wanzer->TriggerRangedAttack(ActiveFaceTargetUeCm, ActiveAttackWeapon);
+		ActiveAttackBurstFired = 1;
+		const float ShotInterval = (ActiveAttackWeapon == EWanzerWeaponType::Railgun) ? 1.8f : 0.45f;
+		ActiveAttackNextShotSec = ShotInterval;
+		const float MinDur = (ActiveAttackWeapon == EWanzerWeaponType::Railgun) ? 2.4f : 0.9f;
+		ActiveTimedDurationSec = FMath::Clamp(MinDur + static_cast<float>(ActiveAttackBurstTotal - 1) * ShotInterval, 0.9f, 10.0f);
 		bUseSkillStanceOverride = true;
 		SkillStanceOverride = EWanzerStance::Attacking;
 		break;
@@ -522,9 +622,14 @@ void UWanzerSkillController::TickActiveDirective(float DeltaTime)
 				if (bActiveHasFaceTarget)
 				{
 					Wanzer->SetFaceTargetWorldLocation(ActiveFaceTargetUeCm);
+					Wanzer->SetAimTargetWorldLocation(ActiveFaceTargetUeCm);
 				}
-				Wanzer->SetSitPose(true);
-				FinishActiveDirective(EWanzerSkillStatus::Succeeded, EWanzerFailureCode::None, TEXT("Reached cover behind obstacle"));
+				Wanzer->SetInCover(true, ActiveCoverSide);
+				const bool bOccluded = bActiveHasFaceTarget && Wanzer->IsTargetOccludedByScene(Wanzer->GetAimOriginWorldLocation(), ActiveFaceTargetUeCm);
+				FinishActiveDirective(
+					EWanzerSkillStatus::Succeeded,
+					EWanzerFailureCode::None,
+					bOccluded ? TEXT("Reached cover behind obstacle (occluded)") : TEXT("Reached cover behind obstacle"));
 			}
 			else if (!Wanzer->HasActiveNavigationPath() && !Wanzer->IsWaitingForNavBuild())
 			{
@@ -534,8 +639,54 @@ void UWanzerSkillController::TickActiveDirective(float DeltaTime)
 		break;
 	}
 
-	case EWanzerSkillType::Defend:
 	case EWanzerSkillType::AttackTarget:
+	{
+		if (ActiveAttackWeapon == EWanzerWeaponType::Melee && !bSubPhaseApproachDone)
+		{
+			const double Dist2D = FVector::Dist2D(Wanzer->GetActorLocation(), ActiveTargetUeCm);
+			if (Dist2D <= ActiveStopRadiusCm * 1.15f)
+			{
+				const bool bWasDashing = Wanzer->IsDashing();
+				Wanzer->StopNavigation();
+				bSubPhaseApproachDone = true;
+				ActiveElapsedSec = 0.0f;
+				Wanzer->TriggerMeleeAttack(ActiveAttackMeleeStyle, true, bWasDashing);
+				ActiveAttackBurstFired = 1;
+				ActiveAttackNextShotSec = 0.75f;
+				ActiveTimedDurationSec = FMath::Clamp(static_cast<float>(ActiveAttackBurstTotal) * 0.85f, 0.9f, 6.0f);
+			}
+			else if (!Wanzer->HasActiveNavigationPath() && !Wanzer->IsWaitingForNavBuild())
+			{
+				FinishActiveDirective(EWanzerSkillStatus::Failed, EWanzerFailureCode::PathBlocked, TEXT("Melee approach blocked"));
+			}
+			return;
+		}
+
+		// Fire subsequent rounds in multi-burst attacks via AdditiveRecoil + live raycast
+		if (ActiveAttackBurstFired < ActiveAttackBurstTotal && ActiveElapsedSec >= ActiveAttackNextShotSec)
+		{
+			if (ActiveAttackWeapon == EWanzerWeaponType::Melee)
+			{
+				Wanzer->TriggerMeleeAttack(ActiveAttackMeleeStyle, true, false);
+				ActiveAttackNextShotSec += 0.75f;
+			}
+			else
+			{
+				Wanzer->FireBurstRecoilShot(ActiveFaceTargetUeCm, ActiveAttackWeapon);
+				ActiveAttackNextShotSec += (ActiveAttackWeapon == EWanzerWeaponType::Railgun) ? 1.8f : 0.45f;
+			}
+			++ActiveAttackBurstFired;
+		}
+
+		ActiveSkillProgress = FMath::Clamp(ActiveElapsedSec / FMath::Max(ActiveTimedDurationSec, 0.1f), 0.0f, 1.0f);
+		if (ActiveElapsedSec >= ActiveTimedDurationSec)
+		{
+			FinishActiveDirective(EWanzerSkillStatus::Succeeded, EWanzerFailureCode::None, TEXT("Attack sequence completed"));
+		}
+		break;
+	}
+
+	case EWanzerSkillType::Defend:
 	case EWanzerSkillType::ClimbLedge:
 	{
 		ActiveSkillProgress = FMath::Clamp(ActiveElapsedSec / FMath::Max(ActiveTimedDurationSec, 0.1f), 0.0f, 1.0f);

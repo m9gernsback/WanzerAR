@@ -41,6 +41,34 @@ enum class EWanzerStepDirection : uint8
 	Right
 };
 
+UENUM(BlueprintType)
+enum class EWanzerWeaponType : uint8
+{
+	None,
+	Handgun,
+	ShoulderCannon,
+	BothShot,
+	Railgun,
+	Melee
+};
+
+UENUM(BlueprintType)
+enum class EWanzerMeleeStyle : uint8
+{
+	Strike,
+	PileBunker,
+	StunRod,
+	Tackle
+};
+
+UENUM(BlueprintType)
+enum class EWanzerCoverSide : uint8
+{
+	None,
+	Left,
+	Right
+};
+
 /**
  * Zenith HW2 (wap002) AnimInstance driving the compact Lyra-style UE 5.9 AnimStateMachine
  * + Global Inertialization pipeline across all 40 M2 Locomotion clips:
@@ -188,6 +216,75 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
 	void TriggerLanding();
+
+	// --- M3 Combat Layering (62/69 Upper/Lower), Native AimOffset, Cover & Shield Defense ---
+
+	/**
+	 * Pure 3D aiming helper converting a world target point into clamped local AimOffset angles:
+	 * OutYawDeg in [-45, +45] (+ = Right), OutPitchDeg in [-45, +45] (+ = Up).
+	 */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	static void ComputeAimOffsetAnglesDeg(
+		const FTransform& ActorTransform,
+		const FVector& AimOriginWorldCm,
+		const FVector& TargetWorldCm,
+		float& OutYawDeg,
+		float& OutPitchDeg);
+
+	/** Select canonical EventMontage key for a ranged/melee attack configuration. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	static FName SelectCombatMontageName(
+		EWanzerWeaponType Weapon,
+		EWanzerMeleeStyle MeleeStyle,
+		bool bRightHand,
+		bool bDashing,
+		bool bMoving,
+		bool bMeleeImpactHit = false);
+
+	/** Select canonical AdditiveRecoil montage key for a ranged weapon type. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	static FName SelectRecoilMontageName(EWanzerWeaponType Weapon);
+
+	/**
+	 * Deterministic thread-safe combat layer update (UpperBody 62-bone blend weight,
+	 * AimOffset Yaw/Pitch smoothing, AimOffset alphas, and AdditiveRecoil alpha).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	void AdvanceCombatLayerState(
+		float DeltaSeconds,
+		bool bInAiming,
+		float InTargetAimYawDeg,
+		float InTargetAimPitchDeg,
+		EWanzerWeaponType InWeapon,
+		bool bInUpperBodyMontagePlaying,
+		bool bInRecoilMontagePlaying);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	void SetAimState(bool bEnableAim, float InTargetYawDeg, float InTargetPitchDeg, EWanzerWeaponType InWeapon);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	bool TriggerRangedAttack(EWanzerWeaponType Weapon, bool bRightHand = true, bool bWhileMoving = false, float PlayRate = 1.0f);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	bool TriggerAdditiveRecoil(EWanzerWeaponType Weapon, float PlayRate = 1.0f);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	bool TriggerMeleeAttack(EWanzerMeleeStyle Style, bool bRightHand = true, bool bDashMelee = false, bool bImpactHit = false, float PlayRate = 1.15f);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	void SetDefendStance(bool bEnableDefend);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	void SetCoverStance(bool bEnableCover, EWanzerCoverSide Side = EWanzerCoverSide::Left);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	void StopActiveCombatMontages(float BlendOutSec = 0.14f);
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	FName GetActiveUpperBodyClipName() const { return ActiveUpperBodyClipName; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	bool IsPlayingCombatMontage() const;
 
 	/** Returns the logical clip name currently active (useful for HUD diagnostics & L1 unit tests). */
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation")
@@ -340,12 +437,48 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|AnimGraph")
 	FName SelectedTurnClipName = TEXT("wap_IDO_walk_turn90_R");
 
-	/** Reserved for M3 upper-body 61-bone aim offset / layered blend. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "WanzerAR|Animation")
+	/** M3 upper-body 62-bone AimOffset & LayeredBoneBlend drivers (thread-safe read by AnimGraph). */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "WanzerAR|Combat")
 	float UpperBodyAimYawDeg = 0.0f;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "WanzerAR|Animation")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "WanzerAR|Combat")
 	float UpperBodyAimPitchDeg = 0.0f;
+
+	/** Smoothly blends UpperBody slot over Locomotion on J_pelvis_001 (62 upper-body bones, lower legs untouched). */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	float UpperBodySlotBlendWeight = 0.0f;
+
+	/** Individual AimOffset BlendSpace alphas (0..1) so Handgun / BothShot / Railgun blend smoothly without pops. */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	float HandgunAimAlpha = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	float BothShotAimAlpha = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	float RailgunAimAlpha = 0.0f;
+
+	/** Alpha driving ApplyMeshSpaceAdditive on the AdditiveRecoil slot. */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	float AdditiveRecoilAlpha = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	bool bIsAiming = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	bool bIsDefending = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	bool bIsInCover = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	EWanzerWeaponType ActiveWeaponType = EWanzerWeaponType::Handgun;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	EWanzerCoverSide ActiveCoverSide = EWanzerCoverSide::None;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	FName ActiveUpperBodyClipName = NAME_None;
 
 protected:
 	UAnimSequence* ResolveClipByName(FName ClipName) const;
@@ -386,4 +519,25 @@ protected:
 	UPROPERTY(Transient)
 	TObjectPtr<UAnimMontage> ActiveEventMontage;
 	FName ActiveEventName = NAME_None;
+
+	// M3 Combat Layering / UpperBody / AdditiveRecoil / Cover / Defend state
+	bool bSnapshotAiming = false;
+	float SnapshotTargetAimYawDeg = 0.0f;
+	float SnapshotTargetAimPitchDeg = 0.0f;
+	EWanzerWeaponType SnapshotWeaponType = EWanzerWeaponType::Handgun;
+	bool bSnapshotUpperBodyMontagePlaying = false;
+	bool bSnapshotRecoilMontagePlaying = false;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> ActiveUpperBodyMontage;
+	FName ActiveUpperBodyEventName = NAME_None;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> ActiveRecoilMontage;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> ActiveCoverMontage;
+
+	bool TryPlaySlotMontage(FName EventName, float PlayRate, TObjectPtr<UAnimMontage>& OutSlotRef, FName* OutEventName = nullptr);
+	static FName ResolveLogicalClipForCombatEvent(FName EventName, FName SectionName);
 };

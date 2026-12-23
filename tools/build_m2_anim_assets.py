@@ -73,6 +73,68 @@ M2_LOCOMOTION_CLIPS = [
     "wap_BTN_wap_in_ed",
 ]
 
+# All 46 M3 Combat, Cover, and Shield Defense native Zenith AnimSequences:
+#   - 37 wap_ATK_* (ranged + AimOffset + recoil + melee/dash-melee)
+#   - 6  wap_CVR_* (left/right cover st/lp/ed)
+#   - 3  wap_DEF_* (shield defend st/lp/ed)
+M3_COMBAT_CLIPS = [
+    # Ranged Handgun & Combo (7)
+    "wap_ATK_shot_hand_atk",
+    "wap_ATK_shot_hand_downup",
+    "wap_ATK_shot_hand_rightleft",
+    "wap_ATK_shot_combo_L",
+    "wap_ATK_shot_combo_R",
+    "wap_ATK_shot_comboatk_L",
+    "wap_ATK_shot_comboatk_R",
+    # Shoulder Cannon (4)
+    "wap_ATK_shoulder_st",
+    "wap_ATK_shoulder_lp",
+    "wap_ATK_shoulder_atk",
+    "wap_ATK_shoulder_ed",
+    # Dual Shoulder Cannons (6)
+    "wap_ATK_bothshot_ready_st",
+    "wap_ATK_bothshot_ready_lp",
+    "wap_ATK_bothshot_ready_ed",
+    "wap_ATK_bothshot_wait_lp",
+    "wap_ATK_bothshot_atk",
+    "wap_ATK_bothshot_atk_downup",
+    # Heavy Railgun (5)
+    "wap_ATK_railgun_st",
+    "wap_ATK_railgun_lp",
+    "wap_ATK_railgun_atk",
+    "wap_ATK_railgun_downup",
+    "wap_ATK_railgun_ed",
+    # Bare-Fist Melee & Tackle (5)
+    "wap_ATK_strike_L",
+    "wap_ATK_strike_R",
+    "wap_ATK_strike_dash_L",
+    "wap_ATK_strike_dash_R",
+    "wap_ATK_tackle_ed",
+    # Pile-Bunker Melee (6)
+    "wap_ATK_strike_pile_L",
+    "wap_ATK_strike_pile_R",
+    "wap_ATK_strike_pile_dash_L",
+    "wap_ATK_strike_pile_dash_R",
+    "wap_ATK_strike_pile_hit_L",
+    "wap_ATK_strike_pile_hit_R",
+    # Stun Rod Melee (4)
+    "wap_ATK_strike_rod_L",
+    "wap_ATK_strike_rod_R",
+    "wap_ATK_strike_rod_dash_L",
+    "wap_ATK_strike_rod_dash_R",
+    # Directional Cover (6)
+    "wap_CVR_move_L_st",
+    "wap_CVR_move_L_lp",
+    "wap_CVR_move_L_ed",
+    "wap_CVR_move_R_st",
+    "wap_CVR_move_R_lp",
+    "wap_CVR_move_R_ed",
+    # Shield Defense (3)
+    "wap_DEF_hand_st",
+    "wap_DEF_hand_lp",
+    "wap_DEF_hand_ed",
+]
+
 # Calibrated 1:1 scale stopping distances (cm) matching AWanzerCharacter braking kinematics
 # (Dash V0=511.5 cm/s, B=520 cm/s^2, BrakingFriction=1.6 -> exact stopping distance = 127.7 cm)
 STOP_DISTANCE_CURVE_CM = {
@@ -328,13 +390,18 @@ def create_or_update_montage(
     section_names: list,
     blend_in: float = 0.15,
     blend_out: float = 0.20,
+    slot_name: str = "FullBody",
+    loop_section_index: int = -1,
+    use_inertialization: bool = True,
+    seq_override_dir: str = "",
 ) -> unreal.AnimMontage:
     asset_path = f"{OUT_DIR}/{asset_name}"
+    src_dir = seq_override_dir if seq_override_dir else ANIM_DIR
     seqs = []
     for cname in clip_names:
-        seq = unreal.load_asset(f"{ANIM_DIR}/{cname}")
+        seq = unreal.load_asset(f"{src_dir}/{cname}")
         if seq is None:
-            raise RuntimeError(f"Missing Montage source AnimSequence: {cname}")
+            raise RuntimeError(f"Missing Montage source AnimSequence: {src_dir}/{cname}")
         seqs.append(seq)
 
     if unreal.EditorAssetLibrary.does_asset_exist(asset_path):
@@ -349,19 +416,31 @@ def create_or_update_montage(
     if montage is None:
         raise RuntimeError(f"Failed to create or load {asset_name}")
 
-    ok = unreal.WanzerAnimSetDataAsset.configure_chained_montage(
-        montage,
-        unreal.Name("FullBody"),
-        seqs,
-        [unreal.Name(s) for s in section_names],
-        blend_in,
-        blend_out,
-    )
+    if loop_section_index >= 0 or not use_inertialization:
+        ok = unreal.WanzerAnimSetDataAsset.configure_looping_hold_montage(
+            montage,
+            unreal.Name(slot_name),
+            seqs,
+            [unreal.Name(s) for s in section_names],
+            loop_section_index,
+            blend_in,
+            blend_out,
+            use_inertialization,
+        )
+    else:
+        ok = unreal.WanzerAnimSetDataAsset.configure_chained_montage(
+            montage,
+            unreal.Name(slot_name),
+            seqs,
+            [unreal.Name(s) for s in section_names],
+            blend_in,
+            blend_out,
+        )
     if not ok:
-        raise RuntimeError(f"ConfigureChainedMontage failed for {asset_name}")
+        raise RuntimeError(f"ConfigureMontage failed for {asset_name}")
 
     unreal.EditorAssetLibrary.save_asset(asset_path, only_if_is_dirty=False)
-    unreal.log(f"[M2] Built FullBody Inertialized Montage {asset_name}: {clip_names}")
+    unreal.log(f"[AnimAssets] Built {slot_name} Montage {asset_name}: {clip_names}")
     return montage
 
 
@@ -657,6 +736,337 @@ def build_event_montages(skeleton: unreal.Skeleton) -> dict:
     }
 
 
+def build_m3_aim_offsets(skeleton: unreal.Skeleton) -> tuple:
+    """Build Zenith's 3 native MeshSpace Additive AimOffset BlendSpaces from exact FK-verified HLK sweep frames:
+      1) AO_Zenith_Handgun (2D, Yaw [-45,+45] x Pitch [-45,+45]):
+           - Pitch: wap_ATK_shot_hand_downup (0.5 deg/f around f=140 -> -45=f50, 0=f140, +45=f230)
+           - Yaw:   wap_ATK_shot_hand_rightleft (0.5 deg/f around f=100 -> -45L=f180, 0=f100, +45R=f10)
+           - Plus subtle component-space J_pelvis_001 torso yaw & J_neck_001 head tracking.
+      2) AO_Zenith_BothShot (1D, Pitch [-30,+30]):
+           - Pitch: wap_ATK_bothshot_atk_downup (f=0=-30, f=40=0, f=80=+30) + head pitch tracking.
+      3) AO_Zenith_Railgun (1D, Pitch [-35,+45]):
+           - Composed torso pitch (bothshot_atk_downup) + shoulder elevation (shot_hand_downup) + head pitch.
+    """
+    ao_dir = f"{OUT_DIR}/AimOffsets"
+    ensure_dir(ao_dir)
+
+    seq_hand_du = unreal.load_asset(f"{ANIM_DIR}/wap_ATK_shot_hand_downup")
+    seq_hand_rl = unreal.load_asset(f"{ANIM_DIR}/wap_ATK_shot_hand_rightleft")
+    seq_both_du = unreal.load_asset(f"{ANIM_DIR}/wap_ATK_bothshot_atk_downup")
+    if not seq_hand_du or not seq_hand_rl or not seq_both_du:
+        raise RuntimeError("Missing native AimOffset source AnimSequences")
+
+    # 1) AO_Zenith_Handgun (9-point 2D grid)
+    hand_ref = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
+        ao_dir, "AO_Pose_Hand_Ref", skeleton,
+        seq_hand_du, 140, 140, seq_hand_rl, 100, 100,
+        0.0, 0.0, 0.0, None
+    )
+    if hand_ref is None:
+        raise RuntimeError("Failed to create AO_Pose_Hand_Ref")
+    unreal.EditorAssetLibrary.save_asset(f"{ao_dir}/AO_Pose_Hand_Ref", only_if_is_dirty=False)
+
+    hand_samples = []
+    hand_coords = []
+    yaw_grid = [("L", -45.0, 180), ("C", 0.0, 100), ("R", 45.0, 10)]
+    pitch_grid = [("D", -45.0, 50), ("C", 0.0, 140), ("U", 45.0, 230)]
+    for p_tag, p_deg, p_fr in pitch_grid:
+        for y_tag, y_deg, y_fr in yaw_grid:
+            pose_name = f"AO_Pose_Hand_{p_tag}{y_tag}"
+            pose = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
+                ao_dir, pose_name, skeleton,
+                seq_hand_du, p_fr, 140,
+                seq_hand_rl, y_fr, 100,
+                y_deg * 0.45,
+                y_deg * 0.30,
+                p_deg * 0.35,
+                hand_ref,
+            )
+            if pose is None:
+                raise RuntimeError(f"Failed to create {pose_name}")
+            unreal.EditorAssetLibrary.save_asset(f"{ao_dir}/{pose_name}", only_if_is_dirty=False)
+            hand_samples.append(pose)
+            hand_coords.append(unreal.Vector2D(y_deg, p_deg))
+
+    ao_hand = unreal.WanzerAnimSetDataAsset.create_or_update_aim_offset2d(
+        OUT_DIR, "AO_Zenith_Handgun", skeleton,
+        "AimYaw", -45.0, 45.0,
+        "AimPitch", -45.0, 45.0,
+        hand_samples, hand_coords,
+    )
+    if ao_hand is None:
+        raise RuntimeError("Failed to build AO_Zenith_Handgun")
+    unreal.EditorAssetLibrary.save_asset(f"{OUT_DIR}/AO_Zenith_Handgun", only_if_is_dirty=False)
+
+    # 2) AO_Zenith_BothShot (5-point 1D pitch)
+    both_ref = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
+        ao_dir, "AO_Pose_BothShot_Ref", skeleton,
+        seq_both_du, 40, 40, None, 0, 0,
+        0.0, 0.0, 0.0, None
+    )
+    unreal.EditorAssetLibrary.save_asset(f"{ao_dir}/AO_Pose_BothShot_Ref", only_if_is_dirty=False)
+
+    both_samples = []
+    both_coords = []
+    for tag, p_deg, p_fr in (("D30", -30.0, 0), ("D15", -15.0, 20), ("C0", 0.0, 40), ("U15", 15.0, 60), ("U30", 30.0, 80)):
+        pose_name = f"AO_Pose_BothShot_{tag}"
+        pose = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
+            ao_dir, pose_name, skeleton,
+            seq_both_du, p_fr, 40, None, 0, 0,
+            0.0, 0.0, p_deg * 0.35, both_ref,
+        )
+        unreal.EditorAssetLibrary.save_asset(f"{ao_dir}/{pose_name}", only_if_is_dirty=False)
+        both_samples.append(pose)
+        both_coords.append(p_deg)
+
+    ao_both = unreal.WanzerAnimSetDataAsset.create_or_update_aim_offset1d(
+        OUT_DIR, "AO_Zenith_BothShot", skeleton,
+        "AimPitch", -30.0, 30.0,
+        both_samples, both_coords,
+    )
+    if ao_both is None:
+        raise RuntimeError("Failed to build AO_Zenith_BothShot")
+    unreal.EditorAssetLibrary.save_asset(f"{OUT_DIR}/AO_Zenith_BothShot", only_if_is_dirty=False)
+
+    # 3) AO_Zenith_Railgun (5-point 1D pitch combining torso + shoulder pitch)
+    rail_ref = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
+        ao_dir, "AO_Pose_Railgun_Ref", skeleton,
+        seq_both_du, 40, 40, seq_hand_du, 140, 140,
+        0.0, 0.0, 0.0, None
+    )
+    unreal.EditorAssetLibrary.save_asset(f"{ao_dir}/AO_Pose_Railgun_Ref", only_if_is_dirty=False)
+
+    rail_samples = []
+    rail_coords = []
+    for tag, p_deg, both_fr, hand_fr in (
+        ("D35", -35.0, 0, 70),
+        ("D15", -15.0, 20, 110),
+        ("C0", 0.0, 40, 140),
+        ("U20", 20.0, 65, 180),
+        ("U45", 45.0, 80, 230),
+    ):
+        pose_name = f"AO_Pose_Railgun_{tag}"
+        pose = unreal.WanzerAnimSetDataAsset.create_composed_aim_offset_pose(
+            ao_dir, pose_name, skeleton,
+            seq_both_du, both_fr, 40,
+            seq_hand_du, hand_fr, 140,
+            0.0, 0.0, p_deg * 0.30, rail_ref,
+        )
+        unreal.EditorAssetLibrary.save_asset(f"{ao_dir}/{pose_name}", only_if_is_dirty=False)
+        rail_samples.append(pose)
+        rail_coords.append(p_deg)
+
+    ao_rail = unreal.WanzerAnimSetDataAsset.create_or_update_aim_offset1d(
+        OUT_DIR, "AO_Zenith_Railgun", skeleton,
+        "AimPitch", -35.0, 45.0,
+        rail_samples, rail_coords,
+    )
+    if ao_rail is None:
+        raise RuntimeError("Failed to build AO_Zenith_Railgun")
+    unreal.EditorAssetLibrary.save_asset(f"{OUT_DIR}/AO_Zenith_Railgun", only_if_is_dirty=False)
+
+    unreal.log("[M3] Built 3 native AimOffsets: AO_Zenith_Handgun (9pt 2D), AO_Zenith_BothShot (5pt 1D), AO_Zenith_Railgun (5pt 1D)")
+    return ao_hand, ao_both, ao_rail
+
+
+def build_m3_combat_montages(skeleton: unreal.Skeleton) -> dict:
+    """Build all 28 M3 Combat, Additive Recoil, Melee/Dash-Melee, Cover, and Shield Defense Montages."""
+    add_dir = f"{OUT_DIR}/Additive"
+    ensure_dir(add_dir)
+
+    # Create non-destructive MeshSpace Additive recoil copies referencing their neutral end frame
+    recoil_sources = [
+        ("ADD_wap_ATK_shot_hand_atk", "wap_ATK_shot_hand_atk", -1),
+        ("ADD_wap_ATK_shoulder_atk",  "wap_ATK_shoulder_atk",  0),
+        ("ADD_wap_ATK_bothshot_atk",  "wap_ATK_bothshot_atk",  0),
+        # HLK wap_ATK_railgun_atk has identity tracks; pair heavy bothshot recoil for tangible railgun kick
+        ("ADD_wap_ATK_railgun_atk",   "wap_ATK_bothshot_atk",  0),
+    ]
+    for add_name, src_name, neutral_fr in recoil_sources:
+        src_seq = unreal.load_asset(f"{ANIM_DIR}/{src_name}")
+        if src_seq is None:
+            raise RuntimeError(f"Missing recoil source: {src_name}")
+        add_seq = unreal.WanzerAnimSetDataAsset.create_additive_recoil_sequence(
+            add_dir, add_name, skeleton, src_seq, neutral_fr
+        )
+        if add_seq is None:
+            raise RuntimeError(f"Failed to create additive recoil {add_name}")
+        unreal.EditorAssetLibrary.save_asset(f"{add_dir}/{add_name}", only_if_is_dirty=False)
+
+    m = {}
+    # Ranged Combat Montages (UpperBody & FullBody)
+    m["Attack_ShotCombo_R"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Attack_ShotCombo_R",
+        ["wap_ATK_shot_combo_R", "wap_ATK_shot_comboatk_R"], ["Start", "Fire"],
+        0.10, 0.16, slot_name="UpperBody",
+    )
+    m["Attack_ShotCombo_L"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Attack_ShotCombo_L",
+        ["wap_ATK_shot_combo_L", "wap_ATK_shot_comboatk_L"], ["Start", "Fire"],
+        0.10, 0.16, slot_name="UpperBody",
+    )
+    m["Attack_Shoulder_Upper"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Attack_Shoulder_Upper",
+        ["wap_ATK_shoulder_st", "wap_ATK_shoulder_lp", "wap_ATK_shoulder_ed"], ["Start", "Loop", "End"],
+        0.12, 0.18, slot_name="UpperBody",
+    )
+    m["Attack_Shoulder_Full"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Attack_Shoulder_Full",
+        ["wap_ATK_shoulder_st", "wap_ATK_shoulder_lp", "wap_ATK_shoulder_ed"], ["Start", "Loop", "End"],
+        0.12, 0.18, slot_name="FullBody",
+    )
+    m["Attack_BothShot"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Attack_BothShot",
+        ["wap_ATK_bothshot_ready_st", "wap_ATK_bothshot_ready_lp", "wap_ATK_bothshot_wait_lp", "wap_ATK_bothshot_ready_ed"],
+        ["Start", "Loop", "Wait", "End"],
+        0.12, 0.18, slot_name="UpperBody",
+    )
+    m["Attack_Railgun"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Attack_Railgun",
+        ["wap_ATK_railgun_st", "wap_ATK_railgun_lp", "wap_ATK_railgun_ed"], ["Start", "Loop", "End"],
+        0.15, 0.22, slot_name="FullBody",
+    )
+
+    # Additive Recoil Montages (Slot: AdditiveRecoil, Standard blend mode for clean additive alpha)
+    m["Recoil_Hand"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Recoil_Hand",
+        ["ADD_wap_ATK_shot_hand_atk"], ["Fire"],
+        0.04, 0.08, slot_name="AdditiveRecoil", use_inertialization=False, seq_override_dir=add_dir,
+    )
+    m["Recoil_Shoulder"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Recoil_Shoulder",
+        ["ADD_wap_ATK_shoulder_atk"], ["Fire"],
+        0.04, 0.08, slot_name="AdditiveRecoil", use_inertialization=False, seq_override_dir=add_dir,
+    )
+    m["Recoil_BothShot"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Recoil_BothShot",
+        ["ADD_wap_ATK_bothshot_atk"], ["Fire"],
+        0.06, 0.12, slot_name="AdditiveRecoil", use_inertialization=False, seq_override_dir=add_dir,
+    )
+    m["Recoil_Railgun"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Recoil_Railgun",
+        ["ADD_wap_ATK_railgun_atk"], ["Fire"],
+        0.06, 0.15, slot_name="AdditiveRecoil", use_inertialization=False, seq_override_dir=add_dir,
+    )
+
+    # All 15 Melee & Dash-Melee Montages
+    melee_specs = [
+        ("Melee_Strike_L",     "AM_Zenith_Melee_Strike_L",     "wap_ATK_strike_L",            "UpperBody"),
+        ("Melee_Strike_R",     "AM_Zenith_Melee_Strike_R",     "wap_ATK_strike_R",            "UpperBody"),
+        ("Melee_StrikeDash_L", "AM_Zenith_Melee_StrikeDash_L", "wap_ATK_strike_dash_L",       "FullBody"),
+        ("Melee_StrikeDash_R", "AM_Zenith_Melee_StrikeDash_R", "wap_ATK_strike_dash_R",       "FullBody"),
+        ("Melee_Pile_L",       "AM_Zenith_Melee_Pile_L",       "wap_ATK_strike_pile_L",       "FullBody"),
+        ("Melee_Pile_R",       "AM_Zenith_Melee_Pile_R",       "wap_ATK_strike_pile_R",       "FullBody"),
+        ("Melee_PileDash_L",   "AM_Zenith_Melee_PileDash_L",   "wap_ATK_strike_pile_dash_L",  "FullBody"),
+        ("Melee_PileDash_R",   "AM_Zenith_Melee_PileDash_R",   "wap_ATK_strike_pile_dash_R",  "FullBody"),
+        ("Melee_PileHit_L",    "AM_Zenith_Melee_PileHit_L",    "wap_ATK_strike_pile_hit_L",   "FullBody"),
+        ("Melee_PileHit_R",    "AM_Zenith_Melee_PileHit_R",    "wap_ATK_strike_pile_hit_R",   "FullBody"),
+        ("Melee_Rod_L",        "AM_Zenith_Melee_Rod_L",        "wap_ATK_strike_rod_L",        "UpperBody"),
+        ("Melee_Rod_R",        "AM_Zenith_Melee_Rod_R",        "wap_ATK_strike_rod_R",        "UpperBody"),
+        ("Melee_RodDash_L",    "AM_Zenith_Melee_RodDash_L",    "wap_ATK_strike_rod_dash_L",   "FullBody"),
+        ("Melee_RodDash_R",    "AM_Zenith_Melee_RodDash_R",    "wap_ATK_strike_rod_dash_R",   "FullBody"),
+        ("Melee_Tackle",       "AM_Zenith_Melee_Tackle",       "wap_ATK_tackle_ed",           "FullBody"),
+    ]
+    for key, asset_name, clip, slot in melee_specs:
+        m[key] = create_or_update_montage(
+            skeleton, asset_name, [clip], ["Strike"], 0.10, 0.18, slot_name=slot,
+        )
+
+    # Shield Defense & Directional Cover Hold Montages (Start -> Loop[hold] -> End)
+    m["Defend_Shield"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Defend",
+        ["wap_DEF_hand_st", "wap_DEF_hand_lp", "wap_DEF_hand_ed"], ["Start", "Loop", "End"],
+        0.10, 0.16, slot_name="UpperBody", loop_section_index=1,
+    )
+    m["Cover_L"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Cover_L",
+        ["wap_CVR_move_L_st", "wap_CVR_move_L_lp", "wap_CVR_move_L_ed"], ["Start", "Loop", "End"],
+        0.12, 0.16, slot_name="FullBody", loop_section_index=1,
+    )
+    m["Cover_R"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Cover_R",
+        ["wap_CVR_move_R_st", "wap_CVR_move_R_lp", "wap_CVR_move_R_ed"], ["Start", "Loop", "End"],
+        0.12, 0.16, slot_name="FullBody", loop_section_index=1,
+    )
+
+    unreal.log(f"[M3] Built {len(m)} Combat/Recoil/Melee/Cover/Shield Montages")
+    return m
+
+
+def build_scorch_decal_material() -> None:
+    """Create lightweight Mobile-compatible Deferred Decal material /Game/Materials/M_Wanzer_ScorchDecal."""
+    mat_dir = "/Game/Materials"
+    ensure_dir(mat_dir)
+    mat_path = f"{mat_dir}/M_Wanzer_ScorchDecal"
+    if unreal.EditorAssetLibrary.does_asset_exist(mat_path):
+        mat = unreal.load_asset(mat_path)
+    else:
+        factory = unreal.MaterialFactoryNew()
+        mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+            "M_Wanzer_ScorchDecal", mat_dir, unreal.Material, factory
+        )
+    if mat is None:
+        return
+
+    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_DEFERRED_DECAL)
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+
+    mel = unreal.MaterialEditingLibrary
+    mel.delete_all_material_expressions(mat)
+
+    uv = mel.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -640, 0)
+    center = mel.create_material_expression(mat, unreal.MaterialExpressionConstant2Vector, -640, 120)
+    center.set_editor_property("r", 0.5)
+    center.set_editor_property("g", 0.5)
+
+    dist = mel.create_material_expression(mat, unreal.MaterialExpressionDistance, -440, 40)
+    mel.connect_material_expressions(uv, "", dist, "A")
+    mel.connect_material_expressions(center, "", dist, "B")
+
+    # Soft radial falloff: saturate(1 - dist * 2.2) ^ 2
+    mul = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -280, 40)
+    mul.set_editor_property("const_b", 2.2)
+    mel.connect_material_expressions(dist, "", mul, "A")
+
+    inv = mel.create_material_expression(mat, unreal.MaterialExpressionOneMinus, -160, 40)
+    mel.connect_material_expressions(mul, "", inv, "")
+
+    sat = mel.create_material_expression(mat, unreal.MaterialExpressionSaturate, -40, 40)
+    mel.connect_material_expressions(inv, "", sat, "")
+
+    pow_op = mel.create_material_expression(mat, unreal.MaterialExpressionPower, 80, 40)
+    pow_op.set_editor_property("const_exponent", 2.0)
+    mel.connect_material_expressions(sat, "", pow_op, "Base")
+
+    # Dark charred base color
+    char_col = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, 80, -140)
+    char_col.set_editor_property("constant", unreal.LinearColor(0.03, 0.025, 0.02, 1.0))
+
+    # Hot ember center glow: pow(sat, 6) * orange
+    ember_pow = mel.create_material_expression(mat, unreal.MaterialExpressionPower, 80, 180)
+    ember_pow.set_editor_property("const_exponent", 6.0)
+    mel.connect_material_expressions(sat, "", ember_pow, "Base")
+
+    ember_col = mel.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, 80, 300)
+    ember_col.set_editor_property("constant", unreal.LinearColor(2.4, 0.55, 0.08, 1.0))
+
+    ember_mul = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, 240, 220)
+    mel.connect_material_expressions(ember_pow, "", ember_mul, "A")
+    mel.connect_material_expressions(ember_col, "", ember_mul, "B")
+
+    mel.connect_material_property(char_col, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    mel.connect_material_property(ember_mul, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    mel.connect_material_property(pow_op, "", unreal.MaterialProperty.MP_OPACITY)
+
+    try:
+        mel.recompile_material(mat)
+    except Exception as exc:
+        unreal.log_warning(f"[M3] Deferred material recompile until renderer loads: {exc}")
+    mat.modify()
+    unreal.EditorAssetLibrary.save_asset(mat_path, only_if_is_dirty=False)
+    unreal.log("[M3] Built Deferred Decal material /Game/Materials/M_Wanzer_ScorchDecal")
+
+
 def build_anim_set_data_asset(
     dash_bs: unreal.BlendSpace1D,
     turn_l_bs: unreal.BlendSpace1D,
@@ -665,6 +1075,9 @@ def build_anim_set_data_asset(
     walk_b_cycle: unreal.AnimComposite,
     dash_stop_r: unreal.AnimComposite,
     dash_stop_l: unreal.AnimComposite,
+    ao_hand: unreal.AimOffsetBlendSpace,
+    ao_both: unreal.AimOffsetBlendSpace1D,
+    ao_rail: unreal.AimOffsetBlendSpace1D,
     montages: dict,
 ) -> unreal.WanzerAnimSetDataAsset:
     asset_path = f"{OUT_DIR}/DA_Zenith_AnimSet"
@@ -687,12 +1100,24 @@ def build_anim_set_data_asset(
         else:
             clip_map[unreal.Name(clip_name)] = seq
     if missing:
-        raise RuntimeError(f"Missing {len(missing)} Zenith AnimSequences: {missing}")
+        raise RuntimeError(f"Missing {len(missing)} M2 Zenith AnimSequences: {missing}")
+
+    combat_map = {}
+    missing_combat = []
+    for clip_name in M3_COMBAT_CLIPS:
+        seq = unreal.load_asset(f"{ANIM_DIR}/{clip_name}")
+        if seq is None:
+            missing_combat.append(clip_name)
+        else:
+            combat_map[unreal.Name(clip_name)] = seq
+    if missing_combat:
+        raise RuntimeError(f"Missing {len(missing_combat)} M3 Combat AnimSequences: {missing_combat}")
 
     montage_map = {unreal.Name(k): v for k, v in montages.items()}
 
     da.set_editor_property("mech_id", unreal.Name("wap002"))
     da.set_editor_property("locomotion_clips", clip_map)
+    da.set_editor_property("combat_clips", combat_map)
     da.set_editor_property("dash_swing_blend_space", dash_bs)
     da.set_editor_property("walk_turn_left_blend_space", turn_l_bs)
     da.set_editor_property("walk_turn_right_blend_space", turn_r_bs)
@@ -700,11 +1125,15 @@ def build_anim_set_data_asset(
     da.set_editor_property("walk_backward_cycle", walk_b_cycle)
     da.set_editor_property("dash_stop_right_composite", dash_stop_r)
     da.set_editor_property("dash_stop_left_composite", dash_stop_l)
+    da.set_editor_property("handgun_aim_offset", ao_hand)
+    da.set_editor_property("both_shot_aim_offset", ao_both)
+    da.set_editor_property("railgun_aim_offset", ao_rail)
     da.set_editor_property("event_montages", montage_map)
     da.modify()
     unreal.EditorAssetLibrary.save_asset(asset_path, only_if_is_dirty=False)
     unreal.log(
-        f"[M2] Built DA_Zenith_AnimSet: {len(clip_map)} clips, 2 WalkCycles, 2 DashStopComposites, 3 BlendSpaces, {len(montage_map)} EventMontages"
+        f"[M2+M3] Built DA_Zenith_AnimSet: {len(clip_map)} loco clips, {len(combat_map)} combat clips, "
+        f"2 WalkCycles, 2 DashStopComposites, 3 BlendSpaces, 3 AimOffsets, {len(montage_map)} EventMontages"
     )
     return da
 
@@ -750,10 +1179,16 @@ def main() -> None:
     turn_l_bs, turn_r_bs = build_walk_turn_blendspaces(skeleton)
     walk_f_cycle, walk_b_cycle = build_walk_cycle_composites(skeleton)
     dash_stop_r, dash_stop_l = build_dash_stop_composites(skeleton)
+    ao_hand, ao_both, ao_rail = build_m3_aim_offsets(skeleton)
     montages = build_event_montages(skeleton)
-    anim_set = build_anim_set_data_asset(dash_bs, turn_l_bs, turn_r_bs, walk_f_cycle, walk_b_cycle, dash_stop_r, dash_stop_l, montages)
+    montages.update(build_m3_combat_montages(skeleton))
+    build_scorch_decal_material()
+    anim_set = build_anim_set_data_asset(
+        dash_bs, turn_l_bs, turn_r_bs, walk_f_cycle, walk_b_cycle, dash_stop_r, dash_stop_l,
+        ao_hand, ao_both, ao_rail, montages
+    )
     build_and_bind_anim_blueprint(skeleton, anim_set)
-    unreal.log("[M2] Lyra-style animation asset setup complete (WalkTurn BlendSpaces, exact HLK RootYaw curves, WalkCycle & DashStop Composites, Distance curves, Sync markers, 7 FullBody Montages, DA_Zenith_AnimSet).")
+    unreal.log("[M2+M3] Animation asset setup complete (40 Loco + 46 Combat clips, 3 AimOffsets, 35 Montages, ScorchDecal, DA_Zenith_AnimSet).")
 
 
 if __name__ == "__main__":

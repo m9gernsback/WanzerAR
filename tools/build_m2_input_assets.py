@@ -84,6 +84,14 @@ def main() -> None:
         "IA_Pickup":             get_or_create_action("IA_Pickup", B),
         "IA_MicroStepLateral":   get_or_create_action("IA_MicroStepLateral", A1),
         "IA_TurnInPlace":        get_or_create_action("IA_TurnInPlace", A1),
+        # M3 Combat, AimOffset, Cover & Shield Actions (7)
+        "IA_FireWeapon":         get_or_create_action("IA_FireWeapon", B),
+        "IA_CycleWeapon":        get_or_create_action("IA_CycleWeapon", B),
+        "IA_MeleeAttack":        get_or_create_action("IA_MeleeAttack", B),
+        "IA_CycleMeleeStyle":    get_or_create_action("IA_CycleMeleeStyle", B),
+        "IA_Defend":             get_or_create_action("IA_Defend", B),
+        "IA_ToggleCover":        get_or_create_action("IA_ToggleCover", B),
+        "IA_ToggleAimCursor":    get_or_create_action("IA_ToggleAimCursor", B),
         # AR Debug (8)
         "IA_ToggleVideoReplay":  get_or_create_action("IA_ToggleVideoReplay", B),
         "IA_StartWebcam":        get_or_create_action("IA_StartWebcam", B),
@@ -146,6 +154,18 @@ def main() -> None:
     imc_loco.modify()
     unreal.EditorAssetLibrary.save_asset(f"{ROOT_DIR}/IMC_Wanzer_LocomotionActions", only_if_is_dirty=False)
 
+    # 3b) IMC_Wanzer_Combat (Priority 6)
+    imc_combat = get_or_create_imc("IMC_Wanzer_Combat")
+    map_simple(imc_combat, actions["IA_FireWeapon"],      "F")
+    map_simple(imc_combat, actions["IA_CycleWeapon"],     "R")
+    map_simple(imc_combat, actions["IA_MeleeAttack"],     "SpaceBar")
+    map_simple(imc_combat, actions["IA_CycleMeleeStyle"], "H")
+    map_simple(imc_combat, actions["IA_Defend"],          "G")
+    map_simple(imc_combat, actions["IA_ToggleCover"],     "K")
+    map_simple(imc_combat, actions["IA_ToggleAimCursor"], "Z")
+    imc_combat.modify()
+    unreal.EditorAssetLibrary.save_asset(f"{ROOT_DIR}/IMC_Wanzer_Combat", only_if_is_dirty=False)
+
     # 4) IMC_Wanzer_ARDebug (Priority 10)
     imc_debug = get_or_create_imc("IMC_Wanzer_ARDebug")
     map_simple(imc_debug, actions["IA_ToggleVideoReplay"], "V")
@@ -176,6 +196,8 @@ def main() -> None:
     da.set_editor_property("core_mapping_priority", 0)
     da.set_editor_property("locomotion_actions_mapping_context", imc_loco)
     da.set_editor_property("locomotion_actions_mapping_priority", 5)
+    da.set_editor_property("combat_mapping_context", imc_combat)
+    da.set_editor_property("combat_mapping_priority", 6)
     da.set_editor_property("ar_debug_mapping_context", imc_debug)
     da.set_editor_property("ar_debug_mapping_priority", 10)
 
@@ -192,6 +214,13 @@ def main() -> None:
         "ia_pickup":              "IA_Pickup",
         "ia_micro_step_lateral":  "IA_MicroStepLateral",
         "ia_turn_in_place":       "IA_TurnInPlace",
+        "ia_fire_weapon":         "IA_FireWeapon",
+        "ia_cycle_weapon":        "IA_CycleWeapon",
+        "ia_melee_attack":        "IA_MeleeAttack",
+        "ia_cycle_melee_style":   "IA_CycleMeleeStyle",
+        "ia_defend":              "IA_Defend",
+        "ia_toggle_cover":        "IA_ToggleCover",
+        "ia_toggle_aim_cursor":   "IA_ToggleAimCursor",
         "ia_toggle_video_replay": "IA_ToggleVideoReplay",
         "ia_start_webcam":        "IA_StartWebcam",
         "ia_toggle_occlusion":    "IA_ToggleOcclusion",

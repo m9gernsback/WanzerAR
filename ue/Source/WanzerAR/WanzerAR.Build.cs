@@ -32,6 +32,7 @@ public class WanzerAR : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
+			"Niagara"
 		});
 	}
 }

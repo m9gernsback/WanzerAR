@@ -10,6 +10,10 @@
 #include "NavigationSystem.h"
 #include "NavigationPath.h"
 #include "NavMesh/RecastNavMesh.h"
+#include "Materials/MaterialInterface.h"
+#include "Components/DecalComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 
 AWanzerCharacter::AWanzerCharacter()
 {
@@ -40,6 +44,8 @@ AWanzerCharacter::AWanzerCharacter()
 		FSoftObjectPath(TEXT("/Game/Wanzer/Imported/Zenith_wap002/Meshes/SK_Zenith_HW2.SK_Zenith_HW2")));
 	DefaultAnimBlueprintClass = TSoftClassPtr<UAnimInstance>(
 		FSoftObjectPath(TEXT("/Game/Wanzer/Animations/ABP_Zenith_HW2.ABP_Zenith_HW2_C")));
+	ScorchDecalMaterial = TSoftObjectPtr<UMaterialInterface>(
+		FSoftObjectPath(TEXT("/Game/Materials/M_Wanzer_ScorchDecal.M_Wanzer_ScorchDecal")));
 
 	CurrentMetrics = UWanzerScaleConfig::ComputeMetrics(
 		UWanzerScaleConfig::GetPresetScale(InitialScalePreset));
@@ -268,6 +274,328 @@ void AWanzerCharacter::TriggerLanding()
 	}
 }
 
+// --- M3 Combat Layering, 3D AimOffset, Ranged/Melee, Cover & Shield Defense ---
+
+void AWanzerCharacter::SetAimTargetWorldLocation(const FVector& TargetWorldCm)
+{
+	bHasAimTarget = true;
+	AimTargetWorldCm = TargetWorldCm;
+}
+
+void AWanzerCharacter::ClearAimTargetWorldLocation()
+{
+	bHasAimTarget = false;
+}
+
+FVector AWanzerCharacter::GetAimOriginWorldLocation() const
+{
+	if (const USkeletalMeshComponent* MeshComp = GetMesh())
+	{
+		if (MeshComp->GetSkeletalMeshAsset() && MeshComp->DoesSocketExist(TEXT("J_pelvis_001")))
+		{
+			return MeshComp->GetSocketLocation(TEXT("J_pelvis_001"));
+		}
+	}
+	const float HalfH = GetCapsuleComponent()
+		? GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()
+		: CurrentMetrics.CapsuleHalfHeightCm;
+	return GetActorLocation() + FVector(0.0, 0.0, CurrentMetrics.EffectiveHeightCm * 0.68 - HalfH);
+}
+
+FVector AWanzerCharacter::GetMuzzleWorldLocation(EWanzerWeaponType Weapon, bool bRightHand) const
+{
+	FName BoneName = bRightHand ? TEXT("J_R_wrist_weapon_800") : TEXT("J_L_wrist_weapon_801");
+	if (Weapon == EWanzerWeaponType::ShoulderCannon || Weapon == EWanzerWeaponType::Railgun)
+	{
+		BoneName = bRightHand ? TEXT("J_R_upArm_weapon_802") : TEXT("J_L_upArm_weapon_803");
+	}
+	else if (Weapon == EWanzerWeaponType::BothShot)
+	{
+		BoneName = bRightHand ? TEXT("J_R_upArm_weapon_802") : TEXT("J_L_upArm_weapon_803");
+	}
+
+	if (const USkeletalMeshComponent* MeshComp = GetMesh())
+	{
+		if (MeshComp->GetSkeletalMeshAsset() && MeshComp->DoesSocketExist(BoneName))
+		{
+			return MeshComp->GetSocketLocation(BoneName);
+		}
+	}
+
+	const float SideSign = bRightHand ? 1.0f : -1.0f;
+	return GetAimOriginWorldLocation()
+		+ GetActorForwardVector() * (CurrentMetrics.EffectiveHeightCm * 0.25)
+		+ GetActorRightVector() * (SideSign * CurrentMetrics.EffectiveHeightCm * 0.22);
+}
+
+void AWanzerCharacter::SetEquippedWeapon(EWanzerWeaponType Weapon)
+{
+	if (Weapon != EWanzerWeaponType::None && Weapon != EWanzerWeaponType::Melee)
+	{
+		EquippedWeapon = Weapon;
+	}
+}
+
+EWanzerWeaponType AWanzerCharacter::CycleEquippedWeapon()
+{
+	switch (EquippedWeapon)
+	{
+	case EWanzerWeaponType::Handgun:        EquippedWeapon = EWanzerWeaponType::ShoulderCannon; break;
+	case EWanzerWeaponType::ShoulderCannon: EquippedWeapon = EWanzerWeaponType::BothShot; break;
+	case EWanzerWeaponType::BothShot:       EquippedWeapon = EWanzerWeaponType::Railgun; break;
+	default:                                EquippedWeapon = EWanzerWeaponType::Handgun; break;
+	}
+	return EquippedWeapon;
+}
+
+void AWanzerCharacter::SetMeleeStyle(EWanzerMeleeStyle Style)
+{
+	ActiveMeleeStyle = Style;
+}
+
+EWanzerMeleeStyle AWanzerCharacter::CycleMeleeStyle()
+{
+	switch (ActiveMeleeStyle)
+	{
+	case EWanzerMeleeStyle::Strike:     ActiveMeleeStyle = EWanzerMeleeStyle::PileBunker; break;
+	case EWanzerMeleeStyle::PileBunker: ActiveMeleeStyle = EWanzerMeleeStyle::StunRod; break;
+	case EWanzerMeleeStyle::StunRod:    ActiveMeleeStyle = EWanzerMeleeStyle::Tackle; break;
+	default:                            ActiveMeleeStyle = EWanzerMeleeStyle::Strike; break;
+	}
+	return ActiveMeleeStyle;
+}
+
+FWanzerWeaponImpactRecord AWanzerCharacter::PerformWeaponTraceAndSpawnVfx(
+	const FVector& MuzzleWorldCm,
+	const FVector& TargetWorldCm,
+	EWanzerWeaponType Weapon,
+	float MaxRangeCm)
+{
+	FWanzerWeaponImpactRecord Record;
+	Record.MuzzleWorldCm = MuzzleWorldCm;
+	Record.Weapon = Weapon;
+	Record.TimestampSec = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+
+	FVector Dir = TargetWorldCm - MuzzleWorldCm;
+	if (!Dir.Normalize())
+	{
+		Dir = GetActorForwardVector();
+	}
+
+	const float TraceDist = FMath::Max(MaxRangeCm, CurrentMetrics.EffectiveHeightCm * 0.5f);
+	const FVector TraceEnd = MuzzleWorldCm + Dir * TraceDist;
+	Record.ImpactPointCm = TraceEnd;
+	Record.ImpactNormal = -Dir;
+
+	if (UWorld* World = GetWorld())
+	{
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(WanzerWeaponTrace), true, this);
+		Params.bReturnPhysicalMaterial = false;
+		if (World->LineTraceSingleByChannel(Hit, MuzzleWorldCm, TraceEnd, ECC_Visibility, Params) && Hit.bBlockingHit)
+		{
+			Record.bHitWorld = true;
+			Record.ImpactPointCm = Hit.ImpactPoint;
+			Record.ImpactNormal = Hit.ImpactNormal.GetSafeNormal();
+
+			// Spawn H-normalized DBuffer scorch decal at real depth-mesh / obstacle surface normal
+			if (!ScorchDecalMaterial.IsNull())
+			{
+				if (UMaterialInterface* DecalMat = ScorchDecalMaterial.Get() ? ScorchDecalMaterial.Get() : ScorchDecalMaterial.LoadSynchronous())
+				{
+					const float DecalRadius = FMath::Max(CurrentMetrics.EffectiveHeightCm * 0.09f, 1.2f);
+					const FVector DecalSize(DecalRadius, DecalRadius, DecalRadius);
+					const FRotator DecalRot = (-Record.ImpactNormal).Rotation();
+					if (UDecalComponent* Decal = UGameplayStatics::SpawnDecalAtLocation(
+						World, DecalMat, DecalSize, Record.ImpactPointCm, DecalRot, 8.0f))
+					{
+						Decal->SetFadeScreenSize(0.001f);
+					}
+				}
+			}
+
+			// Spawn Niagara collision sparks oriented along surface normal if asset is present
+			if (!ImpactSparkNiagara.IsNull())
+			{
+				if (UNiagaraSystem* SparkSys = ImpactSparkNiagara.Get() ? ImpactSparkNiagara.Get() : ImpactSparkNiagara.LoadSynchronous())
+				{
+					UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+						World,
+						SparkSys,
+						Record.ImpactPointCm,
+						Record.ImpactNormal.Rotation(),
+						FVector(FMath::Max(CurrentMetrics.ARScale * 20.0f, 0.25f)));
+				}
+			}
+		}
+	}
+
+	LastWeaponImpact = Record;
+	RecentWeaponImpacts.Add(Record);
+	if (RecentWeaponImpacts.Num() > 16)
+	{
+		RecentWeaponImpacts.RemoveAt(0);
+	}
+	return Record;
+}
+
+FWanzerWeaponImpactRecord AWanzerCharacter::TriggerRangedAttack(const FVector& TargetWorldCm, EWanzerWeaponType WeaponOverride)
+{
+	const EWanzerWeaponType UseWeapon = (WeaponOverride != EWanzerWeaponType::None && WeaponOverride != EWanzerWeaponType::Melee)
+		? WeaponOverride
+		: EquippedWeapon;
+	EquippedWeapon = UseWeapon;
+
+	if (bDefending)
+	{
+		SetDefending(false);
+	}
+
+	SetAimTargetWorldLocation(TargetWorldCm);
+
+	const float ScaledWalk = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
+	const bool bIsMovingNow = (GetVelocity().Size2D() > ScaledWalk * 0.08f) || HasActiveNavigationPath();
+	const bool bRight = bNextAttackRightHand;
+	bNextAttackRightHand = !bNextAttackRightHand;
+
+	// Heavy full-body Railgun requires halting navigation; Handgun/Shoulder/BothShot layer cleanly over walking & dashing!
+	if (UseWeapon == EWanzerWeaponType::Railgun && bIsMovingNow)
+	{
+		StopNavigation();
+	}
+
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		float AimYaw = 0.0f;
+		float AimPitch = 0.0f;
+		UWanzerAnimInstance::ComputeAimOffsetAnglesDeg(GetActorTransform(), GetAimOriginWorldLocation(), TargetWorldCm, AimYaw, AimPitch);
+		AnimInst->SetAimState(true, AimYaw, AimPitch, UseWeapon);
+		AnimInst->TriggerRangedAttack(UseWeapon, bRight, bIsMovingNow, 1.0f);
+	}
+
+	RecentAttackTimerSec = 1.1f;
+
+	const FVector MuzzleLoc = GetMuzzleWorldLocation(UseWeapon, bRight);
+	const float MaxRangeCm = FMath::Max(CurrentMetrics.RangedMaxCm, CurrentMetrics.EffectiveHeightCm * 12.0f);
+	FWanzerWeaponImpactRecord Rec = PerformWeaponTraceAndSpawnVfx(MuzzleLoc, TargetWorldCm, UseWeapon, MaxRangeCm);
+
+	// Dual Shoulder Cannons fire both left and right barrels simultaneously
+	if (UseWeapon == EWanzerWeaponType::BothShot)
+	{
+		const FVector OtherMuzzle = GetMuzzleWorldLocation(UseWeapon, !bRight);
+		PerformWeaponTraceAndSpawnVfx(OtherMuzzle, TargetWorldCm, UseWeapon, MaxRangeCm);
+	}
+	return Rec;
+}
+
+FWanzerWeaponImpactRecord AWanzerCharacter::FireBurstRecoilShot(const FVector& TargetWorldCm, EWanzerWeaponType WeaponOverride)
+{
+	const EWanzerWeaponType UseWeapon = (WeaponOverride != EWanzerWeaponType::None && WeaponOverride != EWanzerWeaponType::Melee)
+		? WeaponOverride
+		: EquippedWeapon;
+	SetAimTargetWorldLocation(TargetWorldCm);
+
+	const bool bRight = bNextAttackRightHand;
+	bNextAttackRightHand = !bNextAttackRightHand;
+
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		AnimInst->TriggerAdditiveRecoil(UseWeapon, 1.0f);
+	}
+
+	RecentAttackTimerSec = 0.85f;
+	const FVector MuzzleLoc = GetMuzzleWorldLocation(UseWeapon, bRight);
+	const float MaxRangeCm = FMath::Max(CurrentMetrics.RangedMaxCm, CurrentMetrics.EffectiveHeightCm * 12.0f);
+	return PerformWeaponTraceAndSpawnVfx(MuzzleLoc, TargetWorldCm, UseWeapon, MaxRangeCm);
+}
+
+FWanzerWeaponImpactRecord AWanzerCharacter::TriggerMeleeAttack(EWanzerMeleeStyle StyleOverride, bool bUseOverride, bool bForceDashMelee)
+{
+	const EWanzerMeleeStyle UseStyle = bUseOverride ? StyleOverride : ActiveMeleeStyle;
+	if (bDefending)
+	{
+		SetDefending(false);
+	}
+	if (bInCover)
+	{
+		SetInCover(false);
+	}
+
+	const float ScaledWalk = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
+	const bool bDashMelee = bForceDashMelee || bDashing || (GetVelocity().Size2D() > ScaledWalk * 1.15f);
+	const bool bRight = bNextAttackRightHand;
+	bNextAttackRightHand = !bNextAttackRightHand;
+
+	const FVector MuzzleLoc = GetMuzzleWorldLocation(EWanzerWeaponType::Melee, bRight);
+	const float MeleeRangeCm = FMath::Max(CurrentMetrics.MeleeRangeCm, CurrentMetrics.EffectiveHeightCm * 0.85f);
+	const FVector StrikeTarget = MuzzleLoc + GetActorForwardVector() * MeleeRangeCm;
+	FWanzerWeaponImpactRecord Rec = PerformWeaponTraceAndSpawnVfx(MuzzleLoc, StrikeTarget, EWanzerWeaponType::Melee, MeleeRangeCm);
+
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		const bool bPileImpact = (UseStyle == EWanzerMeleeStyle::PileBunker) && Rec.bHitWorld;
+		AnimInst->TriggerMeleeAttack(UseStyle, bRight, bDashMelee, bPileImpact, 1.15f);
+	}
+
+	RecentAttackTimerSec = 1.0f;
+	return Rec;
+}
+
+void AWanzerCharacter::SetDefending(bool bEnableDefend)
+{
+	if (bEnableDefend && bInCover)
+	{
+		SetInCover(false);
+	}
+	bDefending = bEnableDefend;
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		AnimInst->SetDefendStance(bEnableDefend);
+	}
+}
+
+void AWanzerCharacter::SetInCover(bool bEnableCover, EWanzerCoverSide Side)
+{
+	if (bEnableCover)
+	{
+		if (bDefending)
+		{
+			SetDefending(false);
+		}
+		StopNavigation();
+		bInCover = true;
+		CoverSide = (Side == EWanzerCoverSide::None) ? EWanzerCoverSide::Left : Side;
+	}
+	else
+	{
+		bInCover = false;
+		CoverSide = EWanzerCoverSide::None;
+	}
+
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		AnimInst->SetCoverStance(bInCover, CoverSide);
+	}
+}
+
+bool AWanzerCharacter::IsTargetOccludedByScene(const FVector& FromWorldCm, const FVector& TargetWorldCm) const
+{
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(WanzerCoverOcclusion), true, this);
+	if (World->LineTraceSingleByChannel(Hit, FromWorldCm, TargetWorldCm, ECC_Visibility, Params) && Hit.bBlockingHit)
+	{
+		const double TotalDist = FVector::Dist(FromWorldCm, TargetWorldCm);
+		// Occluded if a real obstacle hits strictly before reaching the target point
+		return Hit.Distance < (TotalDist - FMath::Max(CurrentMetrics.CapsuleRadiusCm * 0.5f, 1.0f));
+	}
+	return false;
+}
+
 FName AWanzerCharacter::GetActiveAnimClipName() const
 {
 	if (const UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
@@ -282,6 +610,18 @@ EWanzerStance AWanzerCharacter::GetCurrentStance() const
 	if (SkillController && SkillController->HasSkillStanceOverride())
 	{
 		return SkillController->GetSkillStanceOverride();
+	}
+	if (bDefending)
+	{
+		return EWanzerStance::Guarding;
+	}
+	if (bInCover)
+	{
+		return EWanzerStance::InCover;
+	}
+	if (RecentAttackTimerSec > 0.0f)
+	{
+		return EWanzerStance::Attacking;
 	}
 	if (bEvadeStepActive)
 	{
@@ -361,6 +701,10 @@ void AWanzerCharacter::ApplyScaleMetricsToComponents()
 
 bool AWanzerCharacter::NavigateToWorldLocation(const FVector& TargetWorldCm)
 {
+	if (bInCover)
+	{
+		SetInCover(false);
+	}
 	ActivePathPoints.Reset();
 	CurrentPathIndex = INDEX_NONE;
 	ActiveNavigationTargetCm = TargetWorldCm;
@@ -1012,6 +1356,18 @@ void AWanzerCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	PendingTurnDeltaYawDeg = 0.0f;
+	if (RecentAttackTimerSec > 0.0f)
+	{
+		RecentAttackTimerSec = FMath::Max(0.0f, RecentAttackTimerSec - DeltaSeconds);
+	}
+	if (RecentWeaponImpacts.Num() > 0 && GetWorld())
+	{
+		const double NowSec = GetWorld()->GetTimeSeconds();
+		RecentWeaponImpacts.RemoveAll([NowSec](const FWanzerWeaponImpactRecord& R)
+		{
+			return (NowSec - R.TimestampSec) > 1.2;
+		});
+	}
 	StepCurveDrivenEvadeStep(DeltaSeconds);
 	UpdateNavigationFollow(DeltaSeconds);
 	UpdateFaceTargetRotation(DeltaSeconds);

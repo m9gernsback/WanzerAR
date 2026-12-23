@@ -8,6 +8,32 @@
 #include "WanzerCharacter.generated.h"
 
 class UWanzerSkillController;
+class UMaterialInterface;
+class UNiagaraSystem;
+
+USTRUCT(BlueprintType)
+struct WANZERAR_API FWanzerWeaponImpactRecord
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	FVector MuzzleWorldCm = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	FVector ImpactPointCm = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	FVector ImpactNormal = FVector::UpVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	bool bHitWorld = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	EWanzerWeaponType Weapon = EWanzerWeaponType::Handgun;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
+	double TimestampSec = 0.0;
+};
 
 /**
  * Zenith HW2 (wap002) Embodied AR Character.
@@ -76,6 +102,92 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Animation")
 	void TriggerLanding();
+
+	// --- M3 Combat Layering, 3D AimOffset, Ranged/Melee, Cover & Shield Defense ---
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	void SetAimTargetWorldLocation(const FVector& TargetWorldCm);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	void ClearAimTargetWorldLocation();
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	bool HasAimTarget() const { return bHasAimTarget || bHasFaceTarget; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	FVector GetAimTargetWorldLocation() const { return bHasAimTarget ? AimTargetWorldCm : FaceTargetWorldCm; }
+
+	/** World-space origin of Zenith's upper-body aim pivot (J_pelvis_001 bone or 0.68 H fallback). */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	FVector GetAimOriginWorldLocation() const;
+
+	/** World-space muzzle/emitter location from Zenith's real weapon sockets (J_R/L_wrist_weapon, J_R/L_upArm_weapon). */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	FVector GetMuzzleWorldLocation(EWanzerWeaponType Weapon, bool bRightHand = true) const;
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	void SetEquippedWeapon(EWanzerWeaponType Weapon);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	EWanzerWeaponType CycleEquippedWeapon();
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	EWanzerWeaponType GetEquippedWeapon() const { return EquippedWeapon; }
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	void SetMeleeStyle(EWanzerMeleeStyle Style);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	EWanzerMeleeStyle CycleMeleeStyle();
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	EWanzerMeleeStyle GetMeleeStyle() const { return ActiveMeleeStyle; }
+
+	/** Fire a ranged attack toward TargetWorldCm (UpperBody/FullBody montage + AdditiveRecoil + real raycast/Decal/Niagara). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	FWanzerWeaponImpactRecord TriggerRangedAttack(const FVector& TargetWorldCm, EWanzerWeaponType WeaponOverride = EWanzerWeaponType::None);
+
+	/** Fire an additional burst round (AdditiveRecoil + real raycast/Decal/Niagara) without restarting the ready stance. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	FWanzerWeaponImpactRecord FireBurstRecoilShot(const FVector& TargetWorldCm, EWanzerWeaponType WeaponOverride = EWanzerWeaponType::None);
+
+	/** Trigger melee or dash-melee strike (alternating L/R combo) with 0.85 H close-quarters impact sweep. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	FWanzerWeaponImpactRecord TriggerMeleeAttack(EWanzerMeleeStyle StyleOverride, bool bUseOverride = false, bool bForceDashMelee = false);
+
+	/** Raise or lower the forearm shield on UpperBody slot (can walk/strafe while guarding). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	void SetDefending(bool bEnableDefend);
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	bool IsDefending() const { return bDefending; }
+
+	/** Enter or exit directional cover stance (wap_CVR_move_L/R_st -> lp -> ed). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	void SetInCover(bool bEnableCover, EWanzerCoverSide Side = EWanzerCoverSide::Left);
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	bool IsInCover() const { return bInCover; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	EWanzerCoverSide GetCoverSide() const { return CoverSide; }
+
+	/** Returns true when a real obstacle / depth mesh blocks line of sight between FromWorldCm and TargetWorldCm. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	bool IsTargetOccludedByScene(const FVector& FromWorldCm, const FVector& TargetWorldCm) const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	const FWanzerWeaponImpactRecord& GetLastWeaponImpact() const { return LastWeaponImpact; }
+
+	const TArray<FWanzerWeaponImpactRecord>& GetRecentWeaponImpacts() const { return RecentWeaponImpacts; }
+
+	/** Optional DBuffer scorch decal material spawned at real depth-mesh impact normals. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Combat|VFX")
+	TSoftObjectPtr<UMaterialInterface> ScorchDecalMaterial;
+
+	/** Optional Niagara collision spark system spawned at real depth-mesh impact normals. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Combat|VFX")
+	TSoftObjectPtr<UNiagaraSystem> ImpactSparkNiagara;
 
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation")
 	FName GetActiveAnimClipName() const;
@@ -271,6 +383,34 @@ protected:
 	bool bHasQueuedEvadeStep = false;
 	EWanzerStepDirection QueuedEvadeStepDirection = EWanzerStepDirection::Left;
 
+	// M3 Combat state
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Combat")
+	bool bHasAimTarget = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Combat")
+	FVector AimTargetWorldCm = FVector::ZeroVector;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Combat")
+	EWanzerWeaponType EquippedWeapon = EWanzerWeaponType::Handgun;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Combat")
+	EWanzerMeleeStyle ActiveMeleeStyle = EWanzerMeleeStyle::Strike;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Combat")
+	bool bDefending = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Combat")
+	bool bInCover = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Combat")
+	EWanzerCoverSide CoverSide = EWanzerCoverSide::None;
+
+	bool bNextAttackRightHand = true;
+	float RecentAttackTimerSec = 0.0f;
+	FWanzerWeaponImpactRecord LastWeaponImpact;
+	TArray<FWanzerWeaponImpactRecord> RecentWeaponImpacts;
+
+	FWanzerWeaponImpactRecord PerformWeaponTraceAndSpawnVfx(const FVector& MuzzleWorldCm, const FVector& TargetWorldCm, EWanzerWeaponType Weapon, float MaxRangeCm);
 	void BeginCurveDrivenTurn(float DeltaYawDeg, bool bFastChain = false, bool bQueueSplitRemainder = true);
 	bool StepCurveDrivenTurn(float DeltaSeconds);
 	void BeginCurveDrivenEvadeStep(EWanzerStepDirection Direction);

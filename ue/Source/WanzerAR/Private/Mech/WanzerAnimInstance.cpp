@@ -33,6 +33,20 @@ void UWanzerAnimInstance::NativeInitializeAnimation()
 	CurrentPhase = EWanzerAnimPhase::Idle;
 	ActiveClipName = TEXT("wap_IDO_wait_lp");
 
+	UpperBodyAimYawDeg = 0.0f;
+	UpperBodyAimPitchDeg = 0.0f;
+	UpperBodySlotBlendWeight = 0.0f;
+	HandgunAimAlpha = 0.0f;
+	BothShotAimAlpha = 0.0f;
+	RailgunAimAlpha = 0.0f;
+	AdditiveRecoilAlpha = 0.0f;
+	bIsAiming = false;
+	bIsDefending = false;
+	bIsInCover = false;
+	ActiveWeaponType = EWanzerWeaponType::Handgun;
+	ActiveCoverSide = EWanzerCoverSide::None;
+	ActiveUpperBodyClipName = NAME_None;
+
 	// Async pre-stream EventMontages (Pickup, SpawnIntro, 4-way MicroSteps) without blocking startup
 	if (IsInGameThread() && AnimSet && AnimSet->EventMontages.Num() > 0)
 	{
@@ -603,6 +617,428 @@ void UWanzerAnimInstance::TriggerLanding()
 	EnterPhase(EWanzerAnimPhase::Landing, TEXT("wap_IDO_landing"), 1.0f, false);
 }
 
+// --- M3 Combat Layering, Native AimOffset, Cover & Shield Defense ---
+
+void UWanzerAnimInstance::ComputeAimOffsetAnglesDeg(
+	const FTransform& ActorTransform,
+	const FVector& AimOriginWorldCm,
+	const FVector& TargetWorldCm,
+	float& OutYawDeg,
+	float& OutPitchDeg)
+{
+	const FVector WorldDelta = TargetWorldCm - AimOriginWorldCm;
+	if (WorldDelta.SizeSquared() < 1e-4)
+	{
+		OutYawDeg = 0.0f;
+		OutPitchDeg = 0.0f;
+		return;
+	}
+
+	const FVector LocalDelta = ActorTransform.InverseTransformVectorNoScale(WorldDelta);
+	const double HorizDist = FMath::Sqrt(LocalDelta.X * LocalDelta.X + LocalDelta.Y * LocalDelta.Y);
+	const float RawYaw = static_cast<float>(FMath::RadiansToDegrees(FMath::Atan2(LocalDelta.Y, LocalDelta.X)));
+	const float RawPitch = static_cast<float>(FMath::RadiansToDegrees(FMath::Atan2(LocalDelta.Z, FMath::Max(HorizDist, 1e-4))));
+
+	OutYawDeg = FMath::Clamp(RawYaw, -45.0f, 45.0f);
+	OutPitchDeg = FMath::Clamp(RawPitch, -45.0f, 45.0f);
+}
+
+FName UWanzerAnimInstance::SelectCombatMontageName(
+	EWanzerWeaponType Weapon,
+	EWanzerMeleeStyle MeleeStyle,
+	bool bRightHand,
+	bool bDashing,
+	bool bMoving,
+	bool bMeleeImpactHit)
+{
+	switch (Weapon)
+	{
+	case EWanzerWeaponType::Handgun:
+		return bRightHand ? TEXT("Attack_ShotCombo_R") : TEXT("Attack_ShotCombo_L");
+
+	case EWanzerWeaponType::ShoulderCannon:
+		return bMoving ? TEXT("Attack_Shoulder_Upper") : TEXT("Attack_Shoulder_Full");
+
+	case EWanzerWeaponType::BothShot:
+		return TEXT("Attack_BothShot");
+
+	case EWanzerWeaponType::Railgun:
+		return TEXT("Attack_Railgun");
+
+	case EWanzerWeaponType::Melee:
+		switch (MeleeStyle)
+		{
+		case EWanzerMeleeStyle::Strike:
+			if (bDashing) { return bRightHand ? TEXT("Melee_StrikeDash_R") : TEXT("Melee_StrikeDash_L"); }
+			return bRightHand ? TEXT("Melee_Strike_R") : TEXT("Melee_Strike_L");
+
+		case EWanzerMeleeStyle::PileBunker:
+			if (bMeleeImpactHit) { return bRightHand ? TEXT("Melee_PileHit_R") : TEXT("Melee_PileHit_L"); }
+			if (bDashing) { return bRightHand ? TEXT("Melee_PileDash_R") : TEXT("Melee_PileDash_L"); }
+			return bRightHand ? TEXT("Melee_Pile_R") : TEXT("Melee_Pile_L");
+
+		case EWanzerMeleeStyle::StunRod:
+			if (bDashing) { return bRightHand ? TEXT("Melee_RodDash_R") : TEXT("Melee_RodDash_L"); }
+			return bRightHand ? TEXT("Melee_Rod_R") : TEXT("Melee_Rod_L");
+
+		case EWanzerMeleeStyle::Tackle:
+			return TEXT("Melee_Tackle");
+		}
+		break;
+
+	default:
+		break;
+	}
+	return NAME_None;
+}
+
+FName UWanzerAnimInstance::SelectRecoilMontageName(EWanzerWeaponType Weapon)
+{
+	switch (Weapon)
+	{
+	case EWanzerWeaponType::Handgun:        return TEXT("Recoil_Hand");
+	case EWanzerWeaponType::ShoulderCannon: return TEXT("Recoil_Shoulder");
+	case EWanzerWeaponType::BothShot:       return TEXT("Recoil_BothShot");
+	case EWanzerWeaponType::Railgun:        return TEXT("Recoil_Railgun");
+	default:                                return NAME_None;
+	}
+}
+
+FName UWanzerAnimInstance::ResolveLogicalClipForCombatEvent(FName EventName, FName SectionName)
+{
+	if (EventName == TEXT("Attack_ShotCombo_R"))  { return (SectionName == TEXT("Fire")) ? TEXT("wap_ATK_shot_comboatk_R") : TEXT("wap_ATK_shot_combo_R"); }
+	if (EventName == TEXT("Attack_ShotCombo_L"))  { return (SectionName == TEXT("Fire")) ? TEXT("wap_ATK_shot_comboatk_L") : TEXT("wap_ATK_shot_combo_L"); }
+	if (EventName == TEXT("Attack_Shoulder_Upper") || EventName == TEXT("Attack_Shoulder_Full"))
+	{
+		if (SectionName == TEXT("End"))  { return TEXT("wap_ATK_shoulder_ed"); }
+		if (SectionName == TEXT("Loop")) { return TEXT("wap_ATK_shoulder_lp"); }
+		return TEXT("wap_ATK_shoulder_st");
+	}
+	if (EventName == TEXT("Attack_BothShot"))
+	{
+		if (SectionName == TEXT("End"))  { return TEXT("wap_ATK_bothshot_ready_ed"); }
+		if (SectionName == TEXT("Wait")) { return TEXT("wap_ATK_bothshot_wait_lp"); }
+		if (SectionName == TEXT("Loop")) { return TEXT("wap_ATK_bothshot_ready_lp"); }
+		return TEXT("wap_ATK_bothshot_ready_st");
+	}
+	if (EventName == TEXT("Attack_Railgun"))
+	{
+		if (SectionName == TEXT("End"))  { return TEXT("wap_ATK_railgun_ed"); }
+		if (SectionName == TEXT("Loop")) { return TEXT("wap_ATK_railgun_lp"); }
+		return TEXT("wap_ATK_railgun_st");
+	}
+	if (EventName == TEXT("Defend_Shield"))
+	{
+		if (SectionName == TEXT("End"))  { return TEXT("wap_DEF_hand_ed"); }
+		if (SectionName == TEXT("Loop")) { return TEXT("wap_DEF_hand_lp"); }
+		return TEXT("wap_DEF_hand_st");
+	}
+	if (EventName == TEXT("Cover_L"))
+	{
+		if (SectionName == TEXT("End"))  { return TEXT("wap_CVR_move_L_ed"); }
+		if (SectionName == TEXT("Loop")) { return TEXT("wap_CVR_move_L_lp"); }
+		return TEXT("wap_CVR_move_L_st");
+	}
+	if (EventName == TEXT("Cover_R"))
+	{
+		if (SectionName == TEXT("End"))  { return TEXT("wap_CVR_move_R_ed"); }
+		if (SectionName == TEXT("Loop")) { return TEXT("wap_CVR_move_R_lp"); }
+		return TEXT("wap_CVR_move_R_st");
+	}
+	if (EventName == TEXT("Melee_Strike_L"))     { return TEXT("wap_ATK_strike_L"); }
+	if (EventName == TEXT("Melee_Strike_R"))     { return TEXT("wap_ATK_strike_R"); }
+	if (EventName == TEXT("Melee_StrikeDash_L")) { return TEXT("wap_ATK_strike_dash_L"); }
+	if (EventName == TEXT("Melee_StrikeDash_R")) { return TEXT("wap_ATK_strike_dash_R"); }
+	if (EventName == TEXT("Melee_Pile_L"))       { return TEXT("wap_ATK_strike_pile_L"); }
+	if (EventName == TEXT("Melee_Pile_R"))       { return TEXT("wap_ATK_strike_pile_R"); }
+	if (EventName == TEXT("Melee_PileDash_L"))   { return TEXT("wap_ATK_strike_pile_dash_L"); }
+	if (EventName == TEXT("Melee_PileDash_R"))   { return TEXT("wap_ATK_strike_pile_dash_R"); }
+	if (EventName == TEXT("Melee_PileHit_L"))    { return TEXT("wap_ATK_strike_pile_hit_L"); }
+	if (EventName == TEXT("Melee_PileHit_R"))    { return TEXT("wap_ATK_strike_pile_hit_R"); }
+	if (EventName == TEXT("Melee_Rod_L"))        { return TEXT("wap_ATK_strike_rod_L"); }
+	if (EventName == TEXT("Melee_Rod_R"))        { return TEXT("wap_ATK_strike_rod_R"); }
+	if (EventName == TEXT("Melee_RodDash_L"))    { return TEXT("wap_ATK_strike_rod_dash_L"); }
+	if (EventName == TEXT("Melee_RodDash_R"))    { return TEXT("wap_ATK_strike_rod_dash_R"); }
+	if (EventName == TEXT("Melee_Tackle"))       { return TEXT("wap_ATK_tackle_ed"); }
+	return NAME_None;
+}
+
+bool UWanzerAnimInstance::TryPlaySlotMontage(
+	FName EventName,
+	float PlayRate,
+	TObjectPtr<UAnimMontage>& OutSlotRef,
+	FName* OutEventName)
+{
+	if (!AnimSet || EventName.IsNone() || !GetSkelMeshComponent() || !GetSkelMeshComponent()->GetSkeletalMeshAsset())
+	{
+		return false;
+	}
+	UAnimMontage* Montage = AnimSet->FindEventMontage(EventName);
+	if (!Montage)
+	{
+		return false;
+	}
+	if (Montage_Play(Montage, FMath::Clamp(PlayRate, 0.25f, 3.0f)) > 0.0f)
+	{
+		OutSlotRef = Montage;
+		if (OutEventName)
+		{
+			*OutEventName = EventName;
+		}
+		return true;
+	}
+	return false;
+}
+
+void UWanzerAnimInstance::SetAimState(bool bEnableAim, float InTargetYawDeg, float InTargetPitchDeg, EWanzerWeaponType InWeapon)
+{
+	bSnapshotAiming = bEnableAim;
+	SnapshotTargetAimYawDeg = FMath::Clamp(InTargetYawDeg, -45.0f, 45.0f);
+	SnapshotTargetAimPitchDeg = FMath::Clamp(InTargetPitchDeg, -45.0f, 45.0f);
+	if (InWeapon != EWanzerWeaponType::None)
+	{
+		SnapshotWeaponType = InWeapon;
+	}
+}
+
+bool UWanzerAnimInstance::TriggerRangedAttack(EWanzerWeaponType Weapon, bool bRightHand, bool bWhileMoving, float PlayRate)
+{
+	if (Weapon == EWanzerWeaponType::None || Weapon == EWanzerWeaponType::Melee)
+	{
+		return false;
+	}
+	bWantsSitPose = false;
+	bIsDefending = false;
+	ActiveWeaponType = Weapon;
+	SnapshotWeaponType = Weapon;
+
+	const FName MontageKey = SelectCombatMontageName(Weapon, EWanzerMeleeStyle::Strike, bRightHand, bIsDashing, bWhileMoving);
+	const bool bIsUpperBodySlot =
+		(MontageKey == TEXT("Attack_ShotCombo_R") ||
+		 MontageKey == TEXT("Attack_ShotCombo_L") ||
+		 MontageKey == TEXT("Attack_Shoulder_Upper") ||
+		 MontageKey == TEXT("Attack_BothShot"));
+
+	bool bPlayed = false;
+	if (bIsUpperBodySlot)
+	{
+		bPlayed = TryPlaySlotMontage(MontageKey, PlayRate, ActiveUpperBodyMontage, &ActiveUpperBodyEventName);
+		ActiveUpperBodyClipName = ResolveLogicalClipForCombatEvent(MontageKey, TEXT("Start"));
+		if (bPlayed)
+		{
+			UpperBodySlotBlendWeight = 1.0f;
+			bSnapshotUpperBodyMontagePlaying = true;
+		}
+	}
+	else
+	{
+		bPlayed = TryPlayEventMontage(MontageKey, PlayRate);
+		ActiveUpperBodyClipName = ResolveLogicalClipForCombatEvent(MontageKey, TEXT("Start"));
+	}
+
+	TriggerAdditiveRecoil(Weapon, PlayRate);
+	return bPlayed || (AnimSet == nullptr);
+}
+
+bool UWanzerAnimInstance::TriggerAdditiveRecoil(EWanzerWeaponType Weapon, float PlayRate)
+{
+	const FName RecoilKey = SelectRecoilMontageName(Weapon);
+	if (RecoilKey.IsNone())
+	{
+		return false;
+	}
+	const bool bPlayed = TryPlaySlotMontage(RecoilKey, PlayRate, ActiveRecoilMontage);
+	if (bPlayed)
+	{
+		AdditiveRecoilAlpha = 1.0f;
+		bSnapshotRecoilMontagePlaying = true;
+	}
+	return bPlayed;
+}
+
+bool UWanzerAnimInstance::TriggerMeleeAttack(
+	EWanzerMeleeStyle Style,
+	bool bRightHand,
+	bool bDashMelee,
+	bool bImpactHit,
+	float PlayRate)
+{
+	bWantsSitPose = false;
+	bIsDefending = false;
+	ActiveWeaponType = EWanzerWeaponType::Melee;
+
+	const FName MontageKey = SelectCombatMontageName(
+		EWanzerWeaponType::Melee, Style, bRightHand, bDashMelee, bIsMoving, bImpactHit);
+	const bool bIsUpperBodySlot =
+		(!bDashMelee && (Style == EWanzerMeleeStyle::Strike || Style == EWanzerMeleeStyle::StunRod));
+
+	ActiveUpperBodyClipName = ResolveLogicalClipForCombatEvent(MontageKey, TEXT("Start"));
+	if (bIsUpperBodySlot)
+	{
+		const bool bPlayed = TryPlaySlotMontage(MontageKey, PlayRate, ActiveUpperBodyMontage, &ActiveUpperBodyEventName);
+		if (bPlayed)
+		{
+			UpperBodySlotBlendWeight = 1.0f;
+			bSnapshotUpperBodyMontagePlaying = true;
+		}
+		return bPlayed;
+	}
+
+	return TryPlayEventMontage(MontageKey, PlayRate);
+}
+
+void UWanzerAnimInstance::SetDefendStance(bool bEnableDefend)
+{
+	if (bEnableDefend == bIsDefending)
+	{
+		return;
+	}
+	bIsDefending = bEnableDefend;
+
+	if (bEnableDefend)
+	{
+		bWantsSitPose = false;
+		const bool bPlayed = TryPlaySlotMontage(TEXT("Defend_Shield"), 1.0f, ActiveUpperBodyMontage, &ActiveUpperBodyEventName);
+		ActiveUpperBodyClipName = TEXT("wap_DEF_hand_st");
+		if (bPlayed)
+		{
+			UpperBodySlotBlendWeight = 1.0f;
+			bSnapshotUpperBodyMontagePlaying = true;
+		}
+	}
+	else
+	{
+		if (ActiveUpperBodyMontage && ActiveUpperBodyEventName == TEXT("Defend_Shield") && Montage_IsPlaying(ActiveUpperBodyMontage))
+		{
+			Montage_JumpToSection(TEXT("End"), ActiveUpperBodyMontage);
+			ActiveUpperBodyClipName = TEXT("wap_DEF_hand_ed");
+		}
+		else
+		{
+			ActiveUpperBodyClipName = NAME_None;
+		}
+	}
+}
+
+void UWanzerAnimInstance::SetCoverStance(bool bEnableCover, EWanzerCoverSide Side)
+{
+	const EWanzerCoverSide ResolvedSide = (Side == EWanzerCoverSide::None) ? EWanzerCoverSide::Left : Side;
+	if (!bEnableCover)
+	{
+		bIsInCover = false;
+		ActiveCoverSide = EWanzerCoverSide::None;
+		if (ActiveCoverMontage && Montage_IsPlaying(ActiveCoverMontage))
+		{
+			Montage_JumpToSection(TEXT("End"), ActiveCoverMontage);
+		}
+		return;
+	}
+
+	bWantsSitPose = false;
+	bIsInCover = true;
+	ActiveCoverSide = ResolvedSide;
+	const FName CoverKey = (ResolvedSide == EWanzerCoverSide::Right) ? TEXT("Cover_R") : TEXT("Cover_L");
+	TryPlaySlotMontage(CoverKey, 1.0f, ActiveCoverMontage);
+	ActiveUpperBodyClipName = (ResolvedSide == EWanzerCoverSide::Right) ? TEXT("wap_CVR_move_R_st") : TEXT("wap_CVR_move_L_st");
+}
+
+void UWanzerAnimInstance::StopActiveCombatMontages(float BlendOutSec)
+{
+	const float SafeBlend = FMath::Max(BlendOutSec, 0.0f);
+	if (ActiveUpperBodyMontage && Montage_IsPlaying(ActiveUpperBodyMontage))
+	{
+		Montage_Stop(SafeBlend, ActiveUpperBodyMontage);
+	}
+	if (ActiveRecoilMontage && Montage_IsPlaying(ActiveRecoilMontage))
+	{
+		Montage_Stop(SafeBlend, ActiveRecoilMontage);
+	}
+	if (ActiveCoverMontage && Montage_IsPlaying(ActiveCoverMontage))
+	{
+		Montage_Stop(SafeBlend, ActiveCoverMontage);
+	}
+	ActiveUpperBodyMontage = nullptr;
+	ActiveUpperBodyEventName = NAME_None;
+	ActiveRecoilMontage = nullptr;
+	ActiveCoverMontage = nullptr;
+	bIsDefending = false;
+	bIsInCover = false;
+	ActiveCoverSide = EWanzerCoverSide::None;
+	ActiveUpperBodyClipName = NAME_None;
+}
+
+bool UWanzerAnimInstance::IsPlayingCombatMontage() const
+{
+	if (ActiveUpperBodyMontage && Montage_IsPlaying(ActiveUpperBodyMontage))
+	{
+		return true;
+	}
+	if (ActiveRecoilMontage && Montage_IsPlaying(ActiveRecoilMontage))
+	{
+		return true;
+	}
+	if (ActiveCoverMontage && Montage_IsPlaying(ActiveCoverMontage))
+	{
+		return true;
+	}
+	if (ActiveEventMontage && Montage_IsPlaying(ActiveEventMontage))
+	{
+		const FString NameStr = ActiveEventName.ToString();
+		if (NameStr.StartsWith(TEXT("Attack_")) || NameStr.StartsWith(TEXT("Melee_")))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void UWanzerAnimInstance::AdvanceCombatLayerState(
+	float DeltaSeconds,
+	bool bInAiming,
+	float InTargetAimYawDeg,
+	float InTargetAimPitchDeg,
+	EWanzerWeaponType InWeapon,
+	bool bInUpperBodyMontagePlaying,
+	bool bInRecoilMontagePlaying)
+{
+	const float SafeDelta = FMath::Clamp(DeltaSeconds, 0.0f, 0.25f);
+	bIsAiming = bInAiming;
+	if (InWeapon != EWanzerWeaponType::None)
+	{
+		ActiveWeaponType = InWeapon;
+	}
+
+	const float ClampedYaw = bIsAiming ? FMath::Clamp(InTargetAimYawDeg, -45.0f, 45.0f) : 0.0f;
+	const float ClampedPitch = bIsAiming ? FMath::Clamp(InTargetAimPitchDeg, -45.0f, 45.0f) : 0.0f;
+	UpperBodyAimYawDeg = FMath::FInterpTo(UpperBodyAimYawDeg, ClampedYaw, SafeDelta, 12.0f);
+	UpperBodyAimPitchDeg = FMath::FInterpTo(UpperBodyAimPitchDeg, ClampedPitch, SafeDelta, 12.0f);
+
+	// Drive J_pelvis_001 LayeredBoneBlend cleanly: 1.0 while any UpperBody slot montage runs, 0.0 otherwise
+	const float TargetUpperWeight = (bInUpperBodyMontagePlaying || bIsDefending) ? 1.0f : 0.0f;
+	UpperBodySlotBlendWeight = FMath::FInterpTo(UpperBodySlotBlendWeight, TargetUpperWeight, SafeDelta, 14.0f);
+	if (FMath::Abs(UpperBodySlotBlendWeight - TargetUpperWeight) < 0.01f)
+	{
+		UpperBodySlotBlendWeight = TargetUpperWeight;
+	}
+
+	// Route AimOffset BlendSpace alphas cleanly by equipped weapon (suppressed while raising shield or meleeing)
+	const bool bAllowAimOffset = bIsAiming && !bIsDefending && (ActiveWeaponType != EWanzerWeaponType::Melee);
+	const float TargetHandgunAlpha  = (bAllowAimOffset && (ActiveWeaponType == EWanzerWeaponType::Handgun || ActiveWeaponType == EWanzerWeaponType::ShoulderCannon || ActiveWeaponType == EWanzerWeaponType::None)) ? 1.0f : 0.0f;
+	const float TargetBothShotAlpha = (bAllowAimOffset && ActiveWeaponType == EWanzerWeaponType::BothShot) ? 1.0f : 0.0f;
+	const float TargetRailgunAlpha  = (bAllowAimOffset && ActiveWeaponType == EWanzerWeaponType::Railgun)  ? 1.0f : 0.0f;
+
+	HandgunAimAlpha  = FMath::FInterpTo(HandgunAimAlpha,  TargetHandgunAlpha,  SafeDelta, 10.0f);
+	BothShotAimAlpha = FMath::FInterpTo(BothShotAimAlpha, TargetBothShotAlpha, SafeDelta, 10.0f);
+	RailgunAimAlpha  = FMath::FInterpTo(RailgunAimAlpha,  TargetRailgunAlpha,  SafeDelta, 10.0f);
+
+	const float TargetRecoilAlpha = bInRecoilMontagePlaying ? 1.0f : 0.0f;
+	AdditiveRecoilAlpha = FMath::FInterpTo(AdditiveRecoilAlpha, TargetRecoilAlpha, SafeDelta, 18.0f);
+	if (TargetRecoilAlpha <= 0.0f && AdditiveRecoilAlpha < 0.02f)
+	{
+		AdditiveRecoilAlpha = 0.0f;
+	}
+}
+
 void UWanzerAnimInstance::AdvanceLocomotionStateMachine(
 	float DeltaSeconds,
 	float InGroundSpeedCmPerSec,
@@ -961,11 +1397,68 @@ void UWanzerAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 			CurrentPhase = EWanzerAnimPhase::MicroStep;
 			ActiveClipName = TEXT("wap_IDO_step_R");
 		}
+		else
+		{
+			const FName CombatClip = ResolveLogicalClipForCombatEvent(ActiveEventName, CurSec);
+			if (!CombatClip.IsNone())
+			{
+				ActiveUpperBodyClipName = CombatClip;
+			}
+		}
 	}
 	else if (ActiveEventMontage)
 	{
 		ActiveEventMontage = nullptr;
 		ActiveEventName = NAME_None;
+	}
+
+	// Sync UpperBody / Cover / AdditiveRecoil slot montage telemetry
+	bSnapshotUpperBodyMontagePlaying = false;
+	if (ActiveUpperBodyMontage && Montage_IsPlaying(ActiveUpperBodyMontage))
+	{
+		bSnapshotUpperBodyMontagePlaying = true;
+		const FName CurSec = Montage_GetCurrentSection(ActiveUpperBodyMontage);
+		const FName LogicalClip = ResolveLogicalClipForCombatEvent(ActiveUpperBodyEventName, CurSec);
+		if (!LogicalClip.IsNone())
+		{
+			ActiveUpperBodyClipName = LogicalClip;
+		}
+	}
+	else if (ActiveUpperBodyMontage)
+	{
+		ActiveUpperBodyMontage = nullptr;
+		ActiveUpperBodyEventName = NAME_None;
+		if (!bIsInCover)
+		{
+			ActiveUpperBodyClipName = NAME_None;
+		}
+	}
+
+	if (ActiveCoverMontage && Montage_IsPlaying(ActiveCoverMontage))
+	{
+		const FName CurSec = Montage_GetCurrentSection(ActiveCoverMontage);
+		const FName CoverKey = (ActiveCoverSide == EWanzerCoverSide::Right) ? TEXT("Cover_R") : TEXT("Cover_L");
+		const FName LogicalClip = ResolveLogicalClipForCombatEvent(CoverKey, CurSec);
+		if (!LogicalClip.IsNone())
+		{
+			ActiveUpperBodyClipName = LogicalClip;
+		}
+	}
+	else if (ActiveCoverMontage)
+	{
+		ActiveCoverMontage = nullptr;
+		bIsInCover = false;
+		ActiveCoverSide = EWanzerCoverSide::None;
+		if (!bSnapshotUpperBodyMontagePlaying)
+		{
+			ActiveUpperBodyClipName = NAME_None;
+		}
+	}
+
+	bSnapshotRecoilMontagePlaying = (ActiveRecoilMontage != nullptr && Montage_IsPlaying(ActiveRecoilMontage));
+	if (!bSnapshotRecoilMontagePlaying && ActiveRecoilMontage)
+	{
+		ActiveRecoilMontage = nullptr;
 	}
 
 	const FVector Velocity = OwnerPawn->GetVelocity();
@@ -1001,6 +1494,23 @@ void UWanzerAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		SnapshotDesiredTurnDeltaYawDeg = Wanzer->GetPendingTurnDeltaYawDeg();
 		bSnapshotHoldMoveForTurn = Wanzer->IsHoldingMoveForTurn();
 		SnapshotBrakingTurnBiasDeg = Wanzer->GetBrakingTurnBiasDeg();
+		bSnapshotAiming = Wanzer->HasAimTarget();
+		SnapshotWeaponType = Wanzer->GetEquippedWeapon();
+		if (bSnapshotAiming)
+		{
+			const FVector AimOrigin = Wanzer->GetAimOriginWorldLocation();
+			ComputeAimOffsetAnglesDeg(
+				Wanzer->GetActorTransform(),
+				AimOrigin,
+				Wanzer->GetAimTargetWorldLocation(),
+				SnapshotTargetAimYawDeg,
+				SnapshotTargetAimPitchDeg);
+		}
+		else
+		{
+			SnapshotTargetAimYawDeg = 0.0f;
+			SnapshotTargetAimPitchDeg = 0.0f;
+		}
 		if (const UCharacterMovementComponent* MoveComp = Wanzer->GetCharacterMovement())
 		{
 			bSnapshotGrounded = !MoveComp->IsFalling();
@@ -1039,4 +1549,13 @@ void UWanzerAnimInstance::NativeThreadSafeUpdateAnimation(float DeltaSeconds)
 		SnapshotDesiredTurnDeltaYawDeg,
 		bSnapshotHoldMoveForTurn,
 		SnapshotBrakingTurnBiasDeg);
+
+	AdvanceCombatLayerState(
+		DeltaSeconds,
+		bSnapshotAiming,
+		SnapshotTargetAimYawDeg,
+		SnapshotTargetAimPitchDeg,
+		SnapshotWeaponType,
+		bSnapshotUpperBodyMontagePlaying,
+		bSnapshotRecoilMontagePlaying);
 }

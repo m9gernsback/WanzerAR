@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Core/WanzerProtocolTypes.h"
+#include "Mech/WanzerAnimInstance.h"
 #include "WanzerSkillController.generated.h"
 
 class AWanzerCharacter;
@@ -95,6 +96,14 @@ protected:
 	float ActiveTimedDurationSec = 2.0f;
 	bool bSubPhaseApproachDone = false;
 	bool bPickupRightHand = true;
+
+	// M3 Combat & Cover skill execution state
+	EWanzerWeaponType ActiveAttackWeapon = EWanzerWeaponType::Handgun;
+	EWanzerMeleeStyle ActiveAttackMeleeStyle = EWanzerMeleeStyle::Strike;
+	int32 ActiveAttackBurstTotal = 1;
+	int32 ActiveAttackBurstFired = 0;
+	float ActiveAttackNextShotSec = 0.0f;
+	EWanzerCoverSide ActiveCoverSide = EWanzerCoverSide::Left;
 
 	// Patrol state
 	TArray<FVector> PatrolWaypointsUeCm;

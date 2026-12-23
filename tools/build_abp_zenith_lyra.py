@@ -1,11 +1,21 @@
-"""Rebuild /Game/Wanzer/Animations/ABP_Zenith_HW2 into the compact Lyra-style UE 5.9 hierarchy:
-  - AnimGraph: MainStates -> Slot(UpperBody) -> Slot(FullBody) -> Inertialization -> Root
+"""Rebuild /Game/Wanzer/Animations/ABP_Zenith_HW2 into the compact Lyra-style UE 5.9 hierarchy
+with M3 62/69 Upper/Lower Body Combat Layering + 3 Native AimOffsets + AdditiveRecoil:
+  - AnimGraph:
+      MainStates -> SaveCachedPose("Locomotion")
+      UseCachedPose("Locomotion") -> Slot(UpperBody)
+      LayeredBoneBlend(Base=Locomotion, BlendPoses_0=UpperBody, BranchFilter=J_pelvis_001 [62 upper bones], MeshSpaceRotationBlend=true)
+        -> RotationOffsetBlendSpace(AO_Zenith_Handgun,  X=AimYaw, Y=AimPitch, Alpha=HandgunAimAlpha)
+        -> RotationOffsetBlendSpace(AO_Zenith_BothShot, X=AimPitch, Alpha=BothShotAimAlpha)
+        -> RotationOffsetBlendSpace(AO_Zenith_Railgun,  X=AimPitch, Alpha=RailgunAimAlpha)
+        -> ApplyMeshSpaceAdditive(Additive=Slot(AdditiveRecoil, Source=IdentityPose), Alpha=AdditiveRecoilAlpha)
+        -> Slot(FullBody)
+        -> Inertialization -> Root
   - MainStates (2 states, 2 transitions): OnGround <-> Land
   - MainStates/OnGround/Locomotion (4 states, 2 State Aliases, 5 transitions):
       Idle (nested IdleSM), Start, Cycle (BlendListByBool[BS_Zenith_DashSwing / AC_Zenith_Walk_*_Cycle]), Stop (Distance Matching)
       Aliases: ToStart (Idle, Stop), ToStop (Start, Cycle)
-  - MainStates/OnGround/Locomotion/Idle/IdleSM (3 states, 4 transitions): Stand <-> Sit, Stand <-> TurnInPlace
-  - All 11 transitions configured with TLT_INERTIALIZATION + HERMITE_CUBIC.
+  - MainStates/OnGround/Locomotion/Idle/IdleSM (4 states, 8 transitions): Stand <-> Sit, Stand <-> TurnInPlace <-> TurnInPlaceAlt
+  - All transitions configured with TLT_INERTIALIZATION + HERMITE_CUBIC.
 """
 
 import json
@@ -15,8 +25,39 @@ ABP_PATH = "/Game/Wanzer/Animations/ABP_Zenith_HW2.ABP_Zenith_HW2"
 
 LYRA_DSL = r"""(animgraph `AnimGraph`
   (bind MainSM (`StateMachine` :`Machine` `MainStates` :`MaxTransitionsPerFrame` 4))
-  (bind UpperSlot (`Slot` :`Source` MainSM :`SlotName` UpperBody))
-  (bind FullSlot (`Slot` :`Source` UpperSlot :`SlotName` FullBody))
+  (bind CacheLoco (`SaveCachedPose` :`Pose` MainSM :`CacheName` "Locomotion"))
+  (bind LocoBase (`UseCachedPose` :`Cache` "Locomotion"))
+  (bind LocoForUpper (`UseCachedPose` :`Cache` "Locomotion"))
+  (bind UpperSlot (`Slot` :`Source` LocoForUpper :`SlotName` UpperBody))
+  (bind UpperLayer (`LayeredBoneBlend`
+    :`BasePose` LocoBase
+    :`BlendPoses_0` UpperSlot
+    :`BlendWeights_0` (`self.UpperBodySlotBlendWeight`)
+    :`bMeshSpaceRotationBlend` true
+    :`LayerSetup` [(struct :`BranchFilters` [(struct :`BoneName` J_pelvis_001 :`BlendDepth` 0)])]))
+  (bind AimHandgun (`RotationOffsetBlendSpace`
+    :`BasePose` UpperLayer
+    :`X` (`self.UpperBodyAimYawDeg`)
+    :`Y` (`self.UpperBodyAimPitchDeg`)
+    :`Alpha` (`self.HandgunAimAlpha`)
+    :`BlendSpace` /Game/Wanzer/Animations/AO_Zenith_Handgun.AO_Zenith_Handgun))
+  (bind AimBothShot (`RotationOffsetBlendSpace`
+    :`BasePose` AimHandgun
+    :`X` (`self.UpperBodyAimPitchDeg`)
+    :`Alpha` (`self.BothShotAimAlpha`)
+    :`BlendSpace` /Game/Wanzer/Animations/AO_Zenith_BothShot.AO_Zenith_BothShot))
+  (bind AimRailgun (`RotationOffsetBlendSpace`
+    :`BasePose` AimBothShot
+    :`X` (`self.UpperBodyAimPitchDeg`)
+    :`Alpha` (`self.RailgunAimAlpha`)
+    :`BlendSpace` /Game/Wanzer/Animations/AO_Zenith_Railgun.AO_Zenith_Railgun))
+  (bind RecoilRef (`IdentityPose`))
+  (bind RecoilSlot (`Slot` :`Source` RecoilRef :`SlotName` AdditiveRecoil))
+  (bind ApplyRecoil (`ApplyMeshSpaceAdditive`
+    :`Base` AimRailgun
+    :`Additive` RecoilSlot
+    :`Alpha` (`self.AdditiveRecoilAlpha`)))
+  (bind FullSlot (`Slot` :`Source` ApplyRecoil :`SlotName` FullBody))
   (bind Inert (`Inertialization` :`Source` FullSlot))
   (bind Root_0 (`Root` :`Result` Inert)))
 
@@ -143,7 +184,10 @@ def main() -> None:
     async_res = unreal.ToolsetRegistry.execute_tool(
         "AnimBlueprintToolset.AnimBlueprintDslToolset", "Write", payload
     )
-    unreal.log(f"[ABP] Write result: {extract_async_result_str(async_res)[:800]}")
+    write_str = extract_async_result_str(async_res)
+    unreal.log(f"[ABP] Write result: {write_str[:800]}")
+    if write_str.startswith("error=") or "Apply failed" in write_str:
+        raise RuntimeError(f"AnimBlueprintDslToolset Write failed: {write_str}")
 
     abp = unreal.load_asset(ABP_PATH)
     if abp is None:

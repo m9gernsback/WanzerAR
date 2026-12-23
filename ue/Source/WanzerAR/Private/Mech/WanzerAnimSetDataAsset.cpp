@@ -4,13 +4,30 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimCompositeBase.h"
 #include "Animation/AnimCurveTypes.h"
+#include "Animation/AimOffsetBlendSpace.h"
+#include "Animation/AimOffsetBlendSpace1D.h"
 #include "Animation/AnimData/IAnimationDataController.h"
+#include "Animation/AnimData/IAnimationDataModel.h"
 #include "Animation/Skeleton.h"
 #include "UObject/Package.h"
+#include "UObject/UnrealType.h"
 
 UAnimSequence* UWanzerAnimSetDataAsset::FindClip(FName ClipName) const
 {
 	if (const TObjectPtr<UAnimSequence>* Found = LocomotionClips.Find(ClipName))
+	{
+		return Found->Get();
+	}
+	if (const TObjectPtr<UAnimSequence>* FoundCombat = CombatClips.Find(ClipName))
+	{
+		return FoundCombat->Get();
+	}
+	return nullptr;
+}
+
+UAnimSequence* UWanzerAnimSetDataAsset::FindCombatClip(FName ClipName) const
+{
+	if (const TObjectPtr<UAnimSequence>* Found = CombatClips.Find(ClipName))
 	{
 		return Found->Get();
 	}
@@ -394,6 +411,512 @@ bool UWanzerAnimSetDataAsset::BakeFloatCurve(
 	return true;
 #else
 	return false;
+#endif
+}
+
+bool UWanzerAnimSetDataAsset::ConfigureLoopingHoldMontage(
+	UAnimMontage* Montage,
+	FName SlotName,
+	const TArray<UAnimSequence*>& Sequences,
+	const TArray<FName>& SectionNames,
+	int32 LoopSectionIndex,
+	float BlendInTime,
+	float BlendOutTime,
+	bool bUseInertialization)
+{
+#if WITH_EDITOR
+	if (!Montage || Sequences.Num() == 0)
+	{
+		return false;
+	}
+
+	Montage->Modify();
+	Montage->SlotAnimTracks.Reset();
+	Montage->CompositeSections.Reset();
+
+	FSlotAnimationTrack& Track = Montage->SlotAnimTracks.AddDefaulted_GetRef();
+	Track.SlotName = SlotName;
+
+	float CursorPos = 0.0f;
+	for (int32 Idx = 0; Idx < Sequences.Num(); ++Idx)
+	{
+		UAnimSequence* Seq = Sequences[Idx];
+		if (!Seq)
+		{
+			continue;
+		}
+		const float SeqLen = FMath::Max(Seq->GetPlayLength(), 0.15f);
+
+		FAnimSegment Seg;
+		Seg.SetAnimReference(Seq, true);
+		Seg.StartPos = CursorPos;
+		Seg.AnimStartTime = 0.0f;
+		Seg.AnimEndTime = FMath::Min(SeqLen, FMath::Max(Seq->GetPlayLength(), 0.05f));
+		Seg.AnimPlayRate = 1.0f;
+		Seg.LoopingCount = 1;
+		Track.AnimTrack.AnimSegments.Add(Seg);
+
+		const FName SecName = SectionNames.IsValidIndex(Idx)
+			? SectionNames[Idx]
+			: FName(*FString::Printf(TEXT("Section_%d"), Idx));
+		const int32 SecIdx = Montage->AddAnimCompositeSection(SecName, CursorPos);
+		if (SecIdx != INDEX_NONE && SecIdx > 0 && Montage->CompositeSections.IsValidIndex(SecIdx - 1))
+		{
+			Montage->CompositeSections[SecIdx - 1].NextSectionName = SecName;
+		}
+
+		CursorPos += FMath::Max(Seg.AnimEndTime - Seg.AnimStartTime, 0.05f);
+	}
+
+	if (Track.AnimTrack.AnimSegments.Num() == 0)
+	{
+		return false;
+	}
+
+	if (Montage->CompositeSections.Num() > 0)
+	{
+		Montage->CompositeSections.Last().NextSectionName = NAME_None;
+		if (Montage->CompositeSections.IsValidIndex(LoopSectionIndex))
+		{
+			// Loop the middle hold section cleanly until C++ jumps to "End"
+			Montage->CompositeSections[LoopSectionIndex].NextSectionName =
+				Montage->CompositeSections[LoopSectionIndex].SectionName;
+		}
+	}
+
+	const FFrameRate TargetRate = Montage->GetSamplingFrameRate();
+	const int32 TotalFrames = FMath::Max(TargetRate.AsFrameNumber(FMath::Max(CursorPos, 0.05f)).Value, 1);
+	Montage->GetController().OpenBracket(FText::FromString(TEXT("ConfigureLoopingHoldMontage")), false);
+	Montage->GetController().SetFrameRate(TargetRate, false);
+	Montage->GetController().SetNumberOfFrames(FFrameNumber(TotalFrames), false);
+	Montage->GetController().CloseBracket(false);
+	Montage->BlendIn.SetBlendTime(BlendInTime);
+	Montage->BlendOut.SetBlendTime(BlendOutTime);
+	const EMontageBlendMode Mode = bUseInertialization ? EMontageBlendMode::Inertialization : EMontageBlendMode::Standard;
+	Montage->BlendModeIn = Mode;
+	Montage->BlendModeOut = Mode;
+	Montage->bEnableAutoBlendOut = true;
+	Montage->PostEditChange();
+	Montage->MarkPackageDirty();
+	return true;
+#else
+	return false;
+#endif
+}
+
+UAnimSequence* UWanzerAnimSetDataAsset::CreateComposedAimOffsetPose(
+	const FString& PackageDir,
+	const FString& AssetName,
+	USkeleton* Skeleton,
+	UAnimSequence* PitchSeq,
+	int32 PitchFrame,
+	int32 PitchNeutralFrame,
+	UAnimSequence* YawSeq,
+	int32 YawFrame,
+	int32 YawNeutralFrame,
+	float ExtraPelvisYawDeg,
+	float ExtraNeckYawDeg,
+	float ExtraNeckPitchDeg,
+	UAnimSequence* RefPoseSeq)
+{
+#if WITH_EDITOR
+	if (PackageDir.IsEmpty() || AssetName.IsEmpty() || !Skeleton)
+	{
+		return nullptr;
+	}
+
+	const FString CleanDir = PackageDir.EndsWith(TEXT("/")) ? PackageDir.LeftChop(1) : PackageDir;
+	const FString PackagePath = CleanDir + TEXT("/") + AssetName;
+	UPackage* Package = CreatePackage(*PackagePath);
+	if (!Package)
+	{
+		return nullptr;
+	}
+
+	UAnimSequence* PoseSeq = FindObject<UAnimSequence>(Package, *AssetName);
+	if (!PoseSeq)
+	{
+		PoseSeq = NewObject<UAnimSequence>(Package, *AssetName, RF_Public | RF_Standalone);
+		PoseSeq->SetSkeleton(Skeleton);
+	}
+
+	const FReferenceSkeleton& RefSkel = Skeleton->GetReferenceSkeleton();
+	const int32 NumBones = RefSkel.GetRawBoneNum();
+	if (NumBones <= 0)
+	{
+		return nullptr;
+	}
+
+	// Precompute component-space reference rotations so extra torso/head Yaw/Pitch is exact in Mesh Component Space
+	TArray<FQuat> CompRefRots;
+	CompRefRots.SetNum(NumBones);
+	for (int32 i = 0; i < NumBones; ++i)
+	{
+		const int32 ParentIdx = RefSkel.GetParentIndex(i);
+		const FQuat LocalQ = RefSkel.GetRefBonePose()[i].GetRotation();
+		CompRefRots[i] = (ParentIdx != INDEX_NONE) ? (CompRefRots[ParentIdx] * LocalQ) : LocalQ;
+	}
+
+	const IAnimationDataModel* PitchModel = PitchSeq ? PitchSeq->GetDataModel() : nullptr;
+	const IAnimationDataModel* YawModel = YawSeq ? YawSeq->GetDataModel() : nullptr;
+	TSet<FName> PitchTrackSet;
+	TSet<FName> YawTrackSet;
+	if (PitchModel)
+	{
+		TArray<FName> Names;
+		PitchModel->GetBoneTrackNames(Names);
+		for (const FName& N : Names) { PitchTrackSet.Add(N); }
+	}
+	if (YawModel)
+	{
+		TArray<FName> Names;
+		YawModel->GetBoneTrackNames(Names);
+		for (const FName& N : Names) { YawTrackSet.Add(N); }
+	}
+
+	const int32 PitchMaxF = PitchModel ? FMath::Max(PitchModel->GetNumberOfFrames(), 1) : 1;
+	const int32 YawMaxF = YawModel ? FMath::Max(YawModel->GetNumberOfFrames(), 1) : 1;
+	const FFrameNumber PitchSampleFn(FMath::Clamp(PitchFrame, 0, PitchMaxF));
+	const FFrameNumber PitchNeutralFn(FMath::Clamp(PitchNeutralFrame, 0, PitchMaxF));
+	const FFrameNumber YawSampleFn(FMath::Clamp(YawFrame, 0, YawMaxF));
+	const FFrameNumber YawNeutralFn(FMath::Clamp(YawNeutralFrame, 0, YawMaxF));
+
+	PoseSeq->Modify();
+	IAnimationDataController& Controller = PoseSeq->GetController();
+	Controller.OpenBracket(FText::FromString(TEXT("CreateComposedAimOffsetPose")), false);
+	Controller.InitializeModel();
+	Controller.RemoveAllBoneTracks(false);
+	Controller.SetFrameRate(FFrameRate(30, 1), false);
+	Controller.SetNumberOfFrames(FFrameNumber(1), false);
+
+	const FName PelvisName(TEXT("J_pelvis_001"));
+	const FName NeckName(TEXT("J_neck_001"));
+
+	for (int32 BoneIdx = 0; BoneIdx < NumBones; ++BoneIdx)
+	{
+		const FName BoneName = RefSkel.GetBoneName(BoneIdx);
+		const FTransform RefTm = RefSkel.GetRefBonePose()[BoneIdx];
+		FQuat FinalRot = RefTm.GetRotation();
+		FVector FinalPos = RefTm.GetTranslation();
+		FVector FinalScale = RefTm.GetScale3D();
+
+		if (PitchModel && PitchTrackSet.Contains(BoneName))
+		{
+			const FTransform NeutralTm = PitchModel->GetBoneTrackTransform(BoneName, PitchNeutralFn);
+			const FTransform SampleTm = PitchModel->GetBoneTrackTransform(BoneName, PitchSampleFn);
+			const FQuat DeltaQ = NeutralTm.GetRotation().Inverse() * SampleTm.GetRotation();
+			FinalRot = FinalRot * DeltaQ;
+			FinalPos += (SampleTm.GetTranslation() - NeutralTm.GetTranslation());
+		}
+
+		if (YawModel && YawTrackSet.Contains(BoneName))
+		{
+			const FTransform NeutralTm = YawModel->GetBoneTrackTransform(BoneName, YawNeutralFn);
+			const FTransform SampleTm = YawModel->GetBoneTrackTransform(BoneName, YawSampleFn);
+			const FQuat DeltaQ = NeutralTm.GetRotation().Inverse() * SampleTm.GetRotation();
+			FinalRot = FinalRot * DeltaQ;
+			FinalPos += (SampleTm.GetTranslation() - NeutralTm.GetTranslation());
+		}
+
+		// Optional component-space torso/head aim tracking (+Yaw = Right around +Z; +Pitch = Up around Mesh +X)
+		if (BoneName == PelvisName && !FMath::IsNearlyZero(ExtraPelvisYawDeg))
+		{
+			const FQuat CompDelta(FVector::UpVector, FMath::DegreesToRadians(ExtraPelvisYawDeg));
+			const FQuat LocalDelta = CompRefRots[BoneIdx].Inverse() * CompDelta * CompRefRots[BoneIdx];
+			FinalRot = FinalRot * LocalDelta;
+		}
+		else if (BoneName == NeckName && (!FMath::IsNearlyZero(ExtraNeckYawDeg) || !FMath::IsNearlyZero(ExtraNeckPitchDeg)))
+		{
+			const FQuat CompYaw(FVector::UpVector, FMath::DegreesToRadians(ExtraNeckYawDeg));
+			const FQuat CompPitch(FVector::ForwardVector, FMath::DegreesToRadians(ExtraNeckPitchDeg));
+			const FQuat CompDelta = CompYaw * CompPitch;
+			const FQuat LocalDelta = CompRefRots[BoneIdx].Inverse() * CompDelta * CompRefRots[BoneIdx];
+			FinalRot = FinalRot * LocalDelta;
+		}
+
+		FinalRot.Normalize();
+
+		Controller.AddBoneCurve(BoneName, false);
+		TArray<FVector3f> PosKeys = { FVector3f(FinalPos), FVector3f(FinalPos) };
+		TArray<FQuat4f> RotKeys = { FQuat4f(FinalRot), FQuat4f(FinalRot) };
+		TArray<FVector3f> ScaleKeys = { FVector3f(FinalScale), FVector3f(FinalScale) };
+		Controller.SetBoneTrackKeys(BoneName, PosKeys, RotKeys, ScaleKeys, false);
+	}
+
+	Controller.NotifyPopulated();
+	Controller.CloseBracket(false);
+
+	if (RefPoseSeq != nullptr)
+	{
+		PoseSeq->AdditiveAnimType = EAdditiveAnimationType::AAT_RotationOffsetMeshSpace;
+		PoseSeq->RefPoseType = EAdditiveBasePoseType::ABPT_AnimFrame;
+		PoseSeq->RefPoseSeq = RefPoseSeq;
+		PoseSeq->RefFrameIndex = 0;
+	}
+	else
+	{
+		PoseSeq->AdditiveAnimType = EAdditiveAnimationType::AAT_None;
+		PoseSeq->RefPoseType = EAdditiveBasePoseType::ABPT_None;
+		PoseSeq->RefPoseSeq = nullptr;
+		PoseSeq->RefFrameIndex = 0;
+	}
+
+	PoseSeq->PostEditChange();
+	PoseSeq->MarkPackageDirty();
+	return PoseSeq;
+#else
+	return nullptr;
+#endif
+}
+
+UAnimSequence* UWanzerAnimSetDataAsset::CreateAdditiveRecoilSequence(
+	const FString& PackageDir,
+	const FString& AssetName,
+	USkeleton* Skeleton,
+	UAnimSequence* SourceSeq,
+	int32 NeutralFrameIndex)
+{
+#if WITH_EDITOR
+	if (PackageDir.IsEmpty() || AssetName.IsEmpty() || !Skeleton || !SourceSeq)
+	{
+		return nullptr;
+	}
+
+	const IAnimationDataModel* SrcModel = SourceSeq->GetDataModel();
+	if (!SrcModel)
+	{
+		return nullptr;
+	}
+
+	const FString CleanDir = PackageDir.EndsWith(TEXT("/")) ? PackageDir.LeftChop(1) : PackageDir;
+	const FString PackagePath = CleanDir + TEXT("/") + AssetName;
+	UPackage* Package = CreatePackage(*PackagePath);
+	if (!Package)
+	{
+		return nullptr;
+	}
+
+	UAnimSequence* AddSeq = FindObject<UAnimSequence>(Package, *AssetName);
+	if (!AddSeq)
+	{
+		AddSeq = NewObject<UAnimSequence>(Package, *AssetName, RF_Public | RF_Standalone);
+		AddSeq->SetSkeleton(Skeleton);
+	}
+
+	const int32 NumFrames = FMath::Max(SrcModel->GetNumberOfFrames(), 1);
+	const int32 NumKeys = NumFrames + 1;
+	const FFrameRate SrcRate = SrcModel->GetFrameRate();
+
+	TArray<FName> TrackNames;
+	SrcModel->GetBoneTrackNames(TrackNames);
+
+	AddSeq->Modify();
+	IAnimationDataController& Controller = AddSeq->GetController();
+	Controller.OpenBracket(FText::FromString(TEXT("CreateAdditiveRecoilSequence")), false);
+	Controller.InitializeModel();
+	Controller.RemoveAllBoneTracks(false);
+	Controller.SetFrameRate(SrcRate, false);
+	Controller.SetNumberOfFrames(FFrameNumber(NumFrames), false);
+
+	for (const FName& BoneName : TrackNames)
+	{
+		TArray<FTransform> Transforms;
+		SrcModel->GetBoneTrackTransforms(BoneName, Transforms);
+		if (Transforms.Num() == 0)
+		{
+			continue;
+		}
+		TArray<FVector3f> PosKeys;
+		TArray<FQuat4f> RotKeys;
+		TArray<FVector3f> ScaleKeys;
+		PosKeys.Reserve(NumKeys);
+		RotKeys.Reserve(NumKeys);
+		ScaleKeys.Reserve(NumKeys);
+		for (int32 k = 0; k < NumKeys; ++k)
+		{
+			const FTransform& Tm = Transforms[FMath::Min(k, Transforms.Num() - 1)];
+			PosKeys.Add(FVector3f(Tm.GetTranslation()));
+			RotKeys.Add(FQuat4f(Tm.GetRotation().GetNormalized()));
+			ScaleKeys.Add(FVector3f(Tm.GetScale3D()));
+		}
+		Controller.AddBoneCurve(BoneName, false);
+		Controller.SetBoneTrackKeys(BoneName, PosKeys, RotKeys, ScaleKeys, false);
+	}
+
+	Controller.NotifyPopulated();
+	Controller.CloseBracket(false);
+
+	const int32 ResolvedNeutral = (NeutralFrameIndex < 0) ? NumFrames : FMath::Clamp(NeutralFrameIndex, 0, NumFrames);
+	AddSeq->AdditiveAnimType = EAdditiveAnimationType::AAT_RotationOffsetMeshSpace;
+	AddSeq->RefPoseType = EAdditiveBasePoseType::ABPT_LocalAnimFrame;
+	AddSeq->RefPoseSeq = nullptr;
+	AddSeq->RefFrameIndex = ResolvedNeutral;
+	AddSeq->PostEditChange();
+	AddSeq->MarkPackageDirty();
+	return AddSeq;
+#else
+	return nullptr;
+#endif
+}
+
+UAimOffsetBlendSpace* UWanzerAnimSetDataAsset::CreateOrUpdateAimOffset2D(
+	const FString& PackageDir,
+	const FString& AssetName,
+	USkeleton* Skeleton,
+	const FString& XAxisName,
+	float XMin,
+	float XMax,
+	const FString& YAxisName,
+	float YMin,
+	float YMax,
+	const TArray<UAnimSequence*>& SampleAnims,
+	const TArray<FVector2D>& SampleCoords)
+{
+#if WITH_EDITOR
+	if (PackageDir.IsEmpty() || AssetName.IsEmpty() || !Skeleton || SampleAnims.Num() == 0 || SampleAnims.Num() != SampleCoords.Num())
+	{
+		return nullptr;
+	}
+
+	const FString CleanDir = PackageDir.EndsWith(TEXT("/")) ? PackageDir.LeftChop(1) : PackageDir;
+	const FString PackagePath = CleanDir + TEXT("/") + AssetName;
+	UPackage* Package = CreatePackage(*PackagePath);
+	if (!Package)
+	{
+		return nullptr;
+	}
+
+	UAimOffsetBlendSpace* AO = FindObject<UAimOffsetBlendSpace>(Package, *AssetName);
+	if (!AO)
+	{
+		AO = NewObject<UAimOffsetBlendSpace>(Package, *AssetName, RF_Public | RF_Standalone);
+		AO->SetSkeleton(Skeleton);
+	}
+
+	AO->Modify();
+
+	if (FStructProperty* BlendParamsProp = FindFProperty<FStructProperty>(UBlendSpace::StaticClass(), TEXT("BlendParameters")))
+	{
+		FBlendParameter* ParamX = BlendParamsProp->ContainerPtrToValuePtr<FBlendParameter>(AO, 0);
+		FBlendParameter* ParamY = BlendParamsProp->ContainerPtrToValuePtr<FBlendParameter>(AO, 1);
+		if (ParamX)
+		{
+			ParamX->DisplayName = XAxisName;
+			ParamX->Min = XMin;
+			ParamX->Max = XMax;
+			ParamX->GridNum = 4;
+		}
+		if (ParamY)
+		{
+			ParamY->DisplayName = YAxisName;
+			ParamY->Min = YMin;
+			ParamY->Max = YMax;
+			ParamY->GridNum = 4;
+		}
+	}
+
+	if (FArrayProperty* SamplesProp = FindFProperty<FArrayProperty>(UBlendSpace::StaticClass(), TEXT("SampleData")))
+	{
+		if (TArray<FBlendSample>* Samples = SamplesProp->ContainerPtrToValuePtr<TArray<FBlendSample>>(AO))
+		{
+			Samples->Reset();
+			for (int32 i = 0; i < SampleAnims.Num(); ++i)
+			{
+				if (!SampleAnims[i])
+				{
+					continue;
+				}
+				FBlendSample Sample;
+				Sample.Animation = SampleAnims[i];
+				Sample.SampleValue = FVector(SampleCoords[i].X, SampleCoords[i].Y, 0.0);
+				Sample.RateScale = 1.0f;
+				Samples->Add(Sample);
+			}
+		}
+	}
+
+	AO->ValidateSampleData();
+	AO->ResampleData();
+	AO->PostEditChange();
+	AO->MarkPackageDirty();
+	return AO;
+#else
+	return nullptr;
+#endif
+}
+
+UAimOffsetBlendSpace1D* UWanzerAnimSetDataAsset::CreateOrUpdateAimOffset1D(
+	const FString& PackageDir,
+	const FString& AssetName,
+	USkeleton* Skeleton,
+	const FString& XAxisName,
+	float XMin,
+	float XMax,
+	const TArray<UAnimSequence*>& SampleAnims,
+	const TArray<float>& SampleCoords)
+{
+#if WITH_EDITOR
+	if (PackageDir.IsEmpty() || AssetName.IsEmpty() || !Skeleton || SampleAnims.Num() == 0 || SampleAnims.Num() != SampleCoords.Num())
+	{
+		return nullptr;
+	}
+
+	const FString CleanDir = PackageDir.EndsWith(TEXT("/")) ? PackageDir.LeftChop(1) : PackageDir;
+	const FString PackagePath = CleanDir + TEXT("/") + AssetName;
+	UPackage* Package = CreatePackage(*PackagePath);
+	if (!Package)
+	{
+		return nullptr;
+	}
+
+	UAimOffsetBlendSpace1D* AO = FindObject<UAimOffsetBlendSpace1D>(Package, *AssetName);
+	if (!AO)
+	{
+		AO = NewObject<UAimOffsetBlendSpace1D>(Package, *AssetName, RF_Public | RF_Standalone);
+		AO->SetSkeleton(Skeleton);
+	}
+
+	AO->Modify();
+
+	if (FStructProperty* BlendParamsProp = FindFProperty<FStructProperty>(UBlendSpace::StaticClass(), TEXT("BlendParameters")))
+	{
+		FBlendParameter* ParamX = BlendParamsProp->ContainerPtrToValuePtr<FBlendParameter>(AO, 0);
+		if (ParamX)
+		{
+			ParamX->DisplayName = XAxisName;
+			ParamX->Min = XMin;
+			ParamX->Max = XMax;
+			ParamX->GridNum = 4;
+		}
+	}
+
+	if (FArrayProperty* SamplesProp = FindFProperty<FArrayProperty>(UBlendSpace::StaticClass(), TEXT("SampleData")))
+	{
+		if (TArray<FBlendSample>* Samples = SamplesProp->ContainerPtrToValuePtr<TArray<FBlendSample>>(AO))
+		{
+			Samples->Reset();
+			for (int32 i = 0; i < SampleAnims.Num(); ++i)
+			{
+				if (!SampleAnims[i])
+				{
+					continue;
+				}
+				FBlendSample Sample;
+				Sample.Animation = SampleAnims[i];
+				Sample.SampleValue = FVector(SampleCoords[i], 0.0, 0.0);
+				Sample.RateScale = 1.0f;
+				Samples->Add(Sample);
+			}
+		}
+	}
+
+	AO->ValidateSampleData();
+	AO->ResampleData();
+	AO->PostEditChange();
+	AO->MarkPackageDirty();
+	return AO;
+#else
+	return nullptr;
 #endif
 }
 

@@ -9,6 +9,8 @@ class UAnimSequenceBase;
 class UAnimComposite;
 class UAnimMontage;
 class UBlendSpace;
+class UAimOffsetBlendSpace;
+class UAimOffsetBlendSpace1D;
 
 /**
  * Data-driven animation asset registry for a Wanzer mech (e.g. DA_Zenith_AnimSet).
@@ -35,9 +37,25 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
 	TMap<FName, TObjectPtr<UAnimSequence>> LocomotionClips;
 
+	/** M3 combat, cover, and shield defense native clips (46 clips: 37 wap_ATK_* + 6 wap_CVR_* + 3 wap_DEF_*). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet|Combat")
+	TMap<FName, TObjectPtr<UAnimSequence>> CombatClips;
+
 	/** 1D BlendSpace blending diagonal/drift Dash (-45 deg Left <-> 0 Center <-> +45 deg Right). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
 	TObjectPtr<UBlendSpace> DashSwingBlendSpace;
+
+	/** Native 2D AimOffset for Handgun / Shoulder Cannon (Yaw [-45,+45] x Pitch [-45,+45]). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet|Combat")
+	TObjectPtr<UAimOffsetBlendSpace> HandgunAimOffset;
+
+	/** Native 1D AimOffset for Dual Shoulder Cannons (Pitch [-30,+30] from wap_ATK_bothshot_atk_downup). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet|Combat")
+	TObjectPtr<UAimOffsetBlendSpace1D> BothShotAimOffset;
+
+	/** Native 1D AimOffset for Heavy Railgun (Pitch [-35,+45] composed on top of wap_ATK_railgun_lp). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet|Combat")
+	TObjectPtr<UAimOffsetBlendSpace1D> RailgunAimOffset;
 
 	/** Authentic LEFT ALIVE 1D TurnRate BlendSpace (X=0: wap_IDO_walk_turn0_L <-> X=100: wap_IDO_walk_turn90_L). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
@@ -70,12 +88,18 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet")
 	UAnimSequence* FindClip(FName ClipName) const;
 
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet|Combat")
+	UAnimSequence* FindCombatClip(FName ClipName) const;
+
 	/** Resolve a persistent EventMontage (loads on demand if async pre-stream has not finished yet). */
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet")
 	UAnimMontage* FindEventMontage(FName EventName) const;
 
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet")
 	int32 GetLocomotionClipCount() const { return LocomotionClips.Num(); }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet|Combat")
+	int32 GetCombatClipCount() const { return CombatClips.Num(); }
 
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet")
 	int32 GetEventMontageCount() const { return EventMontages.Num(); }
@@ -89,6 +113,78 @@ public:
 		const TArray<FName>& SectionNames,
 		float BlendInTime = 0.15f,
 		float BlendOutTime = 0.20f);
+
+	/** Editor utility to assemble a Start -> Loop(hold) -> End AnimMontage (for Shield Defend, Cover, Shoulder/Railgun ready). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet")
+	static bool ConfigureLoopingHoldMontage(
+		UAnimMontage* Montage,
+		FName SlotName,
+		const TArray<UAnimSequence*>& Sequences,
+		const TArray<FName>& SectionNames,
+		int32 LoopSectionIndex = 1,
+		float BlendInTime = 0.12f,
+		float BlendOutTime = 0.16f,
+		bool bUseInertialization = true);
+
+	/**
+	 * Editor utility to extract & compose a 1-frame MeshSpace Additive AimOffset pose sequence
+	 * from orthogonal native Pitch/Yaw sweep clips (e.g. wap_ATK_shot_hand_downup + rightleft),
+	 * with optional component-space torso (J_pelvis_001) and head (J_neck_001) tracking rotation.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet|Combat")
+	static UAnimSequence* CreateComposedAimOffsetPose(
+		const FString& PackageDir,
+		const FString& AssetName,
+		USkeleton* Skeleton,
+		UAnimSequence* PitchSeq,
+		int32 PitchFrame,
+		int32 PitchNeutralFrame,
+		UAnimSequence* YawSeq,
+		int32 YawFrame,
+		int32 YawNeutralFrame,
+		float ExtraPelvisYawDeg,
+		float ExtraNeckYawDeg,
+		float ExtraNeckPitchDeg,
+		UAnimSequence* RefPoseSeq);
+
+	/**
+	 * Editor utility to duplicate a native recoil AnimSequence into a MeshSpace Additive asset
+	 * referencing its own neutral frame (e.g. last frame where recoil returns to 0).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet|Combat")
+	static UAnimSequence* CreateAdditiveRecoilSequence(
+		const FString& PackageDir,
+		const FString& AssetName,
+		USkeleton* Skeleton,
+		UAnimSequence* SourceSeq,
+		int32 NeutralFrameIndex = -1);
+
+	/** Editor utility to create or update a 2D UAimOffsetBlendSpace with exact axis bounds & grid samples. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet|Combat")
+	static UAimOffsetBlendSpace* CreateOrUpdateAimOffset2D(
+		const FString& PackageDir,
+		const FString& AssetName,
+		USkeleton* Skeleton,
+		const FString& XAxisName,
+		float XMin,
+		float XMax,
+		const FString& YAxisName,
+		float YMin,
+		float YMax,
+		const TArray<UAnimSequence*>& SampleAnims,
+		const TArray<FVector2D>& SampleCoords);
+
+	/** Editor utility to create or update a 1D UAimOffsetBlendSpace1D with exact axis bounds & samples. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet|Combat")
+	static UAimOffsetBlendSpace1D* CreateOrUpdateAimOffset1D(
+		const FString& PackageDir,
+		const FString& AssetName,
+		USkeleton* Skeleton,
+		const FString& XAxisName,
+		float XMin,
+		float XMax,
+		const TArray<UAnimSequence*>& SampleAnims,
+		const TArray<float>& SampleCoords);
 
 	/** Editor utility to assemble a trimmed multi-segment AnimMontage (e.g. skipping static mid-hover holds). */
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet")

@@ -35,6 +35,12 @@ public:
 	int32 LocomotionActionsMappingPriority = 5;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
+	TObjectPtr<UInputMappingContext> CombatMappingContext;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
+	int32 CombatMappingPriority = 6;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
 	TObjectPtr<UInputMappingContext> ARDebugMappingContext;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
@@ -79,6 +85,28 @@ public:
 	/** Axis1D: -1 = Turn 90 Left, +1 = Turn 90 Right (chorded with IA_Dash). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Locomotion")
 	TObjectPtr<UInputAction> IA_TurnInPlace;
+
+	// --- M3 Combat, AimOffset, Cover & Shield Actions ---
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Combat")
+	TObjectPtr<UInputAction> IA_FireWeapon;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Combat")
+	TObjectPtr<UInputAction> IA_CycleWeapon;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Combat")
+	TObjectPtr<UInputAction> IA_MeleeAttack;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Combat")
+	TObjectPtr<UInputAction> IA_CycleMeleeStyle;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Combat")
+	TObjectPtr<UInputAction> IA_Defend;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Combat")
+	TObjectPtr<UInputAction> IA_ToggleCover;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Combat")
+	TObjectPtr<UInputAction> IA_ToggleAimCursor;
 
 	// --- AR Sandbox & Debug Actions ---
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|ARDebug")

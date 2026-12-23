@@ -1,0 +1,332 @@
+#include "Misc/AutomationTest.h"
+#include "Tests/AutomationCommon.h"
+#include "Animation/AimOffsetBlendSpace.h"
+#include "Animation/AimOffsetBlendSpace1D.h"
+#include "Animation/AnimMontage.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/World.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Materials/MaterialInterface.h"
+#include "Core/WanzerCoordConvert.h"
+#include "Core/WanzerProtocolTypes.h"
+#include "Mech/WanzerAnimInstance.h"
+#include "Mech/WanzerAnimSetDataAsset.h"
+#include "Mech/WanzerCharacter.h"
+#include "Skills/WanzerSkillController.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWanzerM3CombatAnimSetTest,
+	"WanzerAR.M3.CombatAnimSet46ClipsAndAimOffsets",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWanzerM3CombatAnimSetTest::RunTest(const FString& Parameters)
+{
+	// 1) Pure AimOffset angle computation
+	const FTransform ActorTf(FRotator(0.0, 0.0, 0.0), FVector::ZeroVector);
+	const FVector Origin(0.0, 0.0, 15.0);
+	float Yaw = 0.0f, Pitch = 0.0f;
+
+	UWanzerAnimInstance::ComputeAimOffsetAnglesDeg(ActorTf, Origin, FVector(100.0, 0.0, 15.0), Yaw, Pitch);
+	TestTrue(TEXT("Straight ahead -> Yaw=0, Pitch=0"), FMath::IsNearlyZero(Yaw, 0.1f) && FMath::IsNearlyZero(Pitch, 0.1f));
+
+	UWanzerAnimInstance::ComputeAimOffsetAnglesDeg(ActorTf, Origin, FVector(100.0, 100.0, 15.0), Yaw, Pitch);
+	TestTrue(TEXT("45 deg Right -> Yaw=+45"), FMath::IsNearlyEqual(Yaw, 45.0f, 0.2f));
+
+	UWanzerAnimInstance::ComputeAimOffsetAnglesDeg(ActorTf, Origin, FVector(100.0, -57.735, 15.0), Yaw, Pitch);
+	TestTrue(TEXT("30 deg Left -> Yaw=-30"), FMath::IsNearlyEqual(Yaw, -30.0f, 0.5f));
+
+	UWanzerAnimInstance::ComputeAimOffsetAnglesDeg(ActorTf, Origin, FVector(100.0, 0.0, 15.0 + 57.735), Yaw, Pitch);
+	TestTrue(TEXT("30 deg Up -> Pitch=+30"), FMath::IsNearlyEqual(Pitch, 30.0f, 0.5f));
+
+	UWanzerAnimInstance::ComputeAimOffsetAnglesDeg(ActorTf, Origin, FVector(10.0, 200.0, -100.0), Yaw, Pitch);
+	TestEqual(TEXT("Extreme Right clamps to +45"), Yaw, 45.0f);
+	TestTrue(TEXT("Extreme Down clamps to >= -45"), Pitch >= -45.0f && Pitch < -20.0f);
+
+	// 2) Pure Combat & Recoil Montage routing across all weapons and melee styles
+	TestEqual(TEXT("Handgun R -> Attack_ShotCombo_R"),
+		UWanzerAnimInstance::SelectCombatMontageName(EWanzerWeaponType::Handgun, EWanzerMeleeStyle::Strike, true, false, true),
+		FName(TEXT("Attack_ShotCombo_R")));
+	TestEqual(TEXT("Shoulder moving -> Attack_Shoulder_Upper"),
+		UWanzerAnimInstance::SelectCombatMontageName(EWanzerWeaponType::ShoulderCannon, EWanzerMeleeStyle::Strike, true, false, true),
+		FName(TEXT("Attack_Shoulder_Upper")));
+	TestEqual(TEXT("Shoulder stationary -> Attack_Shoulder_Full"),
+		UWanzerAnimInstance::SelectCombatMontageName(EWanzerWeaponType::ShoulderCannon, EWanzerMeleeStyle::Strike, true, false, false),
+		FName(TEXT("Attack_Shoulder_Full")));
+	TestEqual(TEXT("BothShot -> Attack_BothShot"),
+		UWanzerAnimInstance::SelectCombatMontageName(EWanzerWeaponType::BothShot, EWanzerMeleeStyle::Strike, true, false, true),
+		FName(TEXT("Attack_BothShot")));
+	TestEqual(TEXT("Railgun -> Attack_Railgun"),
+		UWanzerAnimInstance::SelectCombatMontageName(EWanzerWeaponType::Railgun, EWanzerMeleeStyle::Strike, true, false, false),
+		FName(TEXT("Attack_Railgun")));
+	TestEqual(TEXT("Melee Dash Pile L -> Melee_PileDash_L"),
+		UWanzerAnimInstance::SelectCombatMontageName(EWanzerWeaponType::Melee, EWanzerMeleeStyle::PileBunker, false, true, true, false),
+		FName(TEXT("Melee_PileDash_L")));
+	TestEqual(TEXT("Melee Pile Impact R -> Melee_PileHit_R"),
+		UWanzerAnimInstance::SelectCombatMontageName(EWanzerWeaponType::Melee, EWanzerMeleeStyle::PileBunker, true, false, false, true),
+		FName(TEXT("Melee_PileHit_R")));
+	TestEqual(TEXT("Melee Rod Dash R -> Melee_RodDash_R"),
+		UWanzerAnimInstance::SelectCombatMontageName(EWanzerWeaponType::Melee, EWanzerMeleeStyle::StunRod, true, true, true, false),
+		FName(TEXT("Melee_RodDash_R")));
+	TestEqual(TEXT("Melee Tackle -> Melee_Tackle"),
+		UWanzerAnimInstance::SelectCombatMontageName(EWanzerWeaponType::Melee, EWanzerMeleeStyle::Tackle, true, true, true, false),
+		FName(TEXT("Melee_Tackle")));
+	TestEqual(TEXT("Recoil Handgun -> Recoil_Hand"),
+		UWanzerAnimInstance::SelectRecoilMontageName(EWanzerWeaponType::Handgun),
+		FName(TEXT("Recoil_Hand")));
+	TestEqual(TEXT("Recoil Railgun -> Recoil_Railgun"),
+		UWanzerAnimInstance::SelectRecoilMontageName(EWanzerWeaponType::Railgun),
+		FName(TEXT("Recoil_Railgun")));
+
+	// 3) Verify DA_Zenith_AnimSet contains all 46 M3 combat/cover/defense clips, 3 AimOffsets, and 28 M3 Montages
+	UWanzerAnimSetDataAsset* AnimSet = LoadObject<UWanzerAnimSetDataAsset>(
+		nullptr, TEXT("/Game/Wanzer/Animations/DA_Zenith_AnimSet.DA_Zenith_AnimSet"));
+	TestNotNull(TEXT("DA_Zenith_AnimSet loaded"), AnimSet);
+	if (AnimSet)
+	{
+		TestEqual(TEXT("M2 LocomotionClips preserved at 40"), AnimSet->GetLocomotionClipCount(), 40);
+		TestEqual(TEXT("M3 CombatClips holds all 46 native clips (37 ATK + 6 CVR + 3 DEF)"), AnimSet->GetCombatClipCount(), 46);
+		TestTrue(TEXT("EventMontages holds >= 35 assets (7 M2 + 28 M3)"), AnimSet->GetEventMontageCount() >= 35);
+
+		TestNotNull(TEXT("AO_Zenith_Handgun bound"), AnimSet->HandgunAimOffset.Get());
+		TestNotNull(TEXT("AO_Zenith_BothShot bound"), AnimSet->BothShotAimOffset.Get());
+		TestNotNull(TEXT("AO_Zenith_Railgun bound"), AnimSet->RailgunAimOffset.Get());
+		if (AnimSet->HandgunAimOffset)
+		{
+			TestEqual(TEXT("AO_Zenith_Handgun has 9-point 2D grid"), AnimSet->HandgunAimOffset->GetNumSamples(), 9);
+		}
+		if (AnimSet->BothShotAimOffset)
+		{
+			TestEqual(TEXT("AO_Zenith_BothShot has 5-point 1D pitch samples"), AnimSet->BothShotAimOffset->GetNumSamples(), 5);
+		}
+		if (AnimSet->RailgunAimOffset)
+		{
+			TestEqual(TEXT("AO_Zenith_Railgun has 5-point 1D pitch samples"), AnimSet->RailgunAimOffset->GetNumSamples(), 5);
+		}
+
+		// Verify key M3 montages exist & use exact intended slots
+		const TArray<TPair<FName, FName>> ExpectedSlots = {
+			{ TEXT("Attack_ShotCombo_R"),    TEXT("UpperBody") },
+			{ TEXT("Attack_Shoulder_Upper"), TEXT("UpperBody") },
+			{ TEXT("Attack_BothShot"),       TEXT("UpperBody") },
+			{ TEXT("Attack_Railgun"),        TEXT("FullBody") },
+			{ TEXT("Recoil_Hand"),           TEXT("AdditiveRecoil") },
+			{ TEXT("Recoil_Shoulder"),       TEXT("AdditiveRecoil") },
+			{ TEXT("Recoil_BothShot"),       TEXT("AdditiveRecoil") },
+			{ TEXT("Recoil_Railgun"),        TEXT("AdditiveRecoil") },
+			{ TEXT("Melee_Strike_R"),        TEXT("UpperBody") },
+			{ TEXT("Melee_PileDash_L"),      TEXT("FullBody") },
+			{ TEXT("Melee_Rod_L"),           TEXT("UpperBody") },
+			{ TEXT("Melee_Tackle"),          TEXT("FullBody") },
+			{ TEXT("Defend_Shield"),         TEXT("UpperBody") },
+			{ TEXT("Cover_L"),               TEXT("FullBody") },
+			{ TEXT("Cover_R"),               TEXT("FullBody") },
+		};
+		for (const auto& Pair : ExpectedSlots)
+		{
+			UAnimMontage* M = AnimSet->FindEventMontage(Pair.Key);
+			TestNotNull(*FString::Printf(TEXT("Montage %s present"), *Pair.Key.ToString()), M);
+			if (M && M->SlotAnimTracks.Num() > 0)
+			{
+				TestEqual(*FString::Printf(TEXT("Montage %s slot == %s"), *Pair.Key.ToString(), *Pair.Value.ToString()),
+					M->SlotAnimTracks[0].SlotName, Pair.Value);
+			}
+		}
+
+		// Verify Defend_Shield & Cover_L loop their middle section until C++ jumps to End
+		if (UAnimMontage* DefM = AnimSet->FindEventMontage(TEXT("Defend_Shield")))
+		{
+			TestEqual(TEXT("Defend_Shield has 3 sections (Start/Loop/End)"), DefM->CompositeSections.Num(), 3);
+			if (DefM->CompositeSections.Num() == 3)
+			{
+				TestEqual(TEXT("Defend_Shield Loop section self-loops"), DefM->CompositeSections[1].NextSectionName, FName(TEXT("Loop")));
+			}
+		}
+	}
+
+	// 4) Verify Scorch Decal material exists
+	UMaterialInterface* ScorchMat = LoadObject<UMaterialInterface>(
+		nullptr, TEXT("/Game/Materials/M_Wanzer_ScorchDecal.M_Wanzer_ScorchDecal"));
+	TestNotNull(TEXT("M_Wanzer_ScorchDecal material loaded"), ScorchMat);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWanzerM3CombatLayeringAndSkillTest,
+	"WanzerAR.M3.UpperLowerLayeringAimOffsetAndSkills",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWanzerM3CombatLayeringAndSkillTest::RunTest(const FString& Parameters)
+{
+	FTestWorldWrapper WorldWrapper;
+	if (!WorldWrapper.CreateTestWorld(EWorldType::Game) || !WorldWrapper.BeginPlayInTestWorld())
+	{
+		return false;
+	}
+	UWorld* TestWorld = WorldWrapper.GetTestWorld();
+	TestNotNull(TEXT("Created transient game world"), TestWorld);
+
+	// Floor + real obstacle wall at X = +80 cm (for raycast impact & cover occlusion checks)
+	if (UStaticMesh* PlaneMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")))
+	{
+		FActorSpawnParameters P;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (AStaticMeshActor* Floor = TestWorld->SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator, P))
+		{
+			Floor->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+			Floor->GetStaticMeshComponent()->SetStaticMesh(PlaneMesh);
+			Floor->SetActorScale3D(FVector(50.0, 50.0, 1.0));
+		}
+	}
+	if (UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+	{
+		FActorSpawnParameters P;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (AStaticMeshActor* Wall = TestWorld->SpawnActor<AStaticMeshActor>(FVector(80.0, 0.0, 20.0), FRotator::ZeroRotator, P))
+		{
+			Wall->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+			Wall->GetStaticMeshComponent()->SetStaticMesh(CubeMesh);
+			Wall->SetActorScale3D(FVector(0.20, 0.80, 0.40)); // 20x80x40 cm real blocking obstacle
+		}
+	}
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AWanzerCharacter* Wanzer = TestWorld->SpawnActor<AWanzerCharacter>(FVector(0.0, 0.0, 12.0), FRotator::ZeroRotator, SpawnParams);
+	TestNotNull(TEXT("Spawned AWanzerCharacter"), Wanzer);
+	if (!Wanzer)
+	{
+		WorldWrapper.DestroyTestWorld(false);
+		return false;
+	}
+	Wanzer->SpawnDefaultController();
+
+	UWanzerAnimInstance* Anim = Wanzer->GetWanzerAnimInstance();
+	USkeletalMeshComponent* MeshComp = Wanzer->GetMesh();
+	TestNotNull(TEXT("ABP_Zenith_HW2 active"), Anim);
+	TestNotNull(TEXT("MeshComponent valid"), MeshComp);
+	if (MeshComp)
+	{
+		MeshComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	}
+
+	for (int32 i = 0; i < 8; ++i)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	MeshComp->RefreshBoneTransforms();
+	const FQuat BaseRightArmRot = MeshComp->GetSocketTransform(TEXT("J_R_wrist_weapon_800"), RTS_Component).GetRotation();
+	const FQuat BaseHipRot = MeshComp->GetSocketTransform(TEXT("J_hip_400"), RTS_Component).GetRotation();
+
+	// 1) Native 2D AimOffset (AO_Zenith_Handgun) rotates upper-body weapon arm & torso without disturbing J_hip_400
+	const FVector AimPt = Wanzer->GetAimOriginWorldLocation() + FVector(80.0, 70.0, 60.0); // ~+41 deg Right, ~+30 deg Up
+	Wanzer->SetEquippedWeapon(EWanzerWeaponType::Handgun);
+	Wanzer->SetAimTargetWorldLocation(AimPt);
+	for (int32 i = 0; i < 12; ++i)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	MeshComp->RefreshBoneTransforms();
+	const FQuat AimedRightArmRot = MeshComp->GetSocketTransform(TEXT("J_R_wrist_weapon_800"), RTS_Component).GetRotation();
+	const FQuat AimedHipRot = MeshComp->GetSocketTransform(TEXT("J_hip_400"), RTS_Component).GetRotation();
+	const float ArmDeltaDeg = FMath::RadiansToDegrees(BaseRightArmRot.AngularDistance(AimedRightArmRot));
+	const float HipDeltaDeg = FMath::RadiansToDegrees(BaseHipRot.AngularDistance(AimedHipRot));
+
+	TestTrue(FString::Printf(TEXT("AimOffset Yaw converged right (+%.1f deg > 25)"), Anim->UpperBodyAimYawDeg), Anim->UpperBodyAimYawDeg > 25.0f);
+	TestTrue(FString::Printf(TEXT("AimOffset Pitch converged up (+%.1f deg > 15)"), Anim->UpperBodyAimPitchDeg), Anim->UpperBodyAimPitchDeg > 15.0f);
+	TestTrue(FString::Printf(TEXT("HandgunAimAlpha active (%.2f > 0.8)"), Anim->HandgunAimAlpha), Anim->HandgunAimAlpha > 0.8f);
+	TestTrue(FString::Printf(TEXT("AO_Zenith_Handgun rotated J_R_wrist_weapon_800 (%.1f deg > 10 deg)"), ArmDeltaDeg), ArmDeltaDeg > 10.0f);
+	TestTrue(FString::Printf(TEXT("Lower-body J_hip_400 stayed locked during AimOffset (%.2f deg < 2 deg)"), HipDeltaDeg), HipDeltaDeg < 2.0f);
+
+	// 2) 62/69 Upper/Lower Layering: Walk forward while holding Shield (UpperBody slot on J_pelvis_001)
+	Wanzer->ClearAimTargetWorldLocation();
+	Wanzer->SetDefending(true);
+	const FVector WalkStartLoc = Wanzer->GetActorLocation();
+	Wanzer->NavigateToWorldLocation(WalkStartLoc + FVector(45.0, 0.0, 0.0));
+	bool bSawLayeredWalkAndShield = false;
+	for (int32 i = 0; i < 16; ++i)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+		if (Anim->UpperBodySlotBlendWeight > 0.85f &&
+			(Anim->GetCurrentPhase() == EWanzerAnimPhase::WalkStart || Anim->GetCurrentPhase() == EWanzerAnimPhase::WalkLoop) &&
+			(Anim->GetActiveUpperBodyClipName() == TEXT("wap_DEF_hand_st") || Anim->GetActiveUpperBodyClipName() == TEXT("wap_DEF_hand_lp")))
+		{
+			bSawLayeredWalkAndShield = true;
+		}
+	}
+	TestTrue(TEXT("Lower-body walked while UpperBody slot held shield (62/69 LayeredBoneBlend)"), bSawLayeredWalkAndShield);
+	TestTrue(TEXT("Character advanced forward while guarding"), (Wanzer->GetActorLocation().X - WalkStartLoc.X) > 1.5);
+	Wanzer->SetDefending(false);
+	Wanzer->StopNavigation();
+
+	// 3) Live Ranged Attack Raycast against real obstacle wall + AdditiveRecoil
+	const FVector WallTarget(80.0, 0.0, 15.0);
+	const FWanzerWeaponImpactRecord Impact = Wanzer->TriggerRangedAttack(WallTarget, EWanzerWeaponType::ShoulderCannon);
+	TestTrue(TEXT("Shoulder cannon raycast hit real obstacle wall"), Impact.bHitWorld);
+	TestTrue(FString::Printf(TEXT("Impact normal faces -X (got %.2f)"), Impact.ImpactNormal.X), Impact.ImpactNormal.X < -0.7f);
+	TestTrue(TEXT("Impact point lies on near wall face (~70 cm)"), Impact.ImpactPointCm.X > 65.0 && Impact.ImpactPointCm.X < 75.0);
+	WorldWrapper.TickTestWorld(0.05f);
+	TestTrue(FString::Printf(TEXT("AdditiveRecoilAlpha activated (%.2f > 0.3)"), Anim->AdditiveRecoilAlpha), Anim->AdditiveRecoilAlpha > 0.3f);
+
+	// 4) Cover Occlusion Check behind wall vs threat beyond wall
+	TestTrue(TEXT("Wall occludes line of sight from X=0 to threat at X=160"),
+		Wanzer->IsTargetOccludedByScene(FVector(0.0, 0.0, 15.0), FVector(160.0, 0.0, 15.0)));
+	TestFalse(TEXT("Clear line of sight to open side target"),
+		Wanzer->IsTargetOccludedByScene(FVector(0.0, 0.0, 15.0), FVector(0.0, 120.0, 15.0)));
+
+	// 5) SkillController end-to-end M3 Combat SkillPlan (attack_target + defend + take_cover)
+	UWanzerSkillController* SkillCtrl = Wanzer->SkillController;
+	TestNotNull(TEXT("SkillController present"), SkillCtrl);
+	if (SkillCtrl)
+	{
+		FWanzerSkillPlan Plan;
+		Plan.PlanId = TEXT("m3-combat-plan");
+		Plan.CommandId = TEXT("cmd-m3-1");
+		Plan.bReplaceQueue = true;
+
+		const FVector ThreatBrain = UWanzerCoordConvert::UEPositionToBrainMeters(FVector(160.0, 0.0, 15.0));
+		const FVector CoverBrain = UWanzerCoordConvert::UEPositionToBrainMeters(Wanzer->GetActorLocation());
+
+		FWanzerSkillDirective StepDef;
+		StepDef.SkillId = TEXT("s-def");
+		StepDef.Skill = EWanzerSkillType::Defend;
+		StepDef.ParamsJson = FString::Printf(TEXT("{\"threatPos\":[%.3f,%.3f,%.3f],\"durationSec\":0.6}"),
+			ThreatBrain.X, ThreatBrain.Y, ThreatBrain.Z);
+		Plan.Steps.Add(StepDef);
+
+		FWanzerSkillDirective StepAtk;
+		StepAtk.SkillId = TEXT("s-atk");
+		StepAtk.Skill = EWanzerSkillType::AttackTarget;
+		StepAtk.ParamsJson = FString::Printf(TEXT("{\"targetPos\":[%.3f,%.3f,%.3f],\"weapon\":\"both\",\"burstCount\":2}"),
+			ThreatBrain.X, ThreatBrain.Y, ThreatBrain.Z);
+		Plan.Steps.Add(StepAtk);
+
+		FWanzerSkillDirective StepCvr;
+		StepCvr.SkillId = TEXT("s-cvr");
+		StepCvr.Skill = EWanzerSkillType::TakeCover;
+		StepCvr.ParamsJson = FString::Printf(TEXT("{\"coverPos\":[%.3f,%.3f,%.3f],\"threatPos\":[%.3f,%.3f,%.3f]}"),
+			CoverBrain.X, CoverBrain.Y, CoverBrain.Z, ThreatBrain.X, ThreatBrain.Y, ThreatBrain.Z);
+		Plan.Steps.Add(StepCvr);
+
+		SkillCtrl->ExecuteSkillPlan(Plan);
+		bool bSawDefend = false;
+		bool bSawBothShotAim = false;
+		for (int32 i = 0; i < 65; ++i)
+		{
+			WorldWrapper.TickTestWorld(0.05f);
+			if (Wanzer->IsDefending()) { bSawDefend = true; }
+			if (Anim->BothShotAimAlpha > 0.25f) { bSawBothShotAim = true; }
+			if (!SkillCtrl->HasActiveSkill()) { break; }
+		}
+		TestTrue(TEXT("SkillPlan executed Defend shield stance"), bSawDefend);
+		TestTrue(TEXT("SkillPlan executed BothShot with AO_Zenith_BothShot active"), bSawBothShotAim);
+		TestTrue(TEXT("SkillPlan finished in directional Cover stance"), Wanzer->IsInCover());
+		TestEqual(TEXT("Stance reports InCover"), Wanzer->GetCurrentStance(), EWanzerStance::InCover);
+	}
+
+	WorldWrapper.DestroyTestWorld(false);
+	return true;
+}

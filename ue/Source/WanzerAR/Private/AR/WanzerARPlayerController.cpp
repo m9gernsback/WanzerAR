@@ -64,6 +64,10 @@ void AWanzerARPlayerController::RegisterInputMappingContexts()
 	{
 		InputSubsystem->AddMappingContext(InputConfig->LocomotionActionsMappingContext, InputConfig->LocomotionActionsMappingPriority);
 	}
+	if (InputConfig->CombatMappingContext)
+	{
+		InputSubsystem->AddMappingContext(InputConfig->CombatMappingContext, InputConfig->CombatMappingPriority);
+	}
 	if (bEnableARDebugInput && InputConfig->ARDebugMappingContext)
 	{
 		InputSubsystem->AddMappingContext(InputConfig->ARDebugMappingContext, InputConfig->ARDebugMappingPriority);
@@ -115,6 +119,32 @@ void AWanzerARPlayerController::BeginPlay()
 	}
 }
 
+void AWanzerARPlayerController::PlayerTick(float DeltaTime)
+{
+	Super::PlayerTick(DeltaTime);
+
+	if (bCursorAimTrackingEnabled)
+	{
+		if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+		{
+			FHitResult Hit;
+			if (GetHitResultUnderCursor(ECC_Visibility, true, Hit) && Hit.bBlockingHit)
+			{
+				Wanzer->SetAimTargetWorldLocation(Hit.ImpactPoint);
+			}
+			else
+			{
+				FVector WorldOrigin, WorldDir;
+				if (DeprojectMousePositionToWorld(WorldOrigin, WorldDir))
+				{
+					const float FallbackDist = FMath::Max(Wanzer->GetNormalizedMetrics().EffectiveHeightCm * 5.0f, 100.0f);
+					Wanzer->SetAimTargetWorldLocation(WorldOrigin + WorldDir * FallbackDist);
+				}
+			}
+		}
+	}
+}
+
 void AWanzerARPlayerController::SetupInputComponent()
 {
 	Super::SetupInputComponent();
@@ -161,6 +191,20 @@ void AWanzerARPlayerController::SetupInputComponent()
 		EnhancedInput->BindAction(InputConfig->IA_MicroStepLateral, ETriggerEvent::Canceled, this, &AWanzerARPlayerController::OnMicroStepLateralCompleted);
 	}
 	BindStarted(InputConfig->IA_TurnInPlace,       &AWanzerARPlayerController::OnTurnInPlace);
+
+	// M3 Combat, AimOffset, Cover & Shield actions
+	BindStarted(InputConfig->IA_FireWeapon,        &AWanzerARPlayerController::OnFireWeapon);
+	BindStarted(InputConfig->IA_CycleWeapon,       &AWanzerARPlayerController::OnCycleWeapon);
+	BindStarted(InputConfig->IA_MeleeAttack,       &AWanzerARPlayerController::OnMeleeAttack);
+	BindStarted(InputConfig->IA_CycleMeleeStyle,   &AWanzerARPlayerController::OnCycleMeleeStyle);
+	BindStarted(InputConfig->IA_ToggleCover,       &AWanzerARPlayerController::OnToggleCover);
+	BindStarted(InputConfig->IA_ToggleAimCursor,   &AWanzerARPlayerController::OnToggleAimCursor);
+	if (InputConfig->IA_Defend)
+	{
+		EnhancedInput->BindAction(InputConfig->IA_Defend, ETriggerEvent::Started, this, &AWanzerARPlayerController::OnDefendStarted);
+		EnhancedInput->BindAction(InputConfig->IA_Defend, ETriggerEvent::Completed, this, &AWanzerARPlayerController::OnDefendCompleted);
+		EnhancedInput->BindAction(InputConfig->IA_Defend, ETriggerEvent::Canceled, this, &AWanzerARPlayerController::OnDefendCompleted);
+	}
 
 	// AR Sandbox & Debug actions
 	BindStarted(InputConfig->IA_ToggleVideoReplay, &AWanzerARPlayerController::OnToggleVideoReplayAction);
@@ -485,6 +529,151 @@ void AWanzerARPlayerController::OnTurnInPlace(const FInputActionValue& Value)
 		Wanzer->TriggerTurnInPlace(bRight ? 90.0f : -90.0f);
 		ShowToast(bRight ? TEXT("Action: Turn 90 Right (BS_Zenith_WalkTurn_R)") : TEXT("Action: Turn 90 Left (BS_Zenith_WalkTurn_L)"));
 	}
+}
+
+void AWanzerARPlayerController::OnFireWeapon(const FInputActionValue&)
+{
+	AWanzerCharacter* Wanzer = FindActiveWanzer();
+	if (!Wanzer)
+	{
+		return;
+	}
+
+	FVector TargetPt = Wanzer->GetAimOriginWorldLocation() + Wanzer->GetActorForwardVector() * (Wanzer->GetNormalizedMetrics().EffectiveHeightCm * 4.0f);
+	FHitResult Hit;
+	if (GetHitResultUnderCursor(ECC_Visibility, true, Hit) && Hit.bBlockingHit)
+	{
+		TargetPt = Hit.ImpactPoint;
+	}
+	else
+	{
+		FVector WorldOrigin, WorldDir;
+		if (DeprojectMousePositionToWorld(WorldOrigin, WorldDir))
+		{
+			TargetPt = WorldOrigin + WorldDir * FMath::Max(Wanzer->GetNormalizedMetrics().EffectiveHeightCm * 5.0f, 120.0f);
+		}
+	}
+
+	const FWanzerWeaponImpactRecord Rec = Wanzer->TriggerRangedAttack(TargetPt);
+	const TCHAR* WpnName = TEXT("Handgun");
+	switch (Wanzer->GetEquippedWeapon())
+	{
+	case EWanzerWeaponType::ShoulderCannon: WpnName = TEXT("Shoulder Cannon"); break;
+	case EWanzerWeaponType::BothShot:       WpnName = TEXT("Dual Cannons"); break;
+	case EWanzerWeaponType::Railgun:        WpnName = TEXT("Railgun"); break;
+	default: break;
+	}
+	ShowToast(FString::Printf(TEXT("Fire [%s] -> %s"), WpnName, Rec.bHitWorld ? TEXT("HIT SceneMesh (Decal+Spark)") : TEXT("Tracer")));
+}
+
+void AWanzerARPlayerController::OnCycleWeapon(const FInputActionValue&)
+{
+	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+	{
+		const EWanzerWeaponType NextWpn = Wanzer->CycleEquippedWeapon();
+		const TCHAR* Name = TEXT("Handgun (AO_Zenith_Handgun)");
+		switch (NextWpn)
+		{
+		case EWanzerWeaponType::ShoulderCannon: Name = TEXT("Shoulder Cannon (UpperBody/FullBody)"); break;
+		case EWanzerWeaponType::BothShot:       Name = TEXT("Dual Cannons (AO_Zenith_BothShot)"); break;
+		case EWanzerWeaponType::Railgun:        Name = TEXT("Heavy Railgun (AO_Zenith_Railgun)"); break;
+		default: break;
+		}
+		ShowToast(FString::Printf(TEXT("Weapon: %s"), Name));
+	}
+}
+
+void AWanzerARPlayerController::OnMeleeAttack(const FInputActionValue&)
+{
+	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+	{
+		const FWanzerWeaponImpactRecord Rec = Wanzer->TriggerMeleeAttack(Wanzer->GetMeleeStyle(), false, false);
+		const TCHAR* StyleName = TEXT("Strike");
+		switch (Wanzer->GetMeleeStyle())
+		{
+		case EWanzerMeleeStyle::PileBunker: StyleName = TEXT("Pile-Bunker"); break;
+		case EWanzerMeleeStyle::StunRod:    StyleName = TEXT("Stun Rod"); break;
+		case EWanzerMeleeStyle::Tackle:     StyleName = TEXT("Tackle"); break;
+		default: break;
+		}
+		ShowToast(FString::Printf(TEXT("Melee [%s%s] -> %s"),
+			Wanzer->IsDashing() ? TEXT("Dash-") : TEXT(""),
+			StyleName,
+			Rec.bHitWorld ? TEXT("IMPACT!") : TEXT("Swing")));
+	}
+}
+
+void AWanzerARPlayerController::OnCycleMeleeStyle(const FInputActionValue&)
+{
+	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+	{
+		const EWanzerMeleeStyle NextStyle = Wanzer->CycleMeleeStyle();
+		const TCHAR* Name = TEXT("Bare-Fist Strike");
+		switch (NextStyle)
+		{
+		case EWanzerMeleeStyle::PileBunker: Name = TEXT("Pile-Bunker (Strike/Dash/Hit)"); break;
+		case EWanzerMeleeStyle::StunRod:    Name = TEXT("Stun Rod (Strike/Dash)"); break;
+		case EWanzerMeleeStyle::Tackle:     Name = TEXT("Heavy Tackle"); break;
+		default: break;
+		}
+		ShowToast(FString::Printf(TEXT("Melee Style: %s"), Name));
+	}
+}
+
+void AWanzerARPlayerController::OnDefendStarted(const FInputActionValue&)
+{
+	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+	{
+		Wanzer->SetDefending(true);
+		ShowToast(TEXT("Shield Guard: UP (UpperBody Layering - walk while guarding!)"));
+	}
+}
+
+void AWanzerARPlayerController::OnDefendCompleted(const FInputActionValue&)
+{
+	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+	{
+		Wanzer->SetDefending(false);
+		ShowToast(TEXT("Shield Guard: DOWN (wap_DEF_hand_ed)"));
+	}
+}
+
+void AWanzerARPlayerController::OnToggleCover(const FInputActionValue&)
+{
+	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+	{
+		CoverCycleStep = (CoverCycleStep + 1) % 3;
+		if (CoverCycleStep == 1)
+		{
+			Wanzer->SetInCover(true, EWanzerCoverSide::Left);
+			ShowToast(TEXT("Cover Stance: Left (wap_CVR_move_L_st -> lp)"));
+		}
+		else if (CoverCycleStep == 2)
+		{
+			Wanzer->SetInCover(true, EWanzerCoverSide::Right);
+			ShowToast(TEXT("Cover Stance: Right (wap_CVR_move_R_st -> lp)"));
+		}
+		else
+		{
+			Wanzer->SetInCover(false);
+			ShowToast(TEXT("Cover Stance: Exit (wap_CVR_move_*_ed)"));
+		}
+	}
+}
+
+void AWanzerARPlayerController::OnToggleAimCursor(const FInputActionValue&)
+{
+	bCursorAimTrackingEnabled = !bCursorAimTrackingEnabled;
+	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+	{
+		if (!bCursorAimTrackingEnabled)
+		{
+			Wanzer->ClearAimTargetWorldLocation();
+		}
+	}
+	ShowToast(bCursorAimTrackingEnabled
+		? TEXT("Live 3D Cursor AimOffset Tracking: ON (move mouse while walking/dashing!)")
+		: TEXT("Live 3D Cursor AimOffset Tracking: OFF"));
 }
 
 void AWanzerARPlayerController::OnConnectBrainAction(const FInputActionValue&) { ConnectOrReconnectBrain(); }

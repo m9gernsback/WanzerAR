@@ -28,6 +28,7 @@ public:
 	AWanzerARPlayerController();
 
 	virtual void BeginPlay() override;
+	virtual void PlayerTick(float DeltaTime) override;
 	virtual void SetupInputComponent() override;
 
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Input")
@@ -108,6 +109,14 @@ protected:
 	void OnMicroStepLateral(const FInputActionValue& Value);
 	void OnMicroStepLateralCompleted(const FInputActionValue& Value);
 	void OnTurnInPlace(const FInputActionValue& Value);
+	void OnFireWeapon(const FInputActionValue& Value);
+	void OnCycleWeapon(const FInputActionValue& Value);
+	void OnMeleeAttack(const FInputActionValue& Value);
+	void OnCycleMeleeStyle(const FInputActionValue& Value);
+	void OnDefendStarted(const FInputActionValue& Value);
+	void OnDefendCompleted(const FInputActionValue& Value);
+	void OnToggleCover(const FInputActionValue& Value);
+	void OnToggleAimCursor(const FInputActionValue& Value);
 	void OnConnectBrainAction(const FInputActionValue& Value);
 	void OnToggleCommandInputAction(const FInputActionValue& Value);
 	void OnToggleVideoReplayAction(const FInputActionValue& Value);
@@ -120,5 +129,7 @@ protected:
 	void OnSendDemoCommandF2(const FInputActionValue& Value);
 
 	bool bSitToggleState = false;
+	bool bCursorAimTrackingEnabled = false;
+	int32 CoverCycleStep = 0;
 	int32 LastMicroStepAxisSign = 0;
 };

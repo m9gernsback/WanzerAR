@@ -163,9 +163,9 @@ void AWanzerARHUD::DrawHUD()
 	// Top-left telemetry card
 	const float PanelX = 16.0f;
 	const float PanelY = 16.0f;
-	const float PanelW = 540.0f;
-	const float PanelH = 236.0f;
-	DrawRect(FLinearColor(0.03f, 0.04f, 0.06f, 0.76f), PanelX, PanelY, PanelW, PanelH);
+	const float PanelW = 600.0f;
+	const float PanelH = 274.0f;
+	DrawRect(FLinearColor(0.03f, 0.04f, 0.06f, 0.78f), PanelX, PanelY, PanelW, PanelH);
 
 	const FLinearColor FpsColor = (Fps >= 55.0f)
 		? FLinearColor(0.25f, 0.95f, 0.45f)
@@ -176,7 +176,7 @@ void AWanzerARHUD::DrawHUD()
 	const float LineH = 19.0f;
 
 	DrawText(
-		FString::Printf(TEXT("WanzerAR M2 | Zenith HW2  [%.1f FPS / %.1f ms]"), Fps, SmoothedFrameTimeMs),
+		FString::Printf(TEXT("WanzerAR M3 | Zenith HW2  [%.1f FPS / %.1f ms]"), Fps, SmoothedFrameTimeMs),
 		FpsColor, TextX, CursorY, GEngine->GetSmallFont(), 1.05f);
 	CursorY += LineH + 2.0f;
 
@@ -218,12 +218,37 @@ void AWanzerARHUD::DrawHUD()
 		const float DriftDeg = AnimInst ? AnimInst->DashDriftAngleDeg : 0.0f;
 		const FString ClipStr = Wanzer->GetActiveAnimClipName().ToString();
 		DrawText(
-			FString::Printf(TEXT("Zenith: H=%.1f cm | Spd=%.1f cm/s | Clip: %s (Drift=%.0f deg)"),
+			FString::Printf(TEXT("Zenith: H=%.1f cm | Spd=%.1f cm/s | Lower: %s (Drift=%.0f deg)"),
 				M.EffectiveHeightCm,
 				Wanzer->GetVelocity().Size2D(),
 				*ClipStr,
 				DriftDeg),
 			FLinearColor(0.95f, 0.90f, 0.72f), TextX, CursorY, GEngine->GetSmallFont(), 0.98f);
+		CursorY += LineH;
+
+		const TCHAR* WpnStr = TEXT("Handgun");
+		switch (Wanzer->GetEquippedWeapon())
+		{
+		case EWanzerWeaponType::ShoulderCannon: WpnStr = TEXT("Shoulder"); break;
+		case EWanzerWeaponType::BothShot:       WpnStr = TEXT("BothShot"); break;
+		case EWanzerWeaponType::Railgun:        WpnStr = TEXT("Railgun"); break;
+		default: break;
+		}
+		const FString UpperStr = (AnimInst && !AnimInst->GetActiveUpperBodyClipName().IsNone())
+			? AnimInst->GetActiveUpperBodyClipName().ToString()
+			: TEXT("None");
+		const float UpperW = AnimInst ? AnimInst->UpperBodySlotBlendWeight : 0.0f;
+		const float AimY = AnimInst ? AnimInst->UpperBodyAimYawDeg : 0.0f;
+		const float AimP = AnimInst ? AnimInst->UpperBodyAimPitchDeg : 0.0f;
+		DrawText(
+			FString::Printf(TEXT("Combat: [%s] | Upper(62b): %s (W=%.2f) | Aim=(%+.0f, %+.0f) | %s"),
+				WpnStr,
+				*UpperStr,
+				UpperW,
+				AimY,
+				AimP,
+				Wanzer->IsDefending() ? TEXT("SHIELD") : (Wanzer->IsInCover() ? TEXT("COVER") : (Wanzer->HasAimTarget() ? TEXT("AIMING") : TEXT("Ready")))),
+			FLinearColor(1.0f, 0.76f, 0.45f), TextX, CursorY, GEngine->GetSmallFont(), 0.96f);
 		CursorY += LineH;
 	}
 
@@ -276,8 +301,12 @@ void AWanzerARHUD::DrawHUD()
 	CursorY += LineH + 3.0f;
 
 	DrawText(
-		TEXT("LMB: Nav | RMB: Face-Lock | Shift: Dash | 1/2/3: Scale | X: Sit | P: Pickup | Q/E: Turn 90 | Shift+Q/E: Evade"),
+		TEXT("LMB: Nav | RMB: Face-Lock | Shift: Dash | 1/2/3: Scale | X: Sit | P: Pickup | Q/E: Turn | Shift+Q/E: Evade"),
 		FLinearColor(0.70f, 0.76f, 0.84f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
+	CursorY += LineH - 2.0f;
+	DrawText(
+		TEXT("F: Fire | R: Weapon | Space/H: Melee | G: Shield (Hold) | K: Cover L/R | Z: Live Cursor Aim"),
+		FLinearColor(0.95f, 0.82f, 0.56f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
 	CursorY += LineH - 2.0f;
 	DrawText(
 		TEXT("B: Connect Brain | T: Command Input | F1/F2: Demo Cmds | V/W: Video/Cam | O/D/M/C: AR"),
@@ -390,6 +419,31 @@ void AWanzerARHUD::DrawHUD()
 		if (Pts.Num() > 0)
 		{
 			DrawDebugSphere(GetWorld(), Pts.Last() + FVector(0, 0, 2.0), 3.5f, 12, FColor::Cyan, false, -1.0f, 0, 0.6f);
+		}
+	}
+
+	// M3 Combat: 3D aim line & live weapon tracer / depth-mesh impact normal markers
+	if (Wanzer)
+	{
+		if (Wanzer->HasAimTarget())
+		{
+			const FVector AimFrom = Wanzer->GetAimOriginWorldLocation();
+			const FVector AimTo = Wanzer->GetAimTargetWorldLocation();
+			DrawDebugLine(GetWorld(), AimFrom, AimTo, FColor(255, 190, 60), false, -1.0f, 0, 0.35f);
+			DrawDebugSphere(GetWorld(), AimTo, 2.2f, 10, FColor(255, 140, 40), false, -1.0f, 0, 0.5f);
+		}
+
+		for (const FWanzerWeaponImpactRecord& Rec : Wanzer->GetRecentWeaponImpacts())
+		{
+			const FColor TracerColor = (Rec.Weapon == EWanzerWeaponType::Railgun)
+				? FColor(80, 220, 255)
+				: ((Rec.Weapon == EWanzerWeaponType::Melee) ? FColor(255, 90, 90) : FColor(255, 220, 90));
+			DrawDebugLine(GetWorld(), Rec.MuzzleWorldCm, Rec.ImpactPointCm, TracerColor, false, -1.0f, 0, 1.2f);
+			if (Rec.bHitWorld)
+			{
+				DrawDebugSphere(GetWorld(), Rec.ImpactPointCm, 2.6f, 10, FColor::Orange, false, -1.0f, 0, 0.7f);
+				DrawDebugLine(GetWorld(), Rec.ImpactPointCm, Rec.ImpactPointCm + Rec.ImpactNormal * 10.0, FColor::Yellow, false, -1.0f, 0, 0.7f);
+			}
 		}
 	}
 }

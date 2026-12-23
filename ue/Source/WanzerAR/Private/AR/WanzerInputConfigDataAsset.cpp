@@ -6,6 +6,7 @@ bool UWanzerInputConfigDataAsset::IsComplete() const
 {
 	return CoreMappingContext != nullptr
 		&& LocomotionActionsMappingContext != nullptr
+		&& CombatMappingContext != nullptr
 		&& ARDebugMappingContext != nullptr
 		&& IA_Navigate != nullptr
 		&& IA_FaceLockNavigate != nullptr
@@ -19,6 +20,13 @@ bool UWanzerInputConfigDataAsset::IsComplete() const
 		&& IA_Pickup != nullptr
 		&& IA_MicroStepLateral != nullptr
 		&& IA_TurnInPlace != nullptr
+		&& IA_FireWeapon != nullptr
+		&& IA_CycleWeapon != nullptr
+		&& IA_MeleeAttack != nullptr
+		&& IA_CycleMeleeStyle != nullptr
+		&& IA_Defend != nullptr
+		&& IA_ToggleCover != nullptr
+		&& IA_ToggleAimCursor != nullptr
 		&& IA_ToggleVideoReplay != nullptr
 		&& IA_StartWebcam != nullptr
 		&& IA_ToggleOcclusion != nullptr
