@@ -8,6 +8,9 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "Animation/Skeleton.h"
+#include "Engine/SkeletalMeshSocket.h"
+#include "Materials/MaterialInstanceConstant.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "Core/WanzerCoordConvert.h"
@@ -265,6 +268,14 @@ bool FWanzerM3CombatLayeringAndSkillTest::RunTest(const FString& Parameters)
 	// 3) Live Ranged Attack Raycast against real obstacle wall + AdditiveRecoil
 	const FVector WallTarget(80.0, 0.0, 15.0);
 	const FWanzerWeaponImpactRecord Impact = Wanzer->TriggerRangedAttack(WallTarget, EWanzerWeaponType::ShoulderCannon);
+	AddInfo(FString::Printf(TEXT("ShoulderCannon Impact: Muzzle=%s Hit=%d Pt=%s Norm=%s ActorLoc=%s RShldrCompLoc=%s RShldrCompScale=%s"),
+		*Impact.MuzzleWorldCm.ToCompactString(),
+		Impact.bHitWorld ? 1 : 0,
+		*Impact.ImpactPointCm.ToCompactString(),
+		*Impact.ImpactNormal.ToCompactString(),
+		*Wanzer->GetActorLocation().ToCompactString(),
+		Wanzer->RightShoulderWeaponMesh ? *Wanzer->RightShoulderWeaponMesh->GetComponentLocation().ToCompactString() : TEXT("null"),
+		Wanzer->RightShoulderWeaponMesh ? *Wanzer->RightShoulderWeaponMesh->GetComponentScale().ToCompactString() : TEXT("null")));
 	TestTrue(TEXT("Shoulder cannon raycast hit real obstacle wall"), Impact.bHitWorld);
 	TestTrue(FString::Printf(TEXT("Impact normal faces -X (got %.2f)"), Impact.ImpactNormal.X), Impact.ImpactNormal.X < -0.7f);
 	TestTrue(TEXT("Impact point lies on near wall face (~70 cm)"), Impact.ImpactPointCm.X > 65.0 && Impact.ImpactPointCm.X < 75.0);
@@ -325,6 +336,180 @@ bool FWanzerM3CombatLayeringAndSkillTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("SkillPlan executed BothShot with AO_Zenith_BothShot active"), bSawBothShotAim);
 		TestTrue(TEXT("SkillPlan finished in directional Cover stance"), Wanzer->IsInCover());
 		TestEqual(TEXT("Stance reports InCover"), Wanzer->GetCurrentStance(), EWanzerStance::InCover);
+	}
+
+	WorldWrapper.DestroyTestWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWanzerM3WeaponMountVerificationTest,
+	"WanzerAR.M3.WeaponMeshesSocketsAndLoadoutVerification",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWanzerM3WeaponMountVerificationTest::RunTest(const FString& Parameters)
+{
+	UWanzerAnimSetDataAsset* AnimSet = LoadObject<UWanzerAnimSetDataAsset>(
+		nullptr, TEXT("/Game/Wanzer/Animations/DA_Zenith_AnimSet.DA_Zenith_AnimSet"));
+	TestNotNull(TEXT("DA_Zenith_AnimSet loaded"), AnimSet);
+	if (!AnimSet)
+	{
+		return false;
+	}
+
+	// 1) All 8 native weapon & shield StaticMeshes populated with PBR Material Instances & Muzzle sockets
+	TestEqual(TEXT("DA_Zenith_AnimSet has all 8 weapon/shield meshes"), AnimSet->GetWeaponMeshCount(), 8);
+	const FWanzerWeaponMeshSet& WM = AnimSet->WeaponMeshes;
+	UStaticMesh* AllMeshes[] = {
+		WM.RifleMesh.Get(),
+		WM.ShoulderCannonRightMesh.Get(),
+		WM.ShoulderCannonLeftMesh.Get(),
+		WM.RailgunMesh.Get(),
+		WM.PileBunkerMesh.Get(),
+		WM.StunRodMesh.Get(),
+		WM.HandShieldMesh.Get(),
+		WM.ShoulderShieldLeftMesh.Get(),
+	};
+	UMaterialInterface* MasterMat = LoadObject<UMaterialInterface>(
+		nullptr, TEXT("/Game/Materials/M_Wanzer_Master.M_Wanzer_Master"));
+	TestNotNull(TEXT("M_Wanzer_Master loaded"), MasterMat);
+
+	for (UStaticMesh* SM : AllMeshes)
+	{
+		TestNotNull(TEXT("Weapon StaticMesh non-null"), SM);
+		if (!SM)
+		{
+			continue;
+		}
+		TestNotNull(FString::Printf(TEXT("%s has Muzzle socket"), *SM->GetName()), SM->FindSocket(TEXT("Muzzle")));
+		UMaterialInterface* Mat0 = SM->GetMaterial(0);
+		TestNotNull(FString::Printf(TEXT("%s has bound Material Instance"), *SM->GetName()), Mat0);
+		if (UMaterialInstance* MI = Cast<UMaterialInstance>(Mat0))
+		{
+			TestEqual(FString::Printf(TEXT("%s MI inherits M_Wanzer_Master"), *SM->GetName()),
+				MI->Parent.Get(), MasterMat);
+		}
+	}
+
+	// 2) All 4 calibrated USkeletalMeshSockets on SK_Zenith_HW2_Skeleton
+	USkeleton* Skeleton = LoadObject<USkeleton>(
+		nullptr, TEXT("/Game/Wanzer/Imported/Zenith_wap002/Meshes/SK_Zenith_HW2_Skeleton.SK_Zenith_HW2_Skeleton"));
+	TestNotNull(TEXT("SK_Zenith_HW2_Skeleton loaded"), Skeleton);
+	if (Skeleton)
+	{
+		const FName ExpectedSockets[] = {
+			TEXT("Socket_Weapon_R_Wrist"),
+			TEXT("Socket_Weapon_L_Wrist"),
+			TEXT("Socket_Weapon_R_Shoulder"),
+			TEXT("Socket_Weapon_L_Shoulder"),
+		};
+		for (FName SockName : ExpectedSockets)
+		{
+			TestNotNull(FString::Printf(TEXT("Skeleton has calibrated %s"), *SockName.ToString()),
+				Skeleton->FindSocket(SockName));
+		}
+	}
+
+	// 3) Live AWanzerCharacter weapon mounting, loadout switching, and 3D barrel alignment verification
+	FTestWorldWrapper WorldWrapper;
+	TestTrue(TEXT("Create weapon test world"), WorldWrapper.CreateTestWorld(EWorldType::Game));
+	UWorld* World = WorldWrapper.GetTestWorld();
+	TestNotNull(TEXT("Valid test world"), World);
+	if (!World)
+	{
+		return false;
+	}
+	TestTrue(TEXT("BeginPlay in weapon test world"), WorldWrapper.BeginPlayInTestWorld());
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AWanzerCharacter* Wanzer = World->SpawnActor<AWanzerCharacter>(
+		AWanzerCharacter::StaticClass(), FVector(0.0, 0.0, 20.0), FRotator::ZeroRotator, SpawnParams);
+	TestNotNull(TEXT("Spawned AWanzerCharacter"), Wanzer);
+	if (!Wanzer)
+	{
+		WorldWrapper.DestroyTestWorld(false);
+		return false;
+	}
+
+	if (USkeletalMeshComponent* MeshComp = Wanzer->GetMesh())
+	{
+		MeshComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	}
+
+	for (int32 i = 0; i < 8; ++i)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	if (USkeletalMeshComponent* MeshComp = Wanzer->GetMesh())
+	{
+		MeshComp->RefreshBoneTransforms();
+	}
+
+	UStaticMeshComponent* RWrist = Wanzer->GetWeaponMountComponent(0);
+	UStaticMeshComponent* LWrist = Wanzer->GetWeaponMountComponent(1);
+	UStaticMeshComponent* RShldr = Wanzer->GetWeaponMountComponent(2);
+	UStaticMeshComponent* LShldr = Wanzer->GetWeaponMountComponent(3);
+	TestTrue(TEXT("All 4 weapon mount components exist"), RWrist && LWrist && RShldr && LShldr);
+	if (RWrist && LWrist && RShldr && LShldr)
+	{
+		// Default Handgun loadout
+		TestTrue(TEXT("Default R_Wrist = SM_Weapon_Rifle"), RWrist->GetStaticMesh() == WM.RifleMesh.Get());
+		TestTrue(TEXT("Default L_Wrist = SM_Weapon_Shield_Hand"), LWrist->GetStaticMesh() == WM.HandShieldMesh.Get());
+		TestTrue(TEXT("Default R_Shoulder = SM_Weapon_ShoulderCannon_R"), RShldr->GetStaticMesh() == WM.ShoulderCannonRightMesh.Get());
+		TestTrue(TEXT("Default L_Shoulder = SM_Weapon_Shield_Shoulder_L"), LShldr->GetStaticMesh() == WM.ShoulderShieldLeftMesh.Get());
+		TestTrue(TEXT("Weapon mounts tagged CustomDepth for AR occlusion"),
+			RWrist->bRenderCustomDepth && LWrist->bRenderCustomDepth && RShldr->bRenderCustomDepth && LShldr->bRenderCustomDepth);
+
+		// Verify 3D barrel alignment in Idle (wap_IDO_wait_lp): Rifle & Right Shoulder Cannon barrels point forward (+X)
+		const FVector ActorFwd = Wanzer->GetActorForwardVector();
+		const FVector RiflePivot = RWrist->GetComponentLocation();
+		const FVector RifleMuzzle = Wanzer->GetMuzzleWorldLocation(EWanzerWeaponType::Handgun, true);
+		const FVector RifleDir = (RifleMuzzle - RiflePivot).GetSafeNormal();
+		const double RifleFwdDot = FVector::DotProduct(RifleDir, ActorFwd);
+		const USkeletalMeshComponent* MC = Wanzer->GetMesh();
+		AddInfo(FString::Printf(TEXT("Rifle Idle: Pivot=%s Muzzle=%s Dir=%s Scale=%s FwdDot=%.3f | Wrist204CS=%s WristWpn800CS=%s SockRWristCS=%s"),
+			*RiflePivot.ToCompactString(), *RifleMuzzle.ToCompactString(), *RifleDir.ToCompactString(),
+			*RWrist->GetComponentScale().ToCompactString(), RifleFwdDot,
+			MC ? *MC->GetSocketTransform(TEXT("J_R_wrist_204"), RTS_Component).Rotator().ToCompactString() : TEXT("?"),
+			MC ? *MC->GetSocketTransform(TEXT("J_R_wrist_weapon_800"), RTS_Component).Rotator().ToCompactString() : TEXT("?"),
+			MC ? *MC->GetSocketTransform(TEXT("Socket_Weapon_R_Wrist"), RTS_Component).Rotator().ToCompactString() : TEXT("?")));
+		TestTrue(FString::Printf(TEXT("Rifle barrel points forward in Idle (dot=%.3f > 0.85)"), RifleFwdDot), RifleFwdDot > 0.85);
+
+		const FVector ShldrPivot = RShldr->GetComponentLocation();
+		const FVector ShldrMuzzle = Wanzer->GetMuzzleWorldLocation(EWanzerWeaponType::ShoulderCannon, true);
+		const FVector ShldrDir = (ShldrMuzzle - ShldrPivot).GetSafeNormal();
+		const double ShldrFwdDot = FVector::DotProduct(ShldrDir, ActorFwd);
+		AddInfo(FString::Printf(TEXT("ShoulderCannon Idle: Pivot=%s Muzzle=%s Dir=%s Scale=%s FwdDot=%.3f"),
+			*ShldrPivot.ToCompactString(), *ShldrMuzzle.ToCompactString(), *ShldrDir.ToCompactString(),
+			*RShldr->GetComponentScale().ToCompactString(), ShldrFwdDot));
+		TestTrue(FString::Printf(TEXT("Shoulder cannon barrel points forward in Idle (dot=%.3f > 0.80)"), ShldrFwdDot), ShldrFwdDot > 0.80);
+
+		// BothShot swaps Left Shoulder to SM_Weapon_ShoulderCannon_L
+		Wanzer->SetEquippedWeapon(EWanzerWeaponType::BothShot);
+		TestTrue(TEXT("BothShot L_Shoulder = SM_Weapon_ShoulderCannon_L"), LShldr->GetStaticMesh() == WM.ShoulderCannonLeftMesh.Get());
+
+		// Railgun swaps Right Wrist to SM_Weapon_Railgun
+		Wanzer->SetEquippedWeapon(EWanzerWeaponType::Railgun);
+		TestTrue(TEXT("Railgun R_Wrist = SM_Weapon_Railgun"), RWrist->GetStaticMesh() == WM.RailgunMesh.Get());
+
+		// Melee styles draw PileBunker / StunRod on Right Wrist
+		Wanzer->SetMeleeStyle(EWanzerMeleeStyle::PileBunker);
+		TestTrue(TEXT("PileBunker R_Wrist = SM_Weapon_PileBunker"), RWrist->GetStaticMesh() == WM.PileBunkerMesh.Get());
+		Wanzer->SetMeleeStyle(EWanzerMeleeStyle::StunRod);
+		TestTrue(TEXT("StunRod R_Wrist = SM_Weapon_StunRod"), RWrist->GetStaticMesh() == WM.StunRodMesh.Get());
+
+		// Defend raises Hand Shield in front of Zenith's chest
+		Wanzer->SetEquippedWeapon(EWanzerWeaponType::Handgun);
+		Wanzer->SetDefending(true);
+		for (int32 i = 0; i < 10; ++i)
+		{
+			WorldWrapper.TickTestWorld(0.05f);
+		}
+		TestTrue(TEXT("Defend keeps SM_Weapon_Shield_Hand on L_Wrist"), LWrist->GetStaticMesh() == WM.HandShieldMesh.Get());
+		const FVector ShieldRel = LWrist->GetComponentLocation() - Wanzer->GetActorLocation();
+		const double ShieldInFront = FVector::DotProduct(ShieldRel, ActorFwd);
+		TestTrue(FString::Printf(TEXT("Shield held in front of Zenith while defending (fwd=%.2f cm > 0)"), ShieldInFront), ShieldInFront > 0.0);
 	}
 
 	WorldWrapper.DestroyTestWorld(false);

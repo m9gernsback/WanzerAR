@@ -5,6 +5,9 @@
 #include "Skills/WanzerSkillController.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Mech/WanzerAnimSetDataAsset.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "NavigationSystem.h"
@@ -39,13 +42,33 @@ AWanzerCharacter::AWanzerCharacter()
 		MoveComp->BrakingFrictionFactor = 1.0f;
 	}
 
-	// Single entry points for Mesh & AnimBP (all 40+ AnimSequences live strictly inside DA_Zenith_AnimSet)
+	// Single entry points for Mesh & AnimBP (all 40+ AnimSequences & WeaponMeshes live strictly inside DA_Zenith_AnimSet)
 	ZenithMeshAsset = TSoftObjectPtr<USkeletalMesh>(
 		FSoftObjectPath(TEXT("/Game/Wanzer/Imported/Zenith_wap002/Meshes/SK_Zenith_HW2.SK_Zenith_HW2")));
 	DefaultAnimBlueprintClass = TSoftClassPtr<UAnimInstance>(
 		FSoftObjectPath(TEXT("/Game/Wanzer/Animations/ABP_Zenith_HW2.ABP_Zenith_HW2_C")));
+	DefaultAnimSetAsset = TSoftObjectPtr<UWanzerAnimSetDataAsset>(
+		FSoftObjectPath(TEXT("/Game/Wanzer/Animations/DA_Zenith_AnimSet.DA_Zenith_AnimSet")));
 	ScorchDecalMaterial = TSoftObjectPtr<UMaterialInterface>(
 		FSoftObjectPath(TEXT("/Game/Materials/M_Wanzer_ScorchDecal.M_Wanzer_ScorchDecal")));
+
+	auto MakeWeaponMount = [this](const TCHAR* CompName) -> UStaticMeshComponent*
+	{
+		UStaticMeshComponent* Comp = CreateDefaultSubobject<UStaticMeshComponent>(CompName);
+		Comp->SetupAttachment(GetMesh());
+		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Comp->SetGenerateOverlapEvents(false);
+		Comp->SetCanEverAffectNavigation(false);
+		Comp->SetCastShadow(true);
+		Comp->SetRenderCustomDepth(true);
+		Comp->SetCustomDepthStencilValue(1);
+		return Comp;
+	};
+
+	RightWristWeaponMesh    = MakeWeaponMount(TEXT("RightWristWeaponMesh"));
+	LeftWristWeaponMesh     = MakeWeaponMount(TEXT("LeftWristWeaponMesh"));
+	RightShoulderWeaponMesh = MakeWeaponMount(TEXT("RightShoulderWeaponMesh"));
+	LeftShoulderWeaponMesh  = MakeWeaponMount(TEXT("LeftShoulderWeaponMesh"));
 
 	CurrentMetrics = UWanzerScaleConfig::ComputeMetrics(
 		UWanzerScaleConfig::GetPresetScale(InitialScalePreset));
@@ -74,6 +97,8 @@ void AWanzerCharacter::OnConstruction(const FTransform& Transform)
 	CurrentMetrics = UWanzerScaleConfig::ComputeMetrics(
 		UWanzerScaleConfig::GetPresetScale(InitialScalePreset));
 	ApplyScaleMetricsToComponents();
+	AttachWeaponComponentsToSockets();
+	RefreshEquippedWeaponMeshes();
 }
 
 void AWanzerCharacter::BeginPlay()
@@ -104,6 +129,8 @@ void AWanzerCharacter::BeginPlay()
 	}
 
 	ApplyScaleMetricsToComponents();
+	AttachWeaponComponentsToSockets();
+	RefreshEquippedWeaponMeshes();
 }
 
 void AWanzerCharacter::SetARScale(float NewARScale)
@@ -302,23 +329,179 @@ FVector AWanzerCharacter::GetAimOriginWorldLocation() const
 	return GetActorLocation() + FVector(0.0, 0.0, CurrentMetrics.EffectiveHeightCm * 0.68 - HalfH);
 }
 
+const UWanzerAnimSetDataAsset* AWanzerCharacter::ResolveAnimSetForWeapons() const
+{
+	if (const UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		if (AnimInst->AnimSet)
+		{
+			return AnimInst->AnimSet.Get();
+		}
+	}
+	if (!DefaultAnimSetAsset.IsNull())
+	{
+		return DefaultAnimSetAsset.Get() ? DefaultAnimSetAsset.Get() : DefaultAnimSetAsset.LoadSynchronous();
+	}
+	return nullptr;
+}
+
+void AWanzerCharacter::AttachWeaponComponentsToSockets()
+{
+	USkeletalMeshComponent* MeshComp = GetMesh();
+	if (!MeshComp)
+	{
+		return;
+	}
+
+	auto BindMount = [MeshComp](UStaticMeshComponent* Comp, FName PreferredSocket, FName FallbackBone)
+	{
+		if (!Comp)
+		{
+			return;
+		}
+		const FName TargetSocket = MeshComp->DoesSocketExist(PreferredSocket) ? PreferredSocket : FallbackBone;
+		if (Comp->GetAttachParent() != MeshComp || Comp->GetAttachSocketName() != TargetSocket)
+		{
+			Comp->AttachToComponent(MeshComp, FAttachmentTransformRules::SnapToTargetNotIncludingScale, TargetSocket);
+		}
+		Comp->SetRelativeTransform(FTransform::Identity);
+	};
+
+	BindMount(RightWristWeaponMesh,    TEXT("Socket_Weapon_R_Wrist"),    TEXT("J_R_wrist_weapon_800"));
+	BindMount(LeftWristWeaponMesh,     TEXT("Socket_Weapon_L_Wrist"),    TEXT("J_L_wrist_weapon_801"));
+	BindMount(RightShoulderWeaponMesh, TEXT("Socket_Weapon_R_Shoulder"), TEXT("J_R_upArm_weapon_802"));
+	BindMount(LeftShoulderWeaponMesh,  TEXT("Socket_Weapon_L_Shoulder"), TEXT("J_L_upArm_weapon_803"));
+}
+
+UStaticMeshComponent* AWanzerCharacter::GetWeaponMountComponent(int32 MountSlotIndex) const
+{
+	switch (MountSlotIndex)
+	{
+	case 0: return RightWristWeaponMesh;
+	case 1: return LeftWristWeaponMesh;
+	case 2: return RightShoulderWeaponMesh;
+	case 3: return LeftShoulderWeaponMesh;
+	default: return nullptr;
+	}
+}
+
+void AWanzerCharacter::RefreshEquippedWeaponMeshes()
+{
+	const UWanzerAnimSetDataAsset* AnimSet = ResolveAnimSetForWeapons();
+	if (!AnimSet)
+	{
+		return;
+	}
+	const FWanzerWeaponMeshSet& Meshes = AnimSet->WeaponMeshes;
+
+	auto ApplySlot = [](UStaticMeshComponent* Comp, UStaticMesh* DesiredMesh)
+	{
+		if (!Comp)
+		{
+			return;
+		}
+		if (Comp->GetStaticMesh() != DesiredMesh)
+		{
+			Comp->SetStaticMesh(DesiredMesh);
+		}
+		Comp->SetVisibility(DesiredMesh != nullptr, true);
+	};
+
+	// Resolve active melee weapon mesh if PileBunker / StunRod is selected
+	UStaticMesh* ActiveMeleeMesh = nullptr;
+	if (ActiveMeleeStyle == EWanzerMeleeStyle::PileBunker)
+	{
+		ActiveMeleeMesh = Meshes.PileBunkerMesh.Get();
+	}
+	else if (ActiveMeleeStyle == EWanzerMeleeStyle::StunRod)
+	{
+		ActiveMeleeMesh = Meshes.StunRodMesh.Get();
+	}
+
+	// 1. Right Wrist (J_R_wrist_weapon_800): Rifle / Railgun / drawn Melee weapon
+	UStaticMesh* RightHandDesired = Meshes.RifleMesh.Get();
+	if (bMeleeWeaponDrawn || EquippedWeapon == EWanzerWeaponType::Melee)
+	{
+		RightHandDesired = bActiveMeleeRightHand ? ActiveMeleeMesh : Meshes.RifleMesh.Get();
+	}
+	else if (EquippedWeapon == EWanzerWeaponType::Railgun)
+	{
+		RightHandDesired = Meshes.RailgunMesh.Get();
+	}
+	ApplySlot(RightWristWeaponMesh, RightHandDesired);
+
+	// 2. Left Wrist (J_L_wrist_weapon_801): Forearm Combat Shield (or left-hand melee weapon during left strike when not guarding)
+	UStaticMesh* LeftHandDesired = Meshes.HandShieldMesh.Get();
+	if (!bDefending && bMeleeWeaponDrawn && !bActiveMeleeRightHand && ActiveMeleeMesh)
+	{
+		LeftHandDesired = ActiveMeleeMesh;
+	}
+	ApplySlot(LeftWristWeaponMesh, LeftHandDesired);
+
+	// 3. Right Shoulder (J_R_upArm_weapon_802): Signature Right Shoulder Cannon
+	ApplySlot(RightShoulderWeaponMesh, Meshes.ShoulderCannonRightMesh.Get());
+
+	// 4. Left Shoulder (J_L_upArm_weapon_803): Twin Left Shoulder Cannon for BothShot, else Desert-Khaki Shoulder Armor Shield
+	UStaticMesh* LeftShoulderDesired = (EquippedWeapon == EWanzerWeaponType::BothShot)
+		? Meshes.ShoulderCannonLeftMesh.Get()
+		: Meshes.ShoulderShieldLeftMesh.Get();
+	ApplySlot(LeftShoulderWeaponMesh, LeftShoulderDesired);
+}
+
 FVector AWanzerCharacter::GetMuzzleWorldLocation(EWanzerWeaponType Weapon, bool bRightHand) const
 {
-	FName BoneName = bRightHand ? TEXT("J_R_wrist_weapon_800") : TEXT("J_L_wrist_weapon_801");
-	if (Weapon == EWanzerWeaponType::ShoulderCannon || Weapon == EWanzerWeaponType::Railgun)
+	// Prefer the exact Muzzle/ImpactTip socket on the mounted 3D weapon StaticMeshComponent
+	const UStaticMeshComponent* ActiveMount = nullptr;
+	FName FallbackSocket = bRightHand ? TEXT("Socket_Weapon_R_Wrist") : TEXT("Socket_Weapon_L_Wrist");
+	FName FallbackBone   = bRightHand ? TEXT("J_R_wrist_weapon_800")  : TEXT("J_L_wrist_weapon_801");
+
+	switch (Weapon)
 	{
-		BoneName = bRightHand ? TEXT("J_R_upArm_weapon_802") : TEXT("J_L_upArm_weapon_803");
+	case EWanzerWeaponType::ShoulderCannon:
+		ActiveMount    = RightShoulderWeaponMesh;
+		FallbackSocket = TEXT("Socket_Weapon_R_Shoulder");
+		FallbackBone   = TEXT("J_R_upArm_weapon_802");
+		break;
+	case EWanzerWeaponType::BothShot:
+		ActiveMount    = bRightHand ? RightShoulderWeaponMesh : LeftShoulderWeaponMesh;
+		FallbackSocket = bRightHand ? TEXT("Socket_Weapon_R_Shoulder") : TEXT("Socket_Weapon_L_Shoulder");
+		FallbackBone   = bRightHand ? TEXT("J_R_upArm_weapon_802")     : TEXT("J_L_upArm_weapon_803");
+		break;
+	case EWanzerWeaponType::Railgun:
+		ActiveMount    = RightWristWeaponMesh;
+		FallbackSocket = TEXT("Socket_Weapon_R_Wrist");
+		FallbackBone   = TEXT("J_R_wrist_weapon_800");
+		break;
+	case EWanzerWeaponType::Melee:
+		ActiveMount    = bRightHand ? RightWristWeaponMesh : LeftWristWeaponMesh;
+		FallbackSocket = bRightHand ? TEXT("Socket_Weapon_R_Wrist") : TEXT("Socket_Weapon_L_Wrist");
+		FallbackBone   = bRightHand ? TEXT("J_R_wrist_weapon_800")  : TEXT("J_L_wrist_weapon_801");
+		break;
+	case EWanzerWeaponType::Handgun:
+	default:
+		ActiveMount    = RightWristWeaponMesh;
+		FallbackSocket = TEXT("Socket_Weapon_R_Wrist");
+		FallbackBone   = TEXT("J_R_wrist_weapon_800");
+		break;
 	}
-	else if (Weapon == EWanzerWeaponType::BothShot)
+
+	if (ActiveMount && ActiveMount->GetStaticMesh() && ActiveMount->IsVisible() && ActiveMount->DoesSocketExist(TEXT("Muzzle")))
 	{
-		BoneName = bRightHand ? TEXT("J_R_upArm_weapon_802") : TEXT("J_L_upArm_weapon_803");
+		return ActiveMount->GetSocketLocation(TEXT("Muzzle"));
 	}
 
 	if (const USkeletalMeshComponent* MeshComp = GetMesh())
 	{
-		if (MeshComp->GetSkeletalMeshAsset() && MeshComp->DoesSocketExist(BoneName))
+		if (MeshComp->GetSkeletalMeshAsset())
 		{
-			return MeshComp->GetSocketLocation(BoneName);
+			if (MeshComp->DoesSocketExist(FallbackSocket))
+			{
+				return MeshComp->GetSocketLocation(FallbackSocket);
+			}
+			if (MeshComp->DoesSocketExist(FallbackBone))
+			{
+				return MeshComp->GetSocketLocation(FallbackBone);
+			}
 		}
 	}
 
@@ -333,6 +516,8 @@ void AWanzerCharacter::SetEquippedWeapon(EWanzerWeaponType Weapon)
 	if (Weapon != EWanzerWeaponType::None && Weapon != EWanzerWeaponType::Melee)
 	{
 		EquippedWeapon = Weapon;
+		bMeleeWeaponDrawn = false;
+		RefreshEquippedWeaponMeshes();
 	}
 }
 
@@ -345,12 +530,17 @@ EWanzerWeaponType AWanzerCharacter::CycleEquippedWeapon()
 	case EWanzerWeaponType::BothShot:       EquippedWeapon = EWanzerWeaponType::Railgun; break;
 	default:                                EquippedWeapon = EWanzerWeaponType::Handgun; break;
 	}
+	bMeleeWeaponDrawn = false;
+	RefreshEquippedWeaponMeshes();
 	return EquippedWeapon;
 }
 
 void AWanzerCharacter::SetMeleeStyle(EWanzerMeleeStyle Style)
 {
 	ActiveMeleeStyle = Style;
+	bMeleeWeaponDrawn = (Style == EWanzerMeleeStyle::PileBunker || Style == EWanzerMeleeStyle::StunRod);
+	bActiveMeleeRightHand = true;
+	RefreshEquippedWeaponMeshes();
 }
 
 EWanzerMeleeStyle AWanzerCharacter::CycleMeleeStyle()
@@ -362,6 +552,9 @@ EWanzerMeleeStyle AWanzerCharacter::CycleMeleeStyle()
 	case EWanzerMeleeStyle::StunRod:    ActiveMeleeStyle = EWanzerMeleeStyle::Tackle; break;
 	default:                            ActiveMeleeStyle = EWanzerMeleeStyle::Strike; break;
 	}
+	bMeleeWeaponDrawn = (ActiveMeleeStyle == EWanzerMeleeStyle::PileBunker || ActiveMeleeStyle == EWanzerMeleeStyle::StunRod);
+	bActiveMeleeRightHand = true;
+	RefreshEquippedWeaponMeshes();
 	return ActiveMeleeStyle;
 }
 
@@ -445,6 +638,8 @@ FWanzerWeaponImpactRecord AWanzerCharacter::TriggerRangedAttack(const FVector& T
 		? WeaponOverride
 		: EquippedWeapon;
 	EquippedWeapon = UseWeapon;
+	bMeleeWeaponDrawn = false;
+	RefreshEquippedWeaponMeshes();
 
 	if (bDefending)
 	{
@@ -526,6 +721,11 @@ FWanzerWeaponImpactRecord AWanzerCharacter::TriggerMeleeAttack(EWanzerMeleeStyle
 	const bool bRight = bNextAttackRightHand;
 	bNextAttackRightHand = !bNextAttackRightHand;
 
+	ActiveMeleeStyle = UseStyle;
+	bMeleeWeaponDrawn = true;
+	bActiveMeleeRightHand = bRight;
+	RefreshEquippedWeaponMeshes();
+
 	const FVector MuzzleLoc = GetMuzzleWorldLocation(EWanzerWeaponType::Melee, bRight);
 	const float MeleeRangeCm = FMath::Max(CurrentMetrics.MeleeRangeCm, CurrentMetrics.EffectiveHeightCm * 0.85f);
 	const FVector StrikeTarget = MuzzleLoc + GetActorForwardVector() * MeleeRangeCm;
@@ -548,6 +748,11 @@ void AWanzerCharacter::SetDefending(bool bEnableDefend)
 		SetInCover(false);
 	}
 	bDefending = bEnableDefend;
+	if (bEnableDefend)
+	{
+		bActiveMeleeRightHand = true;
+	}
+	RefreshEquippedWeaponMeshes();
 	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
 	{
 		AnimInst->SetDefendStance(bEnableDefend);

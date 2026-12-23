@@ -9,6 +9,9 @@
 #include "Animation/AnimData/IAnimationDataController.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
 #include "Animation/Skeleton.h"
+#include "Engine/SkeletalMeshSocket.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSocket.h"
 #include "UObject/Package.h"
 #include "UObject/UnrealType.h"
 
@@ -917,6 +920,135 @@ UAimOffsetBlendSpace1D* UWanzerAnimSetDataAsset::CreateOrUpdateAimOffset1D(
 	return AO;
 #else
 	return nullptr;
+#endif
+}
+
+bool UWanzerAnimSetDataAsset::ConfigureCalibratedWeaponSockets(USkeleton* Skeleton)
+{
+#if WITH_EDITOR
+	if (!Skeleton)
+	{
+		return false;
+	}
+
+	const FReferenceSkeleton& RefSkel = Skeleton->GetReferenceSkeleton();
+	const TArray<FTransform>& LocalPoses = RefSkel.GetRefBonePose();
+	const int32 NumBones = LocalPoses.Num();
+	if (NumBones == 0)
+	{
+		return false;
+	}
+
+	TArray<FTransform> ComponentPoses;
+	ComponentPoses.SetNum(NumBones);
+	for (int32 i = 0; i < NumBones; ++i)
+	{
+		const int32 ParentIdx = RefSkel.GetParentIndex(i);
+		ComponentPoses[i] = (ParentIdx != INDEX_NONE && ParentIdx < i)
+			? (LocalPoses[i] * ComponentPoses[ParentIdx])
+			: LocalPoses[i];
+	}
+
+	struct FSocketSpec
+	{
+		FName SocketName;
+		FName BoneName;
+		FQuat RefPoseToGameBindRot;
+	};
+	// SK_Zenith_HW2's ReferenceSkeleton was exported from wap_IDO_wait_lp (elbows bent +90 deg forward
+	// around +X while shoulders remain level at 0 deg). Applying RefPoseToGameBindRot on the two wrist
+	// sockets aligns game-bind weapon meshes (-Z barrel -> +Y Component Forward, +Y top -> +Z Up, +X outer -> +X).
+	const FQuat WristBindAlign = FQuat(FVector::XAxisVector, HALF_PI);
+	const FSocketSpec Specs[] = {
+		{ TEXT("Socket_Weapon_R_Wrist"),    TEXT("J_R_wrist_weapon_800"), WristBindAlign },
+		{ TEXT("Socket_Weapon_L_Wrist"),    TEXT("J_L_wrist_weapon_801"), WristBindAlign },
+		{ TEXT("Socket_Weapon_R_Shoulder"), TEXT("J_R_upArm_weapon_802"), FQuat::Identity },
+		{ TEXT("Socket_Weapon_L_Shoulder"), TEXT("J_L_upArm_weapon_803"), FQuat::Identity },
+	};
+
+	Skeleton->Modify();
+	int32 ConfiguredCount = 0;
+	for (const FSocketSpec& Spec : Specs)
+	{
+		const int32 BoneIdx = RefSkel.FindBoneIndex(Spec.BoneName);
+		if (BoneIdx == INDEX_NONE)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[WanzerWeapons] Bone %s missing from skeleton %s"),
+				*Spec.BoneName.ToString(), *Skeleton->GetName());
+			continue;
+		}
+
+		// Cancel UE ReferenceSkeleton component-space bone roll (R_ref^-1) and Blender FBX 100x bone scale
+		// (1 / S_ref), then apply RefPoseToGameBindRot so every animation frame matches LEFT ALIVE 1:1.
+		const FQuat BoneRefRot = ComponentPoses[BoneIdx].GetRotation();
+		const FRotator CalibratedRelRot = (BoneRefRot.Inverse() * Spec.RefPoseToGameBindRot).Rotator();
+		const FVector BoneRefScale = ComponentPoses[BoneIdx].GetScale3D();
+		const FVector CalibratedRelScale(
+			FMath::IsNearlyZero(BoneRefScale.X) ? 1.0 : (1.0 / BoneRefScale.X),
+			FMath::IsNearlyZero(BoneRefScale.Y) ? 1.0 : (1.0 / BoneRefScale.Y),
+			FMath::IsNearlyZero(BoneRefScale.Z) ? 1.0 : (1.0 / BoneRefScale.Z));
+
+		USkeletalMeshSocket* Socket = Skeleton->FindSocket(Spec.SocketName);
+		if (!Socket)
+		{
+			Socket = NewObject<USkeletalMeshSocket>(Skeleton);
+			Socket->SocketName = Spec.SocketName;
+			Skeleton->Sockets.Add(Socket);
+		}
+		Socket->Modify();
+		Socket->BoneName = Spec.BoneName;
+		Socket->RelativeLocation = FVector::ZeroVector;
+		Socket->RelativeRotation = CalibratedRelRot;
+		Socket->RelativeScale = CalibratedRelScale;
+		Socket->bForceAlwaysAnimated = true;
+
+		UE_LOG(LogTemp, Display, TEXT("[WanzerWeapons] Calibrated %s -> %s | BoneCSRefRot=%s BoneCSRefScale=%s | SocketRelRot=%s SocketRelScale=%s"),
+			*Spec.SocketName.ToString(),
+			*Spec.BoneName.ToString(),
+			*BoneRefRot.Rotator().ToCompactString(),
+			*BoneRefScale.ToCompactString(),
+			*CalibratedRelRot.ToCompactString(),
+			*CalibratedRelScale.ToCompactString());
+		++ConfiguredCount;
+	}
+
+	Skeleton->PostEditChange();
+	Skeleton->MarkPackageDirty();
+	return ConfiguredCount == 4;
+#else
+	return false;
+#endif
+}
+
+bool UWanzerAnimSetDataAsset::ConfigureStaticMeshSocket(
+	UStaticMesh* Mesh,
+	FName SocketName,
+	FVector RelativeLocation,
+	FRotator RelativeRotation)
+{
+#if WITH_EDITOR
+	if (!Mesh || SocketName.IsNone())
+	{
+		return false;
+	}
+
+	Mesh->Modify();
+	UStaticMeshSocket* Socket = Mesh->FindSocket(SocketName);
+	if (!Socket)
+	{
+		Socket = NewObject<UStaticMeshSocket>(Mesh);
+		Socket->SocketName = SocketName;
+		Mesh->AddSocket(Socket);
+	}
+	Socket->Modify();
+	Socket->RelativeLocation = RelativeLocation;
+	Socket->RelativeRotation = RelativeRotation;
+	Socket->RelativeScale = FVector::OneVector;
+	Mesh->PostEditChange();
+	Mesh->MarkPackageDirty();
+	return true;
+#else
+	return false;
 #endif
 }
 

@@ -11,6 +11,59 @@ class UAnimMontage;
 class UBlendSpace;
 class UAimOffsetBlendSpace;
 class UAimOffsetBlendSpace1D;
+class UStaticMesh;
+
+/**
+ * Data-driven weapon & shield StaticMesh registry for a Wanzer mech (populated on DA_Zenith_AnimSet).
+ * Mounted onto Zenith's 4 calibrated native weapon sockets:
+ *   - Socket_Weapon_R_Wrist    (J_R_wrist_weapon_800)  : Rifle / Railgun / PileBunker / StunRod
+ *   - Socket_Weapon_L_Wrist    (J_L_wrist_weapon_801)  : Hand Shield / left melee strike
+ *   - Socket_Weapon_R_Shoulder (J_R_upArm_weapon_802)  : Right Shoulder Cannon
+ *   - Socket_Weapon_L_Shoulder (J_L_upArm_weapon_803)  : Left Shoulder Cannon (BothShot) / Left Shoulder Shield
+ */
+USTRUCT(BlueprintType)
+struct WANZERAR_API FWanzerWeaponMeshSet
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Weapons")
+	TObjectPtr<UStaticMesh> RifleMesh;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Weapons")
+	TObjectPtr<UStaticMesh> ShoulderCannonRightMesh;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Weapons")
+	TObjectPtr<UStaticMesh> ShoulderCannonLeftMesh;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Weapons")
+	TObjectPtr<UStaticMesh> RailgunMesh;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Weapons")
+	TObjectPtr<UStaticMesh> PileBunkerMesh;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Weapons")
+	TObjectPtr<UStaticMesh> StunRodMesh;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Weapons")
+	TObjectPtr<UStaticMesh> HandShieldMesh;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Weapons")
+	TObjectPtr<UStaticMesh> ShoulderShieldLeftMesh;
+
+	int32 GetPopulatedCount() const
+	{
+		int32 Count = 0;
+		Count += RifleMesh ? 1 : 0;
+		Count += ShoulderCannonRightMesh ? 1 : 0;
+		Count += ShoulderCannonLeftMesh ? 1 : 0;
+		Count += RailgunMesh ? 1 : 0;
+		Count += PileBunkerMesh ? 1 : 0;
+		Count += StunRodMesh ? 1 : 0;
+		Count += HandShieldMesh ? 1 : 0;
+		Count += ShoulderShieldLeftMesh ? 1 : 0;
+		return Count;
+	}
+};
 
 /**
  * Data-driven animation asset registry for a Wanzer mech (e.g. DA_Zenith_AnimSet).
@@ -84,6 +137,29 @@ public:
 	/** Event & one-shot FullBody/UpperBody montages (Pickup, SpawnIntro, 4-way MicroSteps, M3 combat) streamed via FStreamableManager. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
 	TMap<FName, TSoftObjectPtr<UAnimMontage>> EventMontages;
+
+	/** Native LEFT ALIVE weapon & shield StaticMeshes mounted onto Zenith's 4 weapon sockets. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Weapons")
+	FWanzerWeaponMeshSet WeaponMeshes;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Weapons")
+	int32 GetWeaponMeshCount() const { return WeaponMeshes.GetPopulatedCount(); }
+
+	/**
+	 * Editor utility: creates/calibrates the 4 native weapon sockets on SK_Zenith_HW2_Skeleton
+	 * (Socket_Weapon_R/L_Wrist, Socket_Weapon_R/L_Shoulder) with RelativeRotation = Inverse(BoneCSRefRot)
+	 * so exported game-space weapon meshes align 1:1 with LEFT ALIVE combat poses.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Weapons")
+	static bool ConfigureCalibratedWeaponSockets(USkeleton* Skeleton);
+
+	/** Editor utility: creates/updates a named socket (e.g. "Muzzle") on a weapon UStaticMesh. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Weapons")
+	static bool ConfigureStaticMeshSocket(
+		UStaticMesh* Mesh,
+		FName SocketName,
+		FVector RelativeLocation,
+		FRotator RelativeRotation = FRotator::ZeroRotator);
 
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet")
 	UAnimSequence* FindClip(FName ClipName) const;

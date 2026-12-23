@@ -10,6 +10,8 @@
 class UWanzerSkillController;
 class UMaterialInterface;
 class UNiagaraSystem;
+class UStaticMeshComponent;
+class UWanzerAnimSetDataAsset;
 
 USTRUCT(BlueprintType)
 struct WANZERAR_API FWanzerWeaponImpactRecord
@@ -189,6 +191,26 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Combat|VFX")
 	TSoftObjectPtr<UNiagaraSystem> ImpactSparkNiagara;
 
+	/** Refresh mounted StaticMeshes on Zenith's 4 native weapon sockets (R/L Wrist, R/L Shoulder). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Combat")
+	void RefreshEquippedWeaponMeshes();
+
+	/** Returns weapon mount component by slot index: 0=R_Wrist, 1=L_Wrist, 2=R_Shoulder, 3=L_Shoulder. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
+	UStaticMeshComponent* GetWeaponMountComponent(int32 MountSlotIndex) const;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Combat|Weapons")
+	TObjectPtr<UStaticMeshComponent> RightWristWeaponMesh;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Combat|Weapons")
+	TObjectPtr<UStaticMeshComponent> LeftWristWeaponMesh;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Combat|Weapons")
+	TObjectPtr<UStaticMeshComponent> RightShoulderWeaponMesh;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Combat|Weapons")
+	TObjectPtr<UStaticMeshComponent> LeftShoulderWeaponMesh;
+
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation")
 	FName GetActiveAnimClipName() const;
 
@@ -322,7 +344,13 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Assets")
 	TSoftClassPtr<UAnimInstance> DefaultAnimBlueprintClass;
 
+	/** Default AnimSet DataAsset providing WeaponMeshes even in editor construction before AnimBP initializes. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Assets")
+	TSoftObjectPtr<UWanzerAnimSetDataAsset> DefaultAnimSetAsset;
+
 protected:
+	void AttachWeaponComponentsToSockets();
+	const UWanzerAnimSetDataAsset* ResolveAnimSetForWeapons() const;
 	void ApplyScaleMetricsToComponents();
 	void UpdateNavigationFollow(float DeltaSeconds);
 	void UpdateFaceTargetRotation(float DeltaSeconds);
@@ -406,6 +434,8 @@ protected:
 	EWanzerCoverSide CoverSide = EWanzerCoverSide::None;
 
 	bool bNextAttackRightHand = true;
+	bool bMeleeWeaponDrawn = false;
+	bool bActiveMeleeRightHand = true;
 	float RecentAttackTimerSec = 0.0f;
 	FWanzerWeaponImpactRecord LastWeaponImpact;
 	TArray<FWanzerWeaponImpactRecord> RecentWeaponImpacts;
