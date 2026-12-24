@@ -199,6 +199,10 @@ void AWanzerARPlayerController::SetupInputComponent()
 	BindStarted(InputConfig->IA_CycleMeleeStyle,   &AWanzerARPlayerController::OnCycleMeleeStyle);
 	BindStarted(InputConfig->IA_ToggleCover,       &AWanzerARPlayerController::OnToggleCover);
 	BindStarted(InputConfig->IA_ToggleAimCursor,   &AWanzerARPlayerController::OnToggleAimCursor);
+	BindStarted(InputConfig->IA_TriggerHitstun,    &AWanzerARPlayerController::OnTriggerHitstun);
+	BindStarted(InputConfig->IA_TriggerEMP,        &AWanzerARPlayerController::OnTriggerEMP);
+	BindStarted(InputConfig->IA_BreakNextPart,     &AWanzerARPlayerController::OnBreakNextPart);
+	BindStarted(InputConfig->IA_RepairMech,        &AWanzerARPlayerController::OnRepairMech);
 	if (InputConfig->IA_Defend)
 	{
 		EnhancedInput->BindAction(InputConfig->IA_Defend, ETriggerEvent::Started, this, &AWanzerARPlayerController::OnDefendStarted);
@@ -674,6 +678,105 @@ void AWanzerARPlayerController::OnToggleAimCursor(const FInputActionValue&)
 	ShowToast(bCursorAimTrackingEnabled
 		? TEXT("Live 3D Cursor AimOffset Tracking: ON (move mouse while walking/dashing!)")
 		: TEXT("Live 3D Cursor AimOffset Tracking: OFF"));
+}
+
+void AWanzerARPlayerController::OnTriggerHitstun(const FInputActionValue&)
+{
+	AWanzerCharacter* Wanzer = FindActiveWanzer();
+	if (!Wanzer)
+	{
+		return;
+	}
+	if (Wanzer->IsDestroyed())
+	{
+		ShowToast(TEXT("Zenith Destroyed — press N to Repair & Revive"));
+		return;
+	}
+
+	static const EWanzerDamageReaction Cycle[] = {
+		EWanzerDamageReaction::HeadFlinch,
+		EWanzerDamageReaction::KnockbackBack,
+		EWanzerDamageReaction::KnockbackFront,
+		EWanzerDamageReaction::WallFront,
+		EWanzerDamageReaction::TackleFront,
+		EWanzerDamageReaction::TackleBack,
+	};
+	static const TCHAR* Labels[] = {
+		TEXT("Head Flinch (UpperBody wap_DMG_S_head)"),
+		TEXT("Knockback Back (wap_DMG_knockback_small_B)"),
+		TEXT("Knockback Front (wap_DMG_knockback_small_F)"),
+		TEXT("Wall Slam Front (wap_DMG_wall_F)"),
+		TEXT("Heavy Tackle Front (wap_DMG_tackle_F_st/lp/ed)"),
+		TEXT("Heavy Tackle Back (wap_DMG_tackle_B_st/lp/ed)"),
+	};
+
+	const int32 Idx = HitstunCycleStep % UE_ARRAY_COUNT(Cycle);
+	++HitstunCycleStep;
+	Wanzer->TriggerDamageReaction(Cycle[Idx], 1.0f);
+	ShowToast(FString::Printf(TEXT("Hitstun: %s"), Labels[Idx]));
+}
+
+void AWanzerARPlayerController::OnTriggerEMP(const FInputActionValue&)
+{
+	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+	{
+		if (Wanzer->IsDestroyed())
+		{
+			ShowToast(TEXT("Zenith Destroyed — press N to Repair & Revive"));
+			return;
+		}
+		Wanzer->TriggerEmpStun(2.5f);
+		ShowToast(TEXT("EMP Paralysis: wap_DMG_EMP_st -> lp (2.5s) -> ed reboot"));
+	}
+}
+
+void AWanzerARPlayerController::OnBreakNextPart(const FInputActionValue&)
+{
+	AWanzerCharacter* Wanzer = FindActiveWanzer();
+	if (!Wanzer)
+	{
+		return;
+	}
+	const FWanzerPartHealthState& HP = Wanzer->GetPartHealthState();
+	if (HP.bDestroyed)
+	{
+		ShowToast(TEXT("Zenith already Destroyed — press N to Repair All Parts"));
+		return;
+	}
+	if (!HP.bLeftArmBroken)
+	{
+		Wanzer->ApplyPartDamage(EWanzerMechPart::LeftArm, 100.0f);
+		ShowToast(TEXT("PART BREAK: Left Arm! (Shield lost + Defect_HandL overlay)"));
+	}
+	else if (!HP.bRightArmBroken)
+	{
+		Wanzer->ApplyPartDamage(EWanzerMechPart::RightArm, 100.0f);
+		ShowToast(TEXT("PART BREAK: Right Arm! (Wrist weapon lost + Defect_HandR overlay)"));
+	}
+	else if (!HP.bLegsBroken)
+	{
+		Wanzer->ApplyPartDamage(EWanzerMechPart::Legs, 100.0f);
+		ShowToast(TEXT("PART BREAK: Legs! (Dash disabled, 55% limp + Defect_Leg overlay)"));
+	}
+	else if (!HP.bBodyDefect)
+	{
+		Wanzer->ApplyPartDamage(EWanzerMechPart::Body, 70.0f);
+		ShowToast(TEXT("CRITICAL: Body <= 35% HP! (Defect_Body overlay active)"));
+	}
+	else
+	{
+		Wanzer->ApplyPartDamage(EWanzerMechPart::Body, 100.0f);
+		ShowToast(TEXT("DESTROYED: Zenith collapsed (wap_DMG_destroy_F) — press N to Repair"));
+	}
+}
+
+void AWanzerARPlayerController::OnRepairMech(const FInputActionValue&)
+{
+	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+	{
+		Wanzer->RepairAllParts();
+		ShowToast(TEXT("Field Repair Complete: All 4 parts 100% integrity & Defect cleared"));
+	}
 }
 
 void AWanzerARPlayerController::OnConnectBrainAction(const FInputActionValue&) { ConnectOrReconnectBrain(); }

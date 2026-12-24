@@ -13,6 +13,69 @@ class UNiagaraSystem;
 class UStaticMeshComponent;
 class UWanzerAnimSetDataAsset;
 
+UENUM(BlueprintType)
+enum class EWanzerMechPart : uint8
+{
+	Body,
+	LeftArm,
+	RightArm,
+	Legs
+};
+
+USTRUCT(BlueprintType)
+struct WANZERAR_API FWanzerPartHealthState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Damage")
+	float BodyHp = 100.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Damage")
+	float LeftArmHp = 100.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Damage")
+	float RightArmHp = 100.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Damage")
+	float LegsHp = 100.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Damage")
+	bool bBodyDefect = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Damage")
+	bool bLeftArmBroken = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Damage")
+	bool bRightArmBroken = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Damage")
+	bool bLegsBroken = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Damage")
+	bool bDestroyed = false;
+};
+
+USTRUCT(BlueprintType)
+struct WANZERAR_API FWanzerPhysicsImpactEvent
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Physics")
+	FVector ImpactPointCm = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Physics")
+	FVector ImpactNormal = FVector::UpVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Physics")
+	float ImpactSpeedCmPerSec = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Physics")
+	EWanzerDamageReaction TriggeredReaction = EWanzerDamageReaction::None;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Physics")
+	double TimestampSec = 0.0;
+};
+
 USTRUCT(BlueprintType)
 struct WANZERAR_API FWanzerWeaponImpactRecord
 {
@@ -182,6 +245,73 @@ public:
 	const FWanzerWeaponImpactRecord& GetLastWeaponImpact() const { return LastWeaponImpact; }
 
 	const TArray<FWanzerWeaponImpactRecord>& GetRecentWeaponImpacts() const { return RecentWeaponImpacts; }
+
+	// --- M3 AR Real-World Physics Interaction, Hitstun, EMP, Part-Break & Battle-Damage State ---
+
+	/** Apply directional damage to a specific mech part; automatically triggers flinch/knockback/tackle/part-break/defect/destroy. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Damage")
+	EWanzerDamageReaction ApplyPartDamage(
+		EWanzerMechPart Part,
+		float DamageAmount,
+		const FVector& HitDirectionWorld = FVector::ZeroVector,
+		bool bHeavyTackle = false);
+
+	/** Explicitly trigger any of the 15 native Zenith damage / hitstun / EMP / part-break / destruction reactions. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Damage")
+	bool TriggerDamageReaction(EWanzerDamageReaction Reaction, float PlayRate = 1.0f);
+
+	/** Trigger timed EMP paralysis (wap_DMG_EMP_st -> looping wap_DMG_EMP_lp for DurationSec -> wap_DMG_EMP_ed reboot). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Damage")
+	bool TriggerEmpStun(float DurationSec = 2.5f);
+
+	/** Trigger real-world AR obstacle/hand wall-slam impact (wap_DMG_wall_F/B + elastic rebound + impact VFX). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Physics")
+	bool TriggerWallCollisionImpact(const FVector& ImpactPointCm, const FVector& ImpactNormal, float ImpactSpeedCmPerSec);
+
+	/** Restore all 4 parts to 100% integrity, clear all battle-damage defect overlays, and revive from Destroyed pose. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Damage")
+	void RepairAllParts();
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage")
+	const FWanzerPartHealthState& GetPartHealthState() const { return PartHealth; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage")
+	EWanzerDefectType GetActiveDefectOverlay() const { return ActiveDefectOverlay; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Physics")
+	const FWanzerPhysicsImpactEvent& GetLastPhysicsImpact() const { return LastPhysicsImpact; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage")
+	bool IsStaggered() const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage")
+	bool IsEmpStunned() const { return bEmpStunActive; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage")
+	bool IsDestroyed() const { return PartHealth.bDestroyed; }
+
+	/** True when FullBody hitstun, knockback, tackle, EMP, part-break, or destruction locks voluntary locomotion/combat. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage")
+	bool IsControlLockedByDamage() const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Physics")
+	bool WasLastDamageWallSlam() const
+	{
+		return ActiveDamageReaction == EWanzerDamageReaction::WallFront
+			|| ActiveDamageReaction == EWanzerDamageReaction::WallBack;
+	}
+
+	/** Enable real-world Dash/Evade obstacle wall-slam detection against Chaos SceneMesh & world blockers. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Physics")
+	bool bEnableDashObstacleCollision = true;
+
+	/** Minimum horizontal speed ratio (vs scaled walk speed) required to trigger a wall-slam impact on obstacle hit. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Physics")
+	float WallSlamMinSpeedRatio = 1.15f;
+
+	/** Cooldown (s) between consecutive wall-slam collision triggers so Zenith never stun-locks against the same obstacle. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Physics")
+	float WallSlamCooldownDurationSec = 1.20f;
 
 	/** Optional DBuffer scorch decal material spawned at real depth-mesh impact normals. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Combat|VFX")
@@ -439,6 +569,49 @@ protected:
 	float RecentAttackTimerSec = 0.0f;
 	FWanzerWeaponImpactRecord LastWeaponImpact;
 	TArray<FWanzerWeaponImpactRecord> RecentWeaponImpacts;
+
+	// M3 AR Physics Interaction, Hitstun, EMP, Part-Break & Battle-Damage state
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Damage")
+	FWanzerPartHealthState PartHealth;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Damage")
+	EWanzerDamageReaction ActiveDamageReaction = EWanzerDamageReaction::None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Damage")
+	EWanzerDefectType ActiveDefectOverlay = EWanzerDefectType::None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Physics")
+	FWanzerPhysicsImpactEvent LastPhysicsImpact;
+
+	bool bEmpStunActive = false;
+	float EmpStunRemainingSec = 0.0f;
+	float DamageLockRemainingSec = 0.0f;
+	float WallSlamCooldownRemainingSec = 0.0f;
+	FVector PrevFrameVelocity2D = FVector::ZeroVector;
+
+	/** Curve-locked swept root slide for Knockback (F/B) & Tackle (F/B) impacts. */
+	bool bDamageSlideActive = false;
+	EWanzerDamageReaction DamageSlideReaction = EWanzerDamageReaction::None;
+	uint64 DamageSlideStartTickCount = TNumericLimits<uint64>::Max();
+	FVector DamageSlideForward = FVector::ForwardVector;
+	float DamageSlideAnimTimeSec = 0.0f;
+	float DamageSlideEndAnimTimeSec = 2.0f;
+	float DamageSlidePlayRate = 1.0f;
+	float DamageSlidePrevOffsetCm = 0.0f;
+
+	UFUNCTION()
+	void HandleCapsuleHit(
+		UPrimitiveComponent* HitComp,
+		AActor* OtherActor,
+		UPrimitiveComponent* OtherComp,
+		FVector NormalImpulse,
+		const FHitResult& Hit);
+
+	void CheckDashObstacleCollision(float DeltaSeconds);
+	void UpdateDamageAndEmpState(float DeltaSeconds);
+	bool StepCurveDrivenDamageSlide(float DeltaSeconds);
+	void RefreshActiveDefectOverlay();
+	void SpawnImpactVfxAtPoint(const FVector& PointCm, const FVector& Normal);
 
 	FWanzerWeaponImpactRecord PerformWeaponTraceAndSpawnVfx(const FVector& MuzzleWorldCm, const FVector& TargetWorldCm, EWanzerWeaponType Weapon, float MaxRangeCm);
 	void BeginCurveDrivenTurn(float DeltaYawDeg, bool bFastChain = false, bool bQueueSplitRemainder = true);

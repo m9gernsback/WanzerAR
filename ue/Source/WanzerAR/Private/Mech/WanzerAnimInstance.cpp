@@ -49,6 +49,14 @@ void UWanzerAnimInstance::NativeInitializeAnimation()
 	ActiveUpperBodyClipName = NAME_None;
 	ActiveLeftArmClipName = NAME_None;
 
+	DamageDefectAlpha = 0.0f;
+	ActiveDamageReaction = EWanzerDamageReaction::None;
+	ActiveDamageClipName = NAME_None;
+	ActiveDefectType = EWanzerDefectType::None;
+	bIsInDamageReaction = false;
+	bIsDestroyedPose = false;
+	DesiredDefectIntensity = 0.80f;
+
 	// Async pre-stream EventMontages (Pickup, SpawnIntro, 4-way MicroSteps) without blocking startup
 	if (IsInGameThread() && AnimSet && AnimSet->EventMontages.Num() > 0)
 	{
@@ -762,7 +770,290 @@ FName UWanzerAnimInstance::ResolveLogicalClipForCombatEvent(FName EventName, FNa
 	if (EventName == TEXT("Melee_RodDash_L"))    { return TEXT("wap_ATK_strike_rod_dash_L"); }
 	if (EventName == TEXT("Melee_RodDash_R"))    { return TEXT("wap_ATK_strike_rod_dash_R"); }
 	if (EventName == TEXT("Melee_Tackle"))       { return TEXT("wap_ATK_tackle_ed"); }
+	if (EventName == TEXT("Dmg_Head"))           { return TEXT("wap_DMG_S_head"); }
 	return NAME_None;
+}
+
+// --- M3 AR Physics Interaction, Hitstun, EMP, Part-Break, Battle-Damage Defect & Destruction ---
+
+FName UWanzerAnimInstance::SelectDamageMontageName(EWanzerDamageReaction Reaction)
+{
+	switch (Reaction)
+	{
+	case EWanzerDamageReaction::WallFront:      return TEXT("Dmg_Wall_F");
+	case EWanzerDamageReaction::WallBack:       return TEXT("Dmg_Wall_B");
+	case EWanzerDamageReaction::KnockbackFront: return TEXT("Dmg_Knockback_F");
+	case EWanzerDamageReaction::KnockbackBack:  return TEXT("Dmg_Knockback_B");
+	case EWanzerDamageReaction::HeadFlinch:     return TEXT("Dmg_Head");
+	case EWanzerDamageReaction::TackleFront:    return TEXT("Dmg_Tackle_F");
+	case EWanzerDamageReaction::TackleBack:     return TEXT("Dmg_Tackle_B");
+	case EWanzerDamageReaction::EMP:            return TEXT("Dmg_EMP");
+	case EWanzerDamageReaction::BreakLeftArm:   return TEXT("Dmg_Break_HandL");
+	case EWanzerDamageReaction::BreakRightArm:  return TEXT("Dmg_Break_HandR");
+	case EWanzerDamageReaction::BreakLegs:      return TEXT("Dmg_Break_Leg");
+	case EWanzerDamageReaction::DestroyFront:   return TEXT("Dmg_Destroy_F");
+	case EWanzerDamageReaction::DestroyAir:     return TEXT("Dmg_Destroy_Air");
+	case EWanzerDamageReaction::DestroyCockpit: return TEXT("Dmg_Destroy_PC_F");
+	default:                                    return NAME_None;
+	}
+}
+
+FName UWanzerAnimInstance::SelectDefectMontageName(EWanzerDefectType Defect)
+{
+	switch (Defect)
+	{
+	case EWanzerDefectType::Body:     return TEXT("Defect_Body");
+	case EWanzerDefectType::LeftArm:  return TEXT("Defect_HandL");
+	case EWanzerDefectType::RightArm: return TEXT("Defect_HandR");
+	case EWanzerDefectType::Legs:     return TEXT("Defect_Leg");
+	default:                          return NAME_None;
+	}
+}
+
+FName UWanzerAnimInstance::ResolveLogicalClipForDamageEvent(FName EventName, FName SectionName)
+{
+	if (EventName == TEXT("Dmg_Wall_F"))       { return TEXT("wap_DMG_wall_F"); }
+	if (EventName == TEXT("Dmg_Wall_B"))       { return TEXT("wap_DMG_wall_B"); }
+	if (EventName == TEXT("Dmg_Knockback_F"))  { return TEXT("wap_DMG_knockback_small_F"); }
+	if (EventName == TEXT("Dmg_Knockback_B"))  { return TEXT("wap_DMG_knockback_small_B"); }
+	if (EventName == TEXT("Dmg_Head"))         { return TEXT("wap_DMG_S_head"); }
+	if (EventName == TEXT("Dmg_Break_HandL"))  { return TEXT("wap_DMG_break_hand_L"); }
+	if (EventName == TEXT("Dmg_Break_HandR"))  { return TEXT("wap_DMG_break_hand_R"); }
+	if (EventName == TEXT("Dmg_Break_Leg"))    { return TEXT("wap_DMG_break_leg"); }
+	if (EventName == TEXT("Dmg_Destroy_F"))    { return TEXT("wap_DMG_destroy_F"); }
+	if (EventName == TEXT("Dmg_Destroy_PC_F")) { return TEXT("wap_DMG_destroy_PC_F"); }
+	if (EventName == TEXT("Dmg_Destroy_Air"))
+	{
+		return (SectionName == TEXT("Air")) ? TEXT("wap_DMG_destroy_F_air") : TEXT("wap_DMG_destroy_F");
+	}
+	if (EventName == TEXT("Dmg_EMP"))
+	{
+		if (SectionName == TEXT("End"))  { return TEXT("wap_DMG_EMP_ed"); }
+		if (SectionName == TEXT("Loop")) { return TEXT("wap_DMG_EMP_lp"); }
+		return TEXT("wap_DMG_EMP_st");
+	}
+	if (EventName == TEXT("Dmg_Tackle_F"))
+	{
+		if (SectionName == TEXT("End"))  { return TEXT("wap_DMG_tackle_F_ed"); }
+		if (SectionName == TEXT("Loop")) { return TEXT("wap_DMG_tackle_F_lp"); }
+		return TEXT("wap_DMG_tackle_F_st");
+	}
+	if (EventName == TEXT("Dmg_Tackle_B"))
+	{
+		if (SectionName == TEXT("End"))  { return TEXT("wap_DMG_tackle_B_ed"); }
+		if (SectionName == TEXT("Loop")) { return TEXT("wap_DMG_tackle_B_lp"); }
+		return TEXT("wap_DMG_tackle_B_st");
+	}
+	return NAME_None;
+}
+
+bool UWanzerAnimInstance::TriggerDamageReaction(EWanzerDamageReaction Reaction, float PlayRate)
+{
+	const FName MontageKey = SelectDamageMontageName(Reaction);
+	if (MontageKey.IsNone())
+	{
+		return false;
+	}
+
+	const float SafePlayRate = FMath::Clamp(PlayRate, 0.25f, 2.5f);
+
+	// Headshot flinch layers cleanly onto UpperBody (J_pelvis_001) so Zenith can flinch mid-stride without stopping locomotion
+	if (Reaction == EWanzerDamageReaction::HeadFlinch)
+	{
+		ActiveDamageReaction = Reaction;
+		ActiveDamageClipName = TEXT("wap_DMG_S_head");
+		ActiveUpperBodyClipName = TEXT("wap_DMG_S_head");
+		const bool bPlayed = TryPlaySlotMontage(MontageKey, SafePlayRate, ActiveUpperBodyMontage, &ActiveUpperBodyEventName);
+		if (bPlayed)
+		{
+			UpperBodySlotBlendWeight = 1.0f;
+			bSnapshotUpperBodyMontagePlaying = true;
+		}
+		return bPlayed || (AnimSet == nullptr);
+	}
+
+	// FullBody hitstun / EMP / part-break / destruction preempts active combat & settles LocomotionSM cleanly to Idle beneath
+	bWantsSitPose = false;
+	bPendingTurnInPlace = false;
+	bStopAnimFinished = true;
+	bWantsDashBrake = false;
+	bInDashPreEnd = false;
+	bHasMoveInput = false;
+	bIsMoving = false;
+	PeakDashSpeedRatio = 0.0f;
+
+	StopActiveCombatMontages(0.08f);
+	if (ActiveEventMontage && Montage_IsPlaying(ActiveEventMontage))
+	{
+		Montage_Stop(0.08f, ActiveEventMontage);
+		ActiveEventMontage = nullptr;
+		ActiveEventName = NAME_None;
+	}
+
+	const bool bIsDestroy =
+		(Reaction == EWanzerDamageReaction::DestroyFront ||
+		 Reaction == EWanzerDamageReaction::DestroyAir ||
+		 Reaction == EWanzerDamageReaction::DestroyCockpit);
+
+	ActiveDamageReaction = Reaction;
+	ActiveDamageClipName = ResolveLogicalClipForDamageEvent(MontageKey, bIsDestroy && Reaction == EWanzerDamageReaction::DestroyAir ? TEXT("Air") : TEXT("Start"));
+	bIsInDamageReaction = true;
+	bIsDestroyedPose = bIsDestroy;
+
+	const bool bPlayed = TryPlaySlotMontage(MontageKey, SafePlayRate, ActiveDamageMontage, &ActiveDamageEventName);
+	if (bPlayed)
+	{
+		bSnapshotFullBodyDamagePlaying = true;
+	}
+	return bPlayed || (AnimSet == nullptr);
+}
+
+void UWanzerAnimInstance::EndEmpStun()
+{
+	if (ActiveDamageMontage && ActiveDamageEventName == TEXT("Dmg_EMP") && Montage_IsPlaying(ActiveDamageMontage))
+	{
+		Montage_JumpToSection(TEXT("End"), ActiveDamageMontage);
+		ActiveDamageClipName = TEXT("wap_DMG_EMP_ed");
+	}
+}
+
+void UWanzerAnimInstance::ClearDamageAndDestroyState(float BlendOutSec)
+{
+	const float SafeBlend = FMath::Max(BlendOutSec, 0.0f);
+	if (ActiveDamageMontage)
+	{
+		if (Montage_IsPlaying(ActiveDamageMontage) || Montage_GetIsStopped(ActiveDamageMontage) == false)
+		{
+			Montage_Stop(SafeBlend, ActiveDamageMontage);
+		}
+		ActiveDamageMontage = nullptr;
+		ActiveDamageEventName = NAME_None;
+	}
+	ActiveDamageReaction = EWanzerDamageReaction::None;
+	ActiveDamageClipName = NAME_None;
+	bIsInDamageReaction = false;
+	bIsDestroyedPose = false;
+	bSnapshotFullBodyDamagePlaying = false;
+
+	SetDamageDefectOverlay(EWanzerDefectType::None, 0.0f);
+}
+
+void UWanzerAnimInstance::SetDamageDefectOverlay(EWanzerDefectType DefectType, float Intensity)
+{
+	if (DefectType == EWanzerDefectType::None)
+	{
+		ActiveDefectType = EWanzerDefectType::None;
+		DesiredDefectIntensity = 0.0f;
+		if (ActiveDefectMontage && Montage_IsPlaying(ActiveDefectMontage))
+		{
+			Montage_Stop(0.20f, ActiveDefectMontage);
+		}
+		ActiveDefectMontage = nullptr;
+		ActiveDefectEventName = NAME_None;
+		bSnapshotDefectMontagePlaying = false;
+		return;
+	}
+
+	DesiredDefectIntensity = FMath::Clamp(Intensity, 0.1f, 1.0f);
+	const FName MontageKey = SelectDefectMontageName(DefectType);
+	if (ActiveDefectType == DefectType && ActiveDefectMontage && Montage_IsPlaying(ActiveDefectMontage))
+	{
+		bSnapshotDefectMontagePlaying = true;
+		return;
+	}
+
+	ActiveDefectType = DefectType;
+	if (TryPlaySlotMontage(MontageKey, 1.0f, ActiveDefectMontage, &ActiveDefectEventName))
+	{
+		bSnapshotDefectMontagePlaying = true;
+	}
+}
+
+void UWanzerAnimInstance::AdvanceDamageLayerState(
+	float DeltaSeconds,
+	bool bInDefectMontagePlaying,
+	bool bInFullBodyDamagePlaying)
+{
+	const float SafeDelta = FMath::Clamp(DeltaSeconds, 0.0f, 0.25f);
+	const bool bWantDefect = (ActiveDefectType != EWanzerDefectType::None) && bInDefectMontagePlaying && !bInFullBodyDamagePlaying && !bIsDestroyedPose;
+	const float TargetAlpha = bWantDefect ? DesiredDefectIntensity : 0.0f;
+	DamageDefectAlpha = FMath::FInterpTo(DamageDefectAlpha, TargetAlpha, SafeDelta, 8.0f);
+	if (FMath::Abs(DamageDefectAlpha - TargetAlpha) < 0.01f)
+	{
+		DamageDefectAlpha = TargetAlpha;
+	}
+}
+
+float UWanzerAnimInstance::GetDamageReactionDurationSec(EWanzerDamageReaction Reaction) const
+{
+	const FName MontageKey = SelectDamageMontageName(Reaction);
+	if (AnimSet && !MontageKey.IsNone())
+	{
+		if (const UAnimMontage* M = AnimSet->FindEventMontage(MontageKey))
+		{
+			return FMath::Max(M->GetPlayLength(), 0.2f);
+		}
+	}
+	switch (Reaction)
+	{
+	case EWanzerDamageReaction::WallFront:
+	case EWanzerDamageReaction::WallBack:       return 2.33f;
+	case EWanzerDamageReaction::KnockbackFront:
+	case EWanzerDamageReaction::KnockbackBack:  return 3.33f;
+	case EWanzerDamageReaction::HeadFlinch:     return 2.00f;
+	case EWanzerDamageReaction::TackleFront:    return 6.60f;
+	case EWanzerDamageReaction::TackleBack:     return 6.27f;
+	case EWanzerDamageReaction::EMP:            return 2.66f;
+	case EWanzerDamageReaction::BreakLeftArm:
+	case EWanzerDamageReaction::BreakRightArm:
+	case EWanzerDamageReaction::BreakLegs:      return 4.67f;
+	case EWanzerDamageReaction::DestroyFront:
+	case EWanzerDamageReaction::DestroyAir:
+	case EWanzerDamageReaction::DestroyCockpit: return 4.20f;
+	default:                                    return 0.0f;
+	}
+}
+
+float UWanzerAnimInstance::EvaluateDamageRootForwardCm(EWanzerDamageReaction Reaction, float MontageTimeSec) const
+{
+	const FName MontageKey = SelectDamageMontageName(Reaction);
+	if (AnimSet && !MontageKey.IsNone())
+	{
+		if (const UAnimMontage* M = AnimSet->FindEventMontage(MontageKey))
+		{
+			const float PlayLen = FMath::Max(M->GetPlayLength(), 0.1f);
+			const float ClampedT = FMath::Clamp(MontageTimeSec, 0.0f, PlayLen);
+			const float EndFwd = M->EvaluateCurveData(TEXT("RootDmgFwd"), FAnimExtractContext(static_cast<double>(PlayLen), false));
+			if (FMath::Abs(EndFwd) > 1.0f)
+			{
+				return M->EvaluateCurveData(TEXT("RootDmgFwd"), FAnimExtractContext(static_cast<double>(ClampedT), false));
+			}
+		}
+	}
+
+	// Analytical smooth fallback if montage curve is unavailable
+	if (Reaction == EWanzerDamageReaction::KnockbackFront || Reaction == EWanzerDamageReaction::KnockbackBack)
+	{
+		const float Sign = (Reaction == EWanzerDamageReaction::KnockbackFront) ? 1.0f : -1.0f;
+		const float U = FMath::Clamp(MontageTimeSec / 1.2f, 0.0f, 1.0f);
+		return Sign * 215.0f * (U * U * (3.0f - 2.0f * U));
+	}
+	if (Reaction == EWanzerDamageReaction::TackleFront || Reaction == EWanzerDamageReaction::TackleBack)
+	{
+		const float Sign = (Reaction == EWanzerDamageReaction::TackleBack) ? 1.0f : -1.0f;
+		const float U = FMath::Clamp(MontageTimeSec / 2.6f, 0.0f, 1.0f);
+		return Sign * 520.0f * (U * U * (3.0f - 2.0f * U));
+	}
+	return 0.0f;
+}
+
+bool UWanzerAnimInstance::IsPlayingFullBodyDamageMontage() const
+{
+	if (bIsDestroyedPose)
+	{
+		return true;
+	}
+	return ActiveDamageMontage != nullptr && Montage_IsPlaying(ActiveDamageMontage);
 }
 
 bool UWanzerAnimInstance::TryPlaySlotMontage(
@@ -1510,6 +1801,52 @@ void UWanzerAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		ActiveRecoilMontage = nullptr;
 	}
 
+	// Sync FullBody damage / EMP / Destroy montage telemetry
+	bSnapshotFullBodyDamagePlaying = false;
+	if (ActiveDamageMontage)
+	{
+		const bool bStillPlaying = Montage_IsPlaying(ActiveDamageMontage);
+		if (bStillPlaying || bIsDestroyedPose)
+		{
+			bSnapshotFullBodyDamagePlaying = true;
+			bIsInDamageReaction = true;
+			if (bStillPlaying)
+			{
+				const FName CurSec = Montage_GetCurrentSection(ActiveDamageMontage);
+				const FName LogicalClip = ResolveLogicalClipForDamageEvent(ActiveDamageEventName, CurSec);
+				if (!LogicalClip.IsNone())
+				{
+					ActiveDamageClipName = LogicalClip;
+				}
+			}
+		}
+		else
+		{
+			ActiveDamageMontage = nullptr;
+			ActiveDamageEventName = NAME_None;
+			if (ActiveDamageReaction != EWanzerDamageReaction::HeadFlinch)
+			{
+				ActiveDamageReaction = EWanzerDamageReaction::None;
+				ActiveDamageClipName = NAME_None;
+			}
+			bIsInDamageReaction = false;
+		}
+	}
+	else if (ActiveDamageReaction == EWanzerDamageReaction::HeadFlinch && !bSnapshotUpperBodyMontagePlaying)
+	{
+		ActiveDamageReaction = EWanzerDamageReaction::None;
+		ActiveDamageClipName = NAME_None;
+	}
+
+	// Sync persistent DefectAdditive overlay montage telemetry
+	bSnapshotDefectMontagePlaying = (ActiveDefectMontage != nullptr && Montage_IsPlaying(ActiveDefectMontage));
+	if (!bSnapshotDefectMontagePlaying && ActiveDefectType != EWanzerDefectType::None && !bIsDestroyedPose)
+	{
+		// Keep looping battle-damage defect active until part is repaired
+		const FName MontageKey = SelectDefectMontageName(ActiveDefectType);
+		bSnapshotDefectMontagePlaying = TryPlaySlotMontage(MontageKey, 1.0f, ActiveDefectMontage, &ActiveDefectEventName);
+	}
+
 	const FVector Velocity = OwnerPawn->GetVelocity();
 	SnapshotGroundSpeedCmPerSec = Velocity.Size2D();
 	SnapshotLocalMoveDirDeg = ComputeLocalMoveDirectionDeg(
@@ -1608,4 +1945,9 @@ void UWanzerAnimInstance::NativeThreadSafeUpdateAnimation(float DeltaSeconds)
 		bSnapshotUpperBodyMontagePlaying,
 		bSnapshotRecoilMontagePlaying,
 		bSnapshotLeftArmMontagePlaying);
+
+	AdvanceDamageLayerState(
+		DeltaSeconds,
+		bSnapshotDefectMontagePlaying,
+		bSnapshotFullBodyDamagePlaying);
 }

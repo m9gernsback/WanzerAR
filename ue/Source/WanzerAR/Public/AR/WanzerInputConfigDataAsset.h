@@ -108,6 +108,19 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Combat")
 	TObjectPtr<UInputAction> IA_ToggleAimCursor;
 
+	// --- M3 Physics Interaction, Hitstun, EMP & Part-Damage Actions ---
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Damage")
+	TObjectPtr<UInputAction> IA_TriggerHitstun;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Damage")
+	TObjectPtr<UInputAction> IA_TriggerEMP;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Damage")
+	TObjectPtr<UInputAction> IA_BreakNextPart;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Damage")
+	TObjectPtr<UInputAction> IA_RepairMech;
+
 	// --- AR Sandbox & Debug Actions ---
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|ARDebug")
 	TObjectPtr<UInputAction> IA_ToggleVideoReplay;

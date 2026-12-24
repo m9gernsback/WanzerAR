@@ -547,6 +547,19 @@ void UWanzerSkillController::TickActiveDirective(float DeltaTime)
 		return;
 	}
 
+	// Immediately notify Brain when real-world obstacle collision, EMP stun, or heavy hitstun interrupts execution
+	if (Wanzer->IsControlLockedByDamage())
+	{
+		const EWanzerFailureCode Code = Wanzer->WasLastDamageWallSlam()
+			? EWanzerFailureCode::PhysicsStuck
+			: EWanzerFailureCode::Interrupted;
+		const FString Reason = Wanzer->WasLastDamageWallSlam()
+			? TEXT("Dash/Evade collided with real-world obstacle (wall slam hitstun)")
+			: (Wanzer->IsDestroyed() ? TEXT("Mech destroyed") : TEXT("Interrupted by hitstun / EMP paralysis"));
+		FinishActiveDirective(EWanzerSkillStatus::Failed, Code, Reason);
+		return;
+	}
+
 	ActiveElapsedSec += DeltaTime;
 	if (ActiveElapsedSec > FMath::Max(ActiveDirective.TimeoutSec, 1.0f))
 	{

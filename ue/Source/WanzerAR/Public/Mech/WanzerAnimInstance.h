@@ -69,6 +69,36 @@ enum class EWanzerCoverSide : uint8
 	Right
 };
 
+UENUM(BlueprintType)
+enum class EWanzerDamageReaction : uint8
+{
+	None,
+	WallFront,
+	WallBack,
+	KnockbackFront,
+	KnockbackBack,
+	HeadFlinch,
+	TackleFront,
+	TackleBack,
+	EMP,
+	BreakLeftArm,
+	BreakRightArm,
+	BreakLegs,
+	DestroyFront,
+	DestroyAir,
+	DestroyCockpit
+};
+
+UENUM(BlueprintType)
+enum class EWanzerDefectType : uint8
+{
+	None,
+	Body,
+	LeftArm,
+	RightArm,
+	Legs
+};
+
 /**
  * Zenith HW2 (wap002) AnimInstance driving the compact Lyra-style UE 5.9 AnimStateMachine
  * + Global Inertialization pipeline across all 40 M2 Locomotion clips:
@@ -291,6 +321,56 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
 	bool IsPlayingCombatMontage() const;
 
+	// --- M3 AR Physics Interaction, Hitstun, EMP, Part-Break, Battle-Damage Defect & Destruction ---
+
+	/** Select canonical EventMontage key for a physics impact / damage reaction. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage")
+	static FName SelectDamageMontageName(EWanzerDamageReaction Reaction);
+
+	/** Select canonical looping DefectAdditive montage key for a persistent battle-damage state. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage")
+	static FName SelectDefectMontageName(EWanzerDefectType Defect);
+
+	/** Trigger a physics collision / hitstun / EMP / part-break / destruction montage. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Damage")
+	bool TriggerDamageReaction(EWanzerDamageReaction Reaction, float PlayRate = 1.0f);
+
+	/** Transition an active looping EMP stun (wap_DMG_EMP_lp) cleanly into its reboot recovery (wap_DMG_EMP_ed). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Damage")
+	void EndEmpStun();
+
+	/** Clear active damage / destroyed wreck pose and return cleanly to Idle (used by RepairAllParts). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Damage")
+	void ClearDamageAndDestroyState(float BlendOutSec = 0.20f);
+
+	/** Activate or clear a persistent MeshSpace Additive battle-damage defect overlay (DefectAdditive slot). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Damage")
+	void SetDamageDefectOverlay(EWanzerDefectType DefectType, float Intensity = 0.80f);
+
+	/** Thread-safe update of DamageDefectAlpha (suppressed while FullBody damage/destroy montages play). */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Damage")
+	void AdvanceDamageLayerState(float DeltaSeconds, bool bInDefectMontagePlaying, bool bInFullBodyDamagePlaying);
+
+	/** Total montage duration (seconds) for a damage reaction. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage", meta = (BlueprintThreadSafe))
+	float GetDamageReactionDurationSec(EWanzerDamageReaction Reaction) const;
+
+	/** Evaluate baked "RootDmgFwd" displacement curve (1:1 native cm, +Fwd/-Back) for Knockback / Tackle slide. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage", meta = (BlueprintThreadSafe))
+	float EvaluateDamageRootForwardCm(EWanzerDamageReaction Reaction, float MontageTimeSec) const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage")
+	bool IsPlayingFullBodyDamageMontage() const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage")
+	EWanzerDamageReaction GetActiveDamageReaction() const { return ActiveDamageReaction; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage")
+	FName GetActiveDamageClipName() const { return ActiveDamageClipName; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Damage")
+	EWanzerDefectType GetActiveDefectType() const { return ActiveDefectType; }
+
 	/** Returns the logical clip name currently active (useful for HUD diagnostics & L1 unit tests). */
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Animation")
 	FName GetActiveClipName() const { return ActiveClipName; }
@@ -492,6 +572,25 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Combat")
 	FName ActiveLeftArmClipName = NAME_None;
 
+	/** Alpha driving ApplyMeshSpaceAdditive on the DefectAdditive slot (persistent battle-damage spasm/limp). */
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Damage")
+	float DamageDefectAlpha = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Damage")
+	EWanzerDamageReaction ActiveDamageReaction = EWanzerDamageReaction::None;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Damage")
+	FName ActiveDamageClipName = NAME_None;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Damage")
+	EWanzerDefectType ActiveDefectType = EWanzerDefectType::None;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Damage")
+	bool bIsInDamageReaction = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "WanzerAR|Damage")
+	bool bIsDestroyedPose = false;
+
 protected:
 	UAnimSequence* ResolveClipByName(FName ClipName) const;
 	float GetClipDurationSec(FName ClipName, float FallbackSec = 1.0f) const;
@@ -555,6 +654,20 @@ protected:
 	UPROPERTY(Transient)
 	TObjectPtr<UAnimMontage> ActiveCoverMontage;
 
+	// M3 Physics Interaction, Hitstun, EMP, Battle-Damage Defect & Destruction state
+	bool bSnapshotDefectMontagePlaying = false;
+	bool bSnapshotFullBodyDamagePlaying = false;
+	float DesiredDefectIntensity = 0.80f;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> ActiveDamageMontage;
+	FName ActiveDamageEventName = NAME_None;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> ActiveDefectMontage;
+	FName ActiveDefectEventName = NAME_None;
+
 	bool TryPlaySlotMontage(FName EventName, float PlayRate, TObjectPtr<UAnimMontage>& OutSlotRef, FName* OutEventName = nullptr);
 	static FName ResolveLogicalClipForCombatEvent(FName EventName, FName SectionName);
+	static FName ResolveLogicalClipForDamageEvent(FName EventName, FName SectionName);
 };

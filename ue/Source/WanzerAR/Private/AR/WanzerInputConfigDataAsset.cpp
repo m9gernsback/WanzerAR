@@ -27,6 +27,10 @@ bool UWanzerInputConfigDataAsset::IsComplete() const
 		&& IA_Defend != nullptr
 		&& IA_ToggleCover != nullptr
 		&& IA_ToggleAimCursor != nullptr
+		&& IA_TriggerHitstun != nullptr
+		&& IA_TriggerEMP != nullptr
+		&& IA_BreakNextPart != nullptr
+		&& IA_RepairMech != nullptr
 		&& IA_ToggleVideoReplay != nullptr
 		&& IA_StartWebcam != nullptr
 		&& IA_ToggleOcclusion != nullptr

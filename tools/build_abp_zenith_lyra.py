@@ -72,7 +72,13 @@ LYRA_DSL = r"""(animgraph `AnimGraph`
     :`Base` AimRailgun
     :`Additive` RecoilSlot
     :`Alpha` (`self.AdditiveRecoilAlpha`)))
-  (bind FullSlot (`Slot` :`Source` ApplyRecoil :`SlotName` FullBody))
+  (bind DefectRef (`IdentityPose`))
+  (bind DefectSlot (`Slot` :`Source` DefectRef :`SlotName` DefectAdditive))
+  (bind ApplyDefect (`ApplyMeshSpaceAdditive`
+    :`Base` ApplyRecoil
+    :`Additive` DefectSlot
+    :`Alpha` (`self.DamageDefectAlpha`)))
+  (bind FullSlot (`Slot` :`Source` ApplyDefect :`SlotName` FullBody))
   (bind Inert (`Inertialization` :`Source` FullSlot))
   (bind Root_0 (`Root` :`Result` Inert)))
 

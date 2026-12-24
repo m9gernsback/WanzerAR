@@ -135,6 +135,42 @@ M3_COMBAT_CLIPS = [
     "wap_DEF_hand_ed",
 ]
 
+# All 24 M3 AR Physics Interaction, Hitstun, EMP, Part-Break, Battle-Damage Defect & Destruction AnimSequences
+# (40 M2 Loco + 46 M3 Combat + 24 M3 Damage = 110 / 110 native Zenith HW2 clips!)
+M3_DAMAGE_CLIPS = [
+    # Dynamic Obstacle / Wall Collision (2)
+    "wap_DMG_wall_F",
+    "wap_DMG_wall_B",
+    # Light Knockback & Headshot Flinch (3)
+    "wap_DMG_knockback_small_F",
+    "wap_DMG_knockback_small_B",
+    "wap_DMG_S_head",
+    # Heavy Tackle Impact Chains (6)
+    "wap_DMG_tackle_F_st",
+    "wap_DMG_tackle_F_lp",
+    "wap_DMG_tackle_F_ed",
+    "wap_DMG_tackle_B_st",
+    "wap_DMG_tackle_B_lp",
+    "wap_DMG_tackle_B_ed",
+    # EMP Paralysis Chain (3)
+    "wap_DMG_EMP_st",
+    "wap_DMG_EMP_lp",
+    "wap_DMG_EMP_ed",
+    # Part Break Flinches (3)
+    "wap_DMG_break_hand_L",
+    "wap_DMG_break_hand_R",
+    "wap_DMG_break_leg",
+    # Battle-Damage Defect States (4)
+    "wap_DMG_defect_body",
+    "wap_DMG_defect_hand_L",
+    "wap_DMG_defect_hand_R",
+    "wap_DMG_defect_leg",
+    # Destruction / Wreckage (3)
+    "wap_DMG_destroy_F",
+    "wap_DMG_destroy_F_air",
+    "wap_DMG_destroy_PC_F",
+]
+
 # Calibrated 1:1 scale stopping distances (cm) matching AWanzerCharacter braking kinematics
 # (Dash V0=511.5 cm/s, B=520 cm/s^2, BrakingFriction=1.6 -> exact stopping distance = 127.7 cm)
 STOP_DISTANCE_CURVE_CM = {
@@ -394,6 +430,7 @@ def create_or_update_montage(
     loop_section_index: int = -1,
     use_inertialization: bool = True,
     seq_override_dir: str = "",
+    auto_blend_out: bool = True,
 ) -> unreal.AnimMontage:
     asset_path = f"{OUT_DIR}/{asset_name}"
     src_dir = seq_override_dir if seq_override_dir else ANIM_DIR
@@ -426,6 +463,7 @@ def create_or_update_montage(
             blend_in,
             blend_out,
             use_inertialization,
+            auto_blend_out,
         )
     else:
         ok = unreal.WanzerAnimSetDataAsset.configure_chained_montage(
@@ -435,6 +473,7 @@ def create_or_update_montage(
             [unreal.Name(s) for s in section_names],
             blend_in,
             blend_out,
+            auto_blend_out,
         )
     if not ok:
         raise RuntimeError(f"ConfigureMontage failed for {asset_name}")
@@ -1042,6 +1081,212 @@ def build_m3_combat_montages(skeleton: unreal.Skeleton) -> dict:
     return m
 
 
+def _load_hlk_damage_root_curves() -> dict:
+    """Extract exact 1:1 HLK forward root displacement (cm, UE +X = Fwd) for Knockback_small_F / B."""
+    out = {}
+    json_path = next((p for p in HLK_ANIM_JSON_CANDIDATES if os.path.exists(p)), None)
+    if not json_path:
+        return out
+    try:
+        with open(json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        fps = float(data.get("fps", 30.0))
+        for cl in data.get("clips", []):
+            cname = cl.get("name", "")
+            if cname not in ("DMG_knockback_small_F", "DMG_knockback_small_B"):
+                continue
+            rtr = next((tr for tr in cl.get("tracks", []) if tr.get("bone") == 0), None)
+            if not rtr or not rtr.get("keys"):
+                continue
+            z0 = float(rtr["keys"][0][7])
+            times = [float(k[0]) / fps for k in rtr["keys"]]
+            fwds = [(float(k[7]) - z0) * 100.0 for k in rtr["keys"]]
+            out[f"wap_{cname}"] = (times, fwds)
+    except Exception as exc:
+        unreal.log_warning(f"[M3] Could not read HLK Damage root curves from {json_path}: {exc}")
+    return out
+
+
+def build_m3_damage_montages(skeleton: unreal.Skeleton) -> dict:
+    """Build all 18 M3 Physics Impact, Hitstun, EMP, Part-Break, Battle-Damage Defect & Destruction Montages
+    covering 100% of the 24 native wap_DMG_* AnimSequences.
+    """
+    add_dir = f"{OUT_DIR}/Additive"
+    ensure_dir(add_dir)
+
+    lower_body_mask = [
+        unreal.Name("J_hip_400"),
+        unreal.Name("J_hip_parts01_410"),
+        unreal.Name("J_hip_parts02_430"),
+        unreal.Name("J_hip_parts04_440"),
+        unreal.Name("J_hip_parts03_420"),
+        unreal.Name("J_hip_parts02_450"),
+        unreal.Name("J_hip_parts04_460"),
+    ]
+    left_arm_mask = [unreal.Name("J_L_shoulder_300")]
+    right_arm_mask = [unreal.Name("J_R_shoulder_200")]
+
+    # Non-destructive MeshSpace Additive battle-damage defect overlays (neutral frame 0 = wait_lp):
+    # - Body defect: upper torso & head twitch/slouch (legs untouched)
+    # - HandL defect: left arm & torso malfunction (right weapon arm & legs untouched)
+    # - HandR defect: right arm & torso malfunction (left shield arm & legs untouched)
+    # - Leg defect: crippled limp buckle (jointroot_000 pinned via neutral ref, upper torso subtle stumble)
+    defect_specs = [
+        ("ADD_wap_DMG_defect_body",   "wap_DMG_defect_body",   lower_body_mask),
+        ("ADD_wap_DMG_defect_hand_L", "wap_DMG_defect_hand_L", right_arm_mask + lower_body_mask),
+        ("ADD_wap_DMG_defect_hand_R", "wap_DMG_defect_hand_R", left_arm_mask + lower_body_mask),
+        ("ADD_wap_DMG_defect_leg",    "wap_DMG_defect_leg",    [unreal.Name("jointroot_000")]),
+    ]
+    for add_name, src_name, excl_roots in defect_specs:
+        src_seq = unreal.load_asset(f"{ANIM_DIR}/{src_name}")
+        if src_seq is None:
+            raise RuntimeError(f"Missing defect source: {src_name}")
+        add_seq = unreal.WanzerAnimSetDataAsset.create_additive_recoil_sequence(
+            add_dir, add_name, skeleton, src_seq, 0, excl_roots
+        )
+        if add_seq is None:
+            raise RuntimeError(f"Failed to create additive defect {add_name}")
+        unreal.EditorAssetLibrary.save_loaded_asset(add_seq, only_if_is_dirty=False)
+
+    hlk_dmg_curves = _load_hlk_damage_root_curves()
+    m = {}
+
+    # 1) Wall / Dynamic Obstacle Collision (FullBody Inertialized)
+    m["Dmg_Wall_F"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Dmg_Wall_F", ["wap_DMG_wall_F"], ["Impact"], 0.08, 0.20, slot_name="FullBody",
+    )
+    m["Dmg_Wall_B"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Dmg_Wall_B", ["wap_DMG_wall_B"], ["Impact"], 0.08, 0.20, slot_name="FullBody",
+    )
+
+    # 2) Light Knockback (FullBody + exact baked HLK RootDmgFwd curve) & Headshot Flinch (UpperBody)
+    for key, asset_name, clip_name, fallback_end in (
+        ("Dmg_Knockback_F", "AM_Zenith_Dmg_Knockback_F", "wap_DMG_knockback_small_F", +217.6),
+        ("Dmg_Knockback_B", "AM_Zenith_Dmg_Knockback_B", "wap_DMG_knockback_small_B", -215.2),
+    ):
+        montage = create_or_update_montage(
+            skeleton, asset_name, [clip_name], ["Knockback"], 0.08, 0.22, slot_name="FullBody",
+        )
+        m_len = max(unreal.AnimationLibrary.get_sequence_length(montage), 0.1)
+        if clip_name in hlk_dmg_curves:
+            times, fwds = hlk_dmg_curves[clip_name]
+            times = [min(t, m_len) for t in times]
+        else:
+            times = [m_len * (i / 20.0) for i in range(21)]
+            fwds = [fallback_end * (3 * (min(t / 1.5, 1.0) ** 2) - 2 * (min(t / 1.5, 1.0) ** 3)) for t in times]
+        unreal.WanzerAnimSetDataAsset.bake_float_curve(montage, unreal.Name("RootDmgFwd"), times, fwds)
+        unreal.EditorAssetLibrary.save_asset(f"{OUT_DIR}/{asset_name}", only_if_is_dirty=False)
+        m[key] = montage
+
+    m["Dmg_Head"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Dmg_Head", ["wap_DMG_S_head"], ["Flinch"], 0.08, 0.18, slot_name="UpperBody",
+    )
+
+    # 3) Heavy Tackle Impact Chains (Start -> Loop -> End, C1 smooth H-capped RootDmgFwd slide ~0.56 H = 520 cm)
+    for key, asset_name, clips, sign in (
+        ("Dmg_Tackle_F", "AM_Zenith_Dmg_Tackle_F", ["wap_DMG_tackle_F_st", "wap_DMG_tackle_F_lp", "wap_DMG_tackle_F_ed"], -1.0),
+        ("Dmg_Tackle_B", "AM_Zenith_Dmg_Tackle_B", ["wap_DMG_tackle_B_st", "wap_DMG_tackle_B_lp", "wap_DMG_tackle_B_ed"], +1.0),
+    ):
+        montage = create_or_update_montage(
+            skeleton, asset_name, clips, ["Start", "Loop", "End"], 0.08, 0.25, slot_name="FullBody",
+        )
+        m_len = max(unreal.AnimationLibrary.get_sequence_length(montage), 1.0)
+        slide_end_t = min(2.8, m_len * 0.55)
+        times = []
+        fwds = []
+        for i in range(25):
+            t = slide_end_t * (i / 24.0)
+            u = i / 24.0
+            # Fast impact impulse decelerating smoothly into floor brace
+            d = sign * 520.0 * (1.0 - (1.0 - u) ** 2.4)
+            times.append(t)
+            fwds.append(d)
+        if slide_end_t < m_len:
+            times.append(m_len)
+            fwds.append(sign * 520.0)
+        unreal.WanzerAnimSetDataAsset.bake_float_curve(montage, unreal.Name("RootDmgFwd"), times, fwds)
+        unreal.EditorAssetLibrary.save_asset(f"{OUT_DIR}/{asset_name}", only_if_is_dirty=False)
+        m[key] = montage
+
+    # 4) Timed EMP Paralysis Chain (Start -> looping Loop -> End reboot)
+    m["Dmg_EMP"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Dmg_EMP",
+        ["wap_DMG_EMP_st", "wap_DMG_EMP_lp", "wap_DMG_EMP_ed"], ["Start", "Loop", "End"],
+        0.10, 0.22, slot_name="FullBody", loop_section_index=1,
+    )
+
+    # 5) Part Break Flinches (FullBody)
+    m["Dmg_Break_HandL"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Dmg_Break_HandL", ["wap_DMG_break_hand_L"], ["Break"], 0.10, 0.24, slot_name="FullBody",
+    )
+    m["Dmg_Break_HandR"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Dmg_Break_HandR", ["wap_DMG_break_hand_R"], ["Break"], 0.10, 0.24, slot_name="FullBody",
+    )
+    m["Dmg_Break_Leg"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Dmg_Break_Leg", ["wap_DMG_break_leg"], ["Break"], 0.10, 0.24, slot_name="FullBody",
+    )
+
+    # 6) Persistent Battle-Damage Defect Additive Looping Overlays (Slot: DefectAdditive, Standard blend mode)
+    for key, asset_name, add_clip in (
+        ("Defect_Body",  "AM_Zenith_Defect_Body",  "ADD_wap_DMG_defect_body"),
+        ("Defect_HandL", "AM_Zenith_Defect_HandL", "ADD_wap_DMG_defect_hand_L"),
+        ("Defect_HandR", "AM_Zenith_Defect_HandR", "ADD_wap_DMG_defect_hand_R"),
+        ("Defect_Leg",   "AM_Zenith_Defect_Leg",   "ADD_wap_DMG_defect_leg"),
+    ):
+        m[key] = create_or_update_montage(
+            skeleton, asset_name, [add_clip], ["Loop"],
+            0.18, 0.22, slot_name="DefectAdditive", loop_section_index=0,
+            use_inertialization=False, seq_override_dir=add_dir,
+        )
+
+    # 7) Destruction / Wreckage Montages (FullBody, auto_blend_out=False so Zenith remains collapsed until repaired)
+    m["Dmg_Destroy_F"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Dmg_Destroy_F", ["wap_DMG_destroy_F"], ["Destroy"],
+        0.10, 0.0, slot_name="FullBody", auto_blend_out=False,
+    )
+    m["Dmg_Destroy_PC_F"] = create_or_update_montage(
+        skeleton, "AM_Zenith_Dmg_Destroy_PC_F", ["wap_DMG_destroy_PC_F"], ["Destroy"],
+        0.10, 0.0, slot_name="FullBody", auto_blend_out=False,
+    )
+
+    # Airborne destruction references wap_DMG_destroy_F_air (0.20s stall) followed by wap_DMG_destroy_F ground collapse
+    air_asset_name = "AM_Zenith_Dmg_Destroy_Air"
+    air_path = f"{OUT_DIR}/{air_asset_name}"
+    seq_air = unreal.load_asset(f"{ANIM_DIR}/wap_DMG_destroy_F_air")
+    seq_ground = unreal.load_asset(f"{ANIM_DIR}/wap_DMG_destroy_F")
+    if seq_air is None or seq_ground is None:
+        raise RuntimeError("Missing wap_DMG_destroy_F_air or wap_DMG_destroy_F")
+    if unreal.EditorAssetLibrary.does_asset_exist(air_path):
+        air_montage = unreal.load_asset(air_path)
+    else:
+        factory = unreal.AnimMontageFactory()
+        factory.set_editor_property("target_skeleton", skeleton)
+        factory.set_editor_property("source_animation", seq_air)
+        air_montage = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+            air_asset_name, OUT_DIR, unreal.AnimMontage, factory
+        )
+    ground_len = max(unreal.AnimationLibrary.get_sequence_length(seq_ground), 0.5)
+    ok_air = unreal.WanzerAnimSetDataAsset.configure_trimmed_montage(
+        air_montage,
+        unreal.Name("FullBody"),
+        [seq_air, seq_ground],
+        [0.0, 0.0],
+        [0.20, ground_len],
+        [unreal.Name("Air"), unreal.Name("Ground")],
+        0.08,
+        0.0,
+    )
+    if not ok_air:
+        raise RuntimeError("ConfigureTrimmedMontage failed for AM_Zenith_Dmg_Destroy_Air")
+    air_montage.set_editor_property("enable_auto_blend_out", False)
+    air_montage.modify()
+    unreal.EditorAssetLibrary.save_asset(air_path, only_if_is_dirty=False)
+    m["Dmg_Destroy_Air"] = air_montage
+
+    unreal.log(f"[M3] Built {len(m)} Damage/EMP/Part-Break/Defect/Destruction Montages (24/24 wap_DMG_* covered)")
+    return m
+
+
 def build_scorch_decal_material() -> None:
     """Create lightweight Mobile-compatible Deferred Decal material /Game/Materials/M_Wanzer_ScorchDecal."""
     mat_dir = "/Game/Materials"
@@ -1162,11 +1407,23 @@ def build_anim_set_data_asset(
     if missing_combat:
         raise RuntimeError(f"Missing {len(missing_combat)} M3 Combat AnimSequences: {missing_combat}")
 
+    damage_map = {}
+    missing_damage = []
+    for clip_name in M3_DAMAGE_CLIPS:
+        seq = unreal.load_asset(f"{ANIM_DIR}/{clip_name}")
+        if seq is None:
+            missing_damage.append(clip_name)
+        else:
+            damage_map[unreal.Name(clip_name)] = seq
+    if missing_damage:
+        raise RuntimeError(f"Missing {len(missing_damage)} M3 Damage AnimSequences: {missing_damage}")
+
     montage_map = {unreal.Name(k): v for k, v in montages.items()}
 
     da.set_editor_property("mech_id", unreal.Name("wap002"))
     da.set_editor_property("locomotion_clips", clip_map)
     da.set_editor_property("combat_clips", combat_map)
+    da.set_editor_property("damage_clips", damage_map)
     da.set_editor_property("dash_swing_blend_space", dash_bs)
     da.set_editor_property("walk_turn_left_blend_space", turn_l_bs)
     da.set_editor_property("walk_turn_right_blend_space", turn_r_bs)
@@ -1181,8 +1438,8 @@ def build_anim_set_data_asset(
     da.modify()
     unreal.EditorAssetLibrary.save_asset(asset_path, only_if_is_dirty=False)
     unreal.log(
-        f"[M2+M3] Built DA_Zenith_AnimSet: {len(clip_map)} loco clips, {len(combat_map)} combat clips, "
-        f"2 WalkCycles, 2 DashStopComposites, 3 BlendSpaces, 3 AimOffsets, {len(montage_map)} EventMontages"
+        f"[M2+M3] Built DA_Zenith_AnimSet: {len(clip_map)} loco + {len(combat_map)} combat + {len(damage_map)} damage = "
+        f"{len(clip_map) + len(combat_map) + len(damage_map)}/110 clips, 3 AimOffsets, {len(montage_map)} EventMontages"
     )
     return da
 
@@ -1231,6 +1488,7 @@ def main() -> None:
     ao_hand, ao_both, ao_rail = build_m3_aim_offsets(skeleton)
     montages = build_event_montages(skeleton)
     montages.update(build_m3_combat_montages(skeleton))
+    montages.update(build_m3_damage_montages(skeleton))
     unreal.EditorAssetLibrary.save_asset(SKELETON_PATH, only_if_is_dirty=False)
     build_scorch_decal_material()
     anim_set = build_anim_set_data_asset(
@@ -1238,7 +1496,7 @@ def main() -> None:
         ao_hand, ao_both, ao_rail, montages
     )
     build_and_bind_anim_blueprint(skeleton, anim_set)
-    unreal.log("[M2+M3] Animation asset setup complete (40 Loco + 46 Combat clips, 3 AimOffsets, 35 Montages, ScorchDecal, DA_Zenith_AnimSet).")
+    unreal.log("[M2+M3] Animation asset setup complete (40 Loco + 46 Combat + 24 Damage = 110/110 clips, 3 AimOffsets, 53 Montages, ScorchDecal, DA_Zenith_AnimSet).")
 
 
 if __name__ == "__main__":

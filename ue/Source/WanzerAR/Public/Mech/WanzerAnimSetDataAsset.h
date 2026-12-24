@@ -94,6 +94,10 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet|Combat")
 	TMap<FName, TObjectPtr<UAnimSequence>> CombatClips;
 
+	/** M3 physics impact, hitstun, EMP, part-break, battle-damage defect, and destruction native clips (24 wap_DMG_* clips). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet|Damage")
+	TMap<FName, TObjectPtr<UAnimSequence>> DamageClips;
+
 	/** 1D BlendSpace blending diagonal/drift Dash (-45 deg Left <-> 0 Center <-> +45 deg Right). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|AnimSet")
 	TObjectPtr<UBlendSpace> DashSwingBlendSpace;
@@ -167,6 +171,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet|Combat")
 	UAnimSequence* FindCombatClip(FName ClipName) const;
 
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet|Damage")
+	UAnimSequence* FindDamageClip(FName ClipName) const;
+
 	/** Resolve a persistent EventMontage (loads on demand if async pre-stream has not finished yet). */
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet")
 	UAnimMontage* FindEventMontage(FName EventName) const;
@@ -176,6 +183,9 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet|Combat")
 	int32 GetCombatClipCount() const { return CombatClips.Num(); }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet|Damage")
+	int32 GetDamageClipCount() const { return DamageClips.Num(); }
 
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|AnimSet")
 	int32 GetEventMontageCount() const { return EventMontages.Num(); }
@@ -188,9 +198,10 @@ public:
 		const TArray<UAnimSequence*>& Sequences,
 		const TArray<FName>& SectionNames,
 		float BlendInTime = 0.15f,
-		float BlendOutTime = 0.20f);
+		float BlendOutTime = 0.20f,
+		bool bAutoBlendOut = true);
 
-	/** Editor utility to assemble a Start -> Loop(hold) -> End AnimMontage (for Shield Defend, Cover, Shoulder/Railgun ready). */
+	/** Editor utility to assemble a Start -> Loop(hold) -> End AnimMontage (for Shield Defend, Cover, EMP, Defect overlay). */
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|AnimSet")
 	static bool ConfigureLoopingHoldMontage(
 		UAnimMontage* Montage,
@@ -200,7 +211,8 @@ public:
 		int32 LoopSectionIndex = 1,
 		float BlendInTime = 0.12f,
 		float BlendOutTime = 0.16f,
-		bool bUseInertialization = true);
+		bool bUseInertialization = true,
+		bool bAutoBlendOut = true);
 
 	/**
 	 * Editor utility to extract & compose a 1-frame MeshSpace Additive AimOffset pose sequence

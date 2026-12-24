@@ -46,14 +46,14 @@
   - `≤ 0.25 H`：Autostep + Control Rig Foot Placement IK 贴地抬脚（结合 `wap_IDO_ik_foot` 基准）
   - `0.25 H ~ 1.2 H`：自动提取 `LedgeAnchor` 与动态 NavLink → **Motion Warping + Control Rig FBIK 双手抓缘 + 背部 Niagara 喷射跃升 + `wap_IDO_landing` 着陆**
   - `> 1.2 H`：多级跳板路径搜索与超限智能拒答
-- [ ] **战斗分层、原生 AimOffset 与掩体防御（46 段 `AnimSequence`）**：
-  - **上下身 61/70 骨骼分层 + 原生 AimOffset**：基于 `wap_ATK_shot_hand_downup` / `rightleft`、`wap_ATK_bothshot_atk_downup`、`wap_ATK_railgun_downup` 构建 UE AimOffset，实现移动/斜向 Dash 中实时瞄准 3D 目标
+- [x] **战斗分层、原生 AimOffset 与掩体防御（46 段 `AnimSequence`）**：
+  - **上下身 61/70 骨骼分层 + 原生 AimOffset**：基于 `wap_ATK_shot_hand_downup` / `rightleft`、`wap_ATK_bothshot_atk_downup`、`wap_ATK_railgun_downup` 构建 UE 2D 零侧倾 AimOffset，实现移动/斜向 Dash 中实时瞄准 3D 目标
   - **全远程与近战/冲刺近战蒙太奇（37 段，含上述 4 段 AimOffset）**：接入单手速射（`ATK_shot_*`）、肩炮（`ATK_shoulder_*`）、双炮齐射（`ATK_bothshot_*`）、轨炮（`ATK_railgun_*`）以及徒手/打桩机/电击棒的常规与冲刺近战链（`ATK_strike[_pile|_rod][_dash|_hit]_L/R`、`ATK_tackle_ed`）
-  - **掩体与举盾（9 段）**：`take_cover` 障碍背面隐蔽探头与左右滑移（`wap_CVR_move_L/R_st/lp/ed`）及 `defend` 举盾（`wap_DEF_hand_st/lp/ed`）
+  - **掩体与举盾（9 段）**：`take_cover` 障碍背面隐蔽探头与左右滑移（`wap_CVR_move_L/R_st/lp/ed`）及 `defend` 独立左臂举盾（`wap_DEF_hand_st/lp/ed`）
   - **物理级 AR 战斗特效**：武器射线命中真实深度网格法线触发 **Niagara 碰撞火花 + DBuffer 灼痕 Decal + 空间音效**
-- [ ] **AR 现实物理交互与受击反馈系统（24 段 `AnimSequence`）**：
-  - **动态障碍撞击与受击硬直**：冲刺中遇人手/物体突发阻挡触发 `wap_DMG_wall_F/B`；支持轻击退/头部受击（`DMG_knockback_small_F/B`、`DMG_S_head`）、冲撞受击（`DMG_tackle_F/B_st/lp/ed`）与 EMP 瘫痪演出（`DMG_EMP_st/lp/ed`）
-  - **部位破损与战损残缺态**：接入 `DMG_break_hand_L/R` / `break_leg`、`DMG_defect_body/hand_L/hand_R/leg` 叠加层与 `DMG_destroy_F / F_air / PC_F` 击毁演出
+- [x] **AR 现实物理交互与受击反馈系统（24 段 `AnimSequence`）**：
+  - **动态障碍撞击与受击硬直**：冲刺/闪避中遇人手/物体突发阻挡触发 `wap_DMG_wall_F/B` 与弹性反冲；支持轻击退/头部受击（`DMG_knockback_small_F/B` 烘焙 `RootDmgFwd` 零滑步击退、`DMG_S_head` 上半身分层受击）、冲撞受击（`DMG_tackle_F/B_st/lp/ed`）与定时 EMP 瘫痪演出（`DMG_EMP_st/lp/ed`）
+  - **部位破损与战损残缺态**：接入 `DMG_break_hand_L/R` / `break_leg`、独立 `DefectAdditive` 槽位 `DMG_defect_body/hand_L/hand_R/leg` 持久战损叠加层与 `DMG_destroy_F / F_air / PC_F` 击毁倒地保持态（按 `N` 一键维修重置）
 
 **DoD**：全部 110 段 Zenith 原生动画在 `ABP_Zenith_HW2` 状态机与蒙太奇槽位均有清晰调用路径；在真实桌面上用自然语言完成“斜向滑步绕障 → 爬上书堆/收纳盒 → 在物体后掩体探头 → 移动瞄准用肩炮/轨炮或冲刺近战攻击指定目标 → 跳下返回”连续复合演示。
 

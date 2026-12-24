@@ -25,12 +25,25 @@ UAnimSequence* UWanzerAnimSetDataAsset::FindClip(FName ClipName) const
 	{
 		return FoundCombat->Get();
 	}
+	if (const TObjectPtr<UAnimSequence>* FoundDamage = DamageClips.Find(ClipName))
+	{
+		return FoundDamage->Get();
+	}
 	return nullptr;
 }
 
 UAnimSequence* UWanzerAnimSetDataAsset::FindCombatClip(FName ClipName) const
 {
 	if (const TObjectPtr<UAnimSequence>* Found = CombatClips.Find(ClipName))
+	{
+		return Found->Get();
+	}
+	return nullptr;
+}
+
+UAnimSequence* UWanzerAnimSetDataAsset::FindDamageClip(FName ClipName) const
+{
+	if (const TObjectPtr<UAnimSequence>* Found = DamageClips.Find(ClipName))
 	{
 		return Found->Get();
 	}
@@ -59,7 +72,8 @@ bool UWanzerAnimSetDataAsset::ConfigureChainedMontage(
 	const TArray<UAnimSequence*>& Sequences,
 	const TArray<FName>& SectionNames,
 	float BlendInTime,
-	float BlendOutTime)
+	float BlendOutTime,
+	bool bAutoBlendOut)
 {
 #if WITH_EDITOR
 	if (!Montage || Sequences.Num() == 0)
@@ -85,6 +99,12 @@ bool UWanzerAnimSetDataAsset::ConfigureChainedMontage(
 		{
 			Skel->AddSlotGroupName(TEXT("AdditiveGroup"));
 			Skel->SetSlotGroupName(SlotName, TEXT("AdditiveGroup"));
+			Skel->MarkPackageDirty();
+		}
+		else if (SlotName == TEXT("DefectAdditive"))
+		{
+			Skel->AddSlotGroupName(TEXT("DefectAdditiveGroup"));
+			Skel->SetSlotGroupName(SlotName, TEXT("DefectAdditiveGroup"));
 			Skel->MarkPackageDirty();
 		}
 	}
@@ -135,7 +155,7 @@ bool UWanzerAnimSetDataAsset::ConfigureChainedMontage(
 	Montage->BlendOut.SetBlendTime(BlendOutTime);
 	Montage->BlendModeIn = EMontageBlendMode::Inertialization;
 	Montage->BlendModeOut = EMontageBlendMode::Inertialization;
-	Montage->bEnableAutoBlendOut = true;
+	Montage->bEnableAutoBlendOut = bAutoBlendOut;
 	Montage->PostEditChange();
 	Montage->MarkPackageDirty();
 	return true;
@@ -461,7 +481,8 @@ bool UWanzerAnimSetDataAsset::ConfigureLoopingHoldMontage(
 	int32 LoopSectionIndex,
 	float BlendInTime,
 	float BlendOutTime,
-	bool bUseInertialization)
+	bool bUseInertialization,
+	bool bAutoBlendOut)
 {
 #if WITH_EDITOR
 	if (!Montage || Sequences.Num() == 0)
@@ -487,6 +508,12 @@ bool UWanzerAnimSetDataAsset::ConfigureLoopingHoldMontage(
 		{
 			Skel->AddSlotGroupName(TEXT("AdditiveGroup"));
 			Skel->SetSlotGroupName(SlotName, TEXT("AdditiveGroup"));
+			Skel->MarkPackageDirty();
+		}
+		else if (SlotName == TEXT("DefectAdditive"))
+		{
+			Skel->AddSlotGroupName(TEXT("DefectAdditiveGroup"));
+			Skel->SetSlotGroupName(SlotName, TEXT("DefectAdditiveGroup"));
 			Skel->MarkPackageDirty();
 		}
 	}
@@ -552,7 +579,7 @@ bool UWanzerAnimSetDataAsset::ConfigureLoopingHoldMontage(
 	const EMontageBlendMode Mode = bUseInertialization ? EMontageBlendMode::Inertialization : EMontageBlendMode::Standard;
 	Montage->BlendModeIn = Mode;
 	Montage->BlendModeOut = Mode;
-	Montage->bEnableAutoBlendOut = true;
+	Montage->bEnableAutoBlendOut = bAutoBlendOut;
 	Montage->PostEditChange();
 	Montage->MarkPackageDirty();
 	return true;

@@ -131,6 +131,12 @@ void AWanzerCharacter::BeginPlay()
 	ApplyScaleMetricsToComponents();
 	AttachWeaponComponentsToSockets();
 	RefreshEquippedWeaponMeshes();
+
+	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+	{
+		Capsule->SetNotifyRigidBodyCollision(true);
+		Capsule->OnComponentHit.AddUniqueDynamic(this, &AWanzerCharacter::HandleCapsuleHit);
+	}
 }
 
 void AWanzerCharacter::SetARScale(float NewARScale)
@@ -156,6 +162,12 @@ void AWanzerCharacter::SetScalePreset(EWanzerScalePreset Preset)
 
 void AWanzerCharacter::SetDashing(bool bEnableDash)
 {
+	if (bEnableDash && (PartHealth.bLegsBroken || IsControlLockedByDamage()))
+	{
+		bDashing = false;
+		ApplyScaleMetricsToComponents();
+		return;
+	}
 	bDashing = bEnableDash;
 	ApplyScaleMetricsToComponents();
 }
@@ -199,6 +211,10 @@ void AWanzerCharacter::SetSitPose(bool bEnableSit)
 
 void AWanzerCharacter::TriggerMicroStep(EWanzerStepDirection Direction)
 {
+	if (IsControlLockedByDamage() || PartHealth.bLegsBroken)
+	{
+		return;
+	}
 	if (HasActiveNavigationPath() || bHasPendingNavTarget)
 	{
 		StopNavigation();
@@ -225,6 +241,10 @@ void AWanzerCharacter::TriggerMicroStep(EWanzerStepDirection Direction)
 
 void AWanzerCharacter::TriggerTurnInPlace(float DeltaYawDeg)
 {
+	if (IsControlLockedByDamage())
+	{
+		return;
+	}
 	const float NormalizedDelta = FMath::UnwindDegrees(DeltaYawDeg);
 	if (!bHasFaceTarget)
 	{
@@ -418,9 +438,13 @@ void AWanzerCharacter::RefreshEquippedWeaponMeshes()
 		ActiveMeleeMesh = Meshes.StunRodMesh.Get();
 	}
 
-	// 1. Right Wrist (J_R_wrist_weapon_800): Rifle / Railgun / drawn Melee weapon
+	// 1. Right Wrist (J_R_wrist_weapon_800): Rifle / Railgun / drawn Melee weapon (hidden if RightArm broken)
 	UStaticMesh* RightHandDesired = Meshes.RifleMesh.Get();
-	if (bMeleeWeaponDrawn || EquippedWeapon == EWanzerWeaponType::Melee)
+	if (PartHealth.bRightArmBroken)
+	{
+		RightHandDesired = nullptr;
+	}
+	else if (bMeleeWeaponDrawn || EquippedWeapon == EWanzerWeaponType::Melee)
 	{
 		RightHandDesired = bActiveMeleeRightHand ? ActiveMeleeMesh : Meshes.RifleMesh.Get();
 	}
@@ -430,9 +454,9 @@ void AWanzerCharacter::RefreshEquippedWeaponMeshes()
 	}
 	ApplySlot(RightWristWeaponMesh, RightHandDesired);
 
-	// 2. Left Wrist (J_L_wrist_weapon_801): Forearm Combat Shield (or left-hand melee weapon during left strike when not guarding)
-	UStaticMesh* LeftHandDesired = Meshes.HandShieldMesh.Get();
-	if (!bDefending && bMeleeWeaponDrawn && !bActiveMeleeRightHand && ActiveMeleeMesh)
+	// 2. Left Wrist (J_L_wrist_weapon_801): Forearm Combat Shield (hidden if LeftArm broken)
+	UStaticMesh* LeftHandDesired = PartHealth.bLeftArmBroken ? nullptr : Meshes.HandShieldMesh.Get();
+	if (!PartHealth.bLeftArmBroken && !bDefending && bMeleeWeaponDrawn && !bActiveMeleeRightHand && ActiveMeleeMesh)
 	{
 		LeftHandDesired = ActiveMeleeMesh;
 	}
@@ -634,6 +658,10 @@ FWanzerWeaponImpactRecord AWanzerCharacter::PerformWeaponTraceAndSpawnVfx(
 
 FWanzerWeaponImpactRecord AWanzerCharacter::TriggerRangedAttack(const FVector& TargetWorldCm, EWanzerWeaponType WeaponOverride)
 {
+	if (IsControlLockedByDamage())
+	{
+		return FWanzerWeaponImpactRecord();
+	}
 	const EWanzerWeaponType UseWeapon = (WeaponOverride != EWanzerWeaponType::None && WeaponOverride != EWanzerWeaponType::Melee)
 		? WeaponOverride
 		: EquippedWeapon;
@@ -706,6 +734,10 @@ FWanzerWeaponImpactRecord AWanzerCharacter::FireBurstRecoilShot(const FVector& T
 
 FWanzerWeaponImpactRecord AWanzerCharacter::TriggerMeleeAttack(EWanzerMeleeStyle StyleOverride, bool bUseOverride, bool bForceDashMelee)
 {
+	if (IsControlLockedByDamage())
+	{
+		return FWanzerWeaponImpactRecord();
+	}
 	const EWanzerMeleeStyle UseStyle = bUseOverride ? StyleOverride : ActiveMeleeStyle;
 	if (bDefending)
 	{
@@ -743,6 +775,10 @@ FWanzerWeaponImpactRecord AWanzerCharacter::TriggerMeleeAttack(EWanzerMeleeStyle
 
 void AWanzerCharacter::SetDefending(bool bEnableDefend)
 {
+	if (bEnableDefend && (PartHealth.bLeftArmBroken || IsControlLockedByDamage()))
+	{
+		return;
+	}
 	if (bEnableDefend && bInCover)
 	{
 		SetInCover(false);
@@ -812,6 +848,10 @@ FName AWanzerCharacter::GetActiveAnimClipName() const
 
 EWanzerStance AWanzerCharacter::GetCurrentStance() const
 {
+	if (IsControlLockedByDamage() || IsStaggered())
+	{
+		return EWanzerStance::Staggered;
+	}
 	if (SkillController && SkillController->HasSkillStanceOverride())
 	{
 		return SkillController->GetSkillStanceOverride();
@@ -884,11 +924,13 @@ void AWanzerCharacter::ApplyScaleMetricsToComponents()
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
 		MoveComp->MaxStepHeight = CurrentMetrics.MaxStepHeightCm;
-		const float WalkSpeed = NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale;
-		MoveComp->MaxWalkSpeed = bDashing ? CurrentMetrics.DashSpeedCmPerSec : WalkSpeed;
+		const float LegScale = PartHealth.bLegsBroken ? 0.55f : 1.0f;
+		const float WalkSpeed = NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale * LegScale;
+		const bool bCanDash = bDashing && !PartHealth.bLegsBroken;
+		MoveComp->MaxWalkSpeed = bCanDash ? CurrentMetrics.DashSpeedCmPerSec : WalkSpeed;
 		MoveComp->MaxAcceleration = NativeMaxAccelerationCmPerSecSq * CurrentMetrics.ARScale;
 
-		const bool bUseDashKinematics = bDashing || (GetVelocity().Size2D() > WalkSpeed * 1.15f);
+		const bool bUseDashKinematics = bCanDash || (GetVelocity().Size2D() > WalkSpeed * 1.15f);
 		MoveComp->bUseSeparateBrakingFriction = true;
 		MoveComp->BrakingDecelerationWalking = (bUseDashKinematics ? NativeDashBrakingDecelCmPerSecSq : NativeWalkBrakingDecelCmPerSecSq) * CurrentMetrics.ARScale;
 		// Separate steering traction (GroundFriction) from coast/brake slide (BrakingFriction):
@@ -906,6 +948,10 @@ void AWanzerCharacter::ApplyScaleMetricsToComponents()
 
 bool AWanzerCharacter::NavigateToWorldLocation(const FVector& TargetWorldCm)
 {
+	if (IsControlLockedByDamage())
+	{
+		return false;
+	}
 	if (bInCover)
 	{
 		SetInCover(false);
@@ -1573,12 +1619,20 @@ void AWanzerCharacter::Tick(float DeltaSeconds)
 			return (NowSec - R.TimestampSec) > 1.2;
 		});
 	}
-	StepCurveDrivenEvadeStep(DeltaSeconds);
-	UpdateNavigationFollow(DeltaSeconds);
-	UpdateFaceTargetRotation(DeltaSeconds);
+
+	UpdateDamageAndEmpState(DeltaSeconds);
+	StepCurveDrivenDamageSlide(DeltaSeconds);
+
+	if (!IsControlLockedByDamage())
+	{
+		StepCurveDrivenEvadeStep(DeltaSeconds);
+		CheckDashObstacleCollision(DeltaSeconds);
+		UpdateNavigationFollow(DeltaSeconds);
+		UpdateFaceTargetRotation(DeltaSeconds);
+	}
 
 	// Step standalone explicit TriggerTurnInPlace (e.g. Q/E keys & queued/split turns) along exact RootYaw curve
-	if (!bHasFaceTarget && !bTurningBeforeMove && !bEvadeStepActive && !HasActiveNavigationPath())
+	if (!IsControlLockedByDamage() && !bHasFaceTarget && !bTurningBeforeMove && !bEvadeStepActive && !HasActiveNavigationPath())
 	{
 		const float ScaledWalkSpeed = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
 		if (bBrakingForTurn && !bCurveTurnActive)
@@ -1636,5 +1690,572 @@ void AWanzerCharacter::Tick(float DeltaSeconds)
 		}
 	}
 
+	const FVector CurVel = GetVelocity();
+	PrevFrameVelocity2D = FVector(CurVel.X, CurVel.Y, 0.0);
 	++CharacterTickCount;
+}
+
+// --- M3 AR Real-World Physics Interaction, Hitstun, EMP, Part-Break & Battle-Damage State ---
+
+bool AWanzerCharacter::IsStaggered() const
+{
+	if (PartHealth.bDestroyed || bEmpStunActive || DamageLockRemainingSec > 0.0f)
+	{
+		return true;
+	}
+	if (const UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		return AnimInst->IsPlayingFullBodyDamageMontage()
+			|| AnimInst->GetActiveDamageReaction() == EWanzerDamageReaction::HeadFlinch;
+	}
+	return false;
+}
+
+bool AWanzerCharacter::IsControlLockedByDamage() const
+{
+	if (PartHealth.bDestroyed || bEmpStunActive || DamageLockRemainingSec > 0.0f)
+	{
+		return true;
+	}
+	if (const UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		return AnimInst->IsPlayingFullBodyDamageMontage();
+	}
+	return false;
+}
+
+void AWanzerCharacter::SpawnImpactVfxAtPoint(const FVector& PointCm, const FVector& Normal)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const FVector SafeNormal = Normal.IsNearlyZero() ? FVector::UpVector : Normal.GetSafeNormal();
+	if (!ScorchDecalMaterial.IsNull())
+	{
+		if (UMaterialInterface* DecalMat = ScorchDecalMaterial.Get() ? ScorchDecalMaterial.Get() : ScorchDecalMaterial.LoadSynchronous())
+		{
+			const float DecalRadius = FMath::Max(CurrentMetrics.EffectiveHeightCm * 0.10f, 1.4f);
+			if (UDecalComponent* Decal = UGameplayStatics::SpawnDecalAtLocation(
+				World, DecalMat, FVector(DecalRadius), PointCm, (-SafeNormal).Rotation(), 6.0f))
+			{
+				Decal->SetFadeScreenSize(0.001f);
+			}
+		}
+	}
+	if (!ImpactSparkNiagara.IsNull())
+	{
+		if (UNiagaraSystem* SparkSys = ImpactSparkNiagara.Get() ? ImpactSparkNiagara.Get() : ImpactSparkNiagara.LoadSynchronous())
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+				World,
+				SparkSys,
+				PointCm,
+				SafeNormal.Rotation(),
+				FVector(FMath::Max(CurrentMetrics.ARScale * 22.0f, 0.25f)));
+		}
+	}
+}
+
+void AWanzerCharacter::RefreshActiveDefectOverlay()
+{
+	// Highest-priority visible malfunction overlay when multiple parts are damaged
+	EWanzerDefectType Desired = EWanzerDefectType::None;
+	if (!PartHealth.bDestroyed)
+	{
+		if (PartHealth.bLegsBroken)           { Desired = EWanzerDefectType::Legs; }
+		else if (PartHealth.bRightArmBroken)  { Desired = EWanzerDefectType::RightArm; }
+		else if (PartHealth.bLeftArmBroken)   { Desired = EWanzerDefectType::LeftArm; }
+		else if (PartHealth.bBodyDefect)      { Desired = EWanzerDefectType::Body; }
+	}
+	ActiveDefectOverlay = Desired;
+
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		AnimInst->SetDamageDefectOverlay(Desired, (Desired == EWanzerDefectType::None) ? 0.0f : 0.80f);
+	}
+}
+
+bool AWanzerCharacter::TriggerDamageReaction(EWanzerDamageReaction Reaction, float PlayRate)
+{
+	if (Reaction == EWanzerDamageReaction::None)
+	{
+		return false;
+	}
+
+	const float SafePlayRate = FMath::Clamp(PlayRate, 0.25f, 2.5f);
+	ActiveDamageReaction = Reaction;
+
+	// Headshot flinch layers cleanly on UpperBody without interrupting locomotion
+	if (Reaction == EWanzerDamageReaction::HeadFlinch)
+	{
+		if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+		{
+			return AnimInst->TriggerDamageReaction(Reaction, SafePlayRate);
+		}
+		return true;
+	}
+
+	// FullBody hitstun / EMP / Part-Break / Destruction halts voluntary locomotion & combat cleanly
+	StopNavigation();
+	if (bEvadeStepActive)
+	{
+		FinishEvadeStep(true);
+	}
+	bCurveTurnActive = false;
+	bTurningBeforeMove = false;
+	bBrakingForTurn = false;
+	QueuedTurnDeltaYawDeg = 0.0f;
+	bDefending = false;
+	bInCover = false;
+	CoverSide = EWanzerCoverSide::None;
+
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->StopMovementImmediately();
+	}
+
+	const bool bIsDestroy =
+		(Reaction == EWanzerDamageReaction::DestroyFront ||
+		 Reaction == EWanzerDamageReaction::DestroyAir ||
+		 Reaction == EWanzerDamageReaction::DestroyCockpit);
+	if (bIsDestroy)
+	{
+		PartHealth.BodyHp = 0.0f;
+		PartHealth.bDestroyed = true;
+		bEmpStunActive = false;
+		EmpStunRemainingSec = 0.0f;
+		bDamageSlideActive = false;
+		DamageLockRemainingSec = 0.0f;
+		RefreshActiveDefectOverlay();
+	}
+	else if (Reaction == EWanzerDamageReaction::EMP)
+	{
+		bEmpStunActive = true;
+		EmpStunRemainingSec = FMath::Max(EmpStunRemainingSec, 2.5f);
+		bDamageSlideActive = false;
+	}
+	else
+	{
+		bEmpStunActive = false;
+		EmpStunRemainingSec = 0.0f;
+	}
+
+	UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance();
+	const bool bTriggered = AnimInst ? AnimInst->TriggerDamageReaction(Reaction, SafePlayRate) : true;
+	const float RawDur = AnimInst ? AnimInst->GetDamageReactionDurationSec(Reaction) : 2.0f;
+
+	if (!bIsDestroy && Reaction != EWanzerDamageReaction::EMP)
+	{
+		DamageLockRemainingSec = FMath::Max((RawDur / SafePlayRate) - 0.12f, 0.35f);
+	}
+
+	// Activate curve-locked swept slide for Knockback (F/B) & Tackle (F/B) so feet never slide
+	const bool bNeedsRootSlide =
+		(Reaction == EWanzerDamageReaction::KnockbackFront ||
+		 Reaction == EWanzerDamageReaction::KnockbackBack ||
+		 Reaction == EWanzerDamageReaction::TackleFront ||
+		 Reaction == EWanzerDamageReaction::TackleBack);
+	if (bNeedsRootSlide)
+	{
+		FVector Fwd = GetActorForwardVector();
+		Fwd.Z = 0.0;
+		if (!Fwd.Normalize()) { Fwd = FVector::ForwardVector; }
+
+		bDamageSlideActive = true;
+		DamageSlideReaction = Reaction;
+		DamageSlideStartTickCount = CharacterTickCount;
+		DamageSlideForward = Fwd;
+		DamageSlideAnimTimeSec = 0.0f;
+		DamageSlideEndAnimTimeSec = FMath::Max(RawDur - 0.05f, 0.5f);
+		DamageSlidePlayRate = SafePlayRate;
+		DamageSlidePrevOffsetCm = 0.0f;
+	}
+	else
+	{
+		bDamageSlideActive = false;
+	}
+
+	return bTriggered;
+}
+
+bool AWanzerCharacter::TriggerEmpStun(float DurationSec)
+{
+	if (PartHealth.bDestroyed)
+	{
+		return false;
+	}
+	EmpStunRemainingSec = FMath::Clamp(DurationSec, 0.5f, 20.0f);
+	return TriggerDamageReaction(EWanzerDamageReaction::EMP, 1.0f);
+}
+
+EWanzerDamageReaction AWanzerCharacter::ApplyPartDamage(
+	EWanzerMechPart Part,
+	float DamageAmount,
+	const FVector& HitDirectionWorld,
+	bool bHeavyTackle)
+{
+	if (PartHealth.bDestroyed || DamageAmount <= 0.0f)
+	{
+		return EWanzerDamageReaction::None;
+	}
+
+	const bool bWasLeftBroken = PartHealth.bLeftArmBroken;
+	const bool bWasRightBroken = PartHealth.bRightArmBroken;
+	const bool bWasLegsBroken = PartHealth.bLegsBroken;
+	const bool bWasBodyDefect = PartHealth.bBodyDefect;
+
+	switch (Part)
+	{
+	case EWanzerMechPart::Body:
+		PartHealth.BodyHp = FMath::Clamp(PartHealth.BodyHp - DamageAmount, 0.0f, 100.0f);
+		break;
+	case EWanzerMechPart::LeftArm:
+		PartHealth.LeftArmHp = FMath::Clamp(PartHealth.LeftArmHp - DamageAmount, 0.0f, 100.0f);
+		break;
+	case EWanzerMechPart::RightArm:
+		PartHealth.RightArmHp = FMath::Clamp(PartHealth.RightArmHp - DamageAmount, 0.0f, 100.0f);
+		break;
+	case EWanzerMechPart::Legs:
+		PartHealth.LegsHp = FMath::Clamp(PartHealth.LegsHp - DamageAmount, 0.0f, 100.0f);
+		break;
+	}
+
+	// Determine whether incoming hit struck front (travels against ActorForward -> Dot < 0) or back
+	FVector HitDir2D = HitDirectionWorld;
+	HitDir2D.Z = 0.0;
+	const bool bHitFromFront = HitDir2D.IsNearlyZero(1e-3)
+		? true
+		: (FVector::DotProduct(GetActorForwardVector(), HitDir2D.GetSafeNormal()) <= 0.0);
+
+	EWanzerDamageReaction Chosen = EWanzerDamageReaction::HeadFlinch;
+
+	if (PartHealth.BodyHp <= 0.0f)
+	{
+		const bool bAirborne = GetCharacterMovement() && GetCharacterMovement()->IsFalling();
+		Chosen = bAirborne
+			? EWanzerDamageReaction::DestroyAir
+			: (bHeavyTackle ? EWanzerDamageReaction::DestroyCockpit : EWanzerDamageReaction::DestroyFront);
+		TriggerDamageReaction(Chosen, 1.0f);
+		return Chosen;
+	}
+
+	if (Part == EWanzerMechPart::LeftArm && PartHealth.LeftArmHp <= 0.0f && !bWasLeftBroken)
+	{
+		PartHealth.bLeftArmBroken = true;
+		if (bDefending) { SetDefending(false); }
+		RefreshEquippedWeaponMeshes();
+		RefreshActiveDefectOverlay();
+		Chosen = EWanzerDamageReaction::BreakLeftArm;
+		TriggerDamageReaction(Chosen, 1.0f);
+		return Chosen;
+	}
+
+	if (Part == EWanzerMechPart::RightArm && PartHealth.RightArmHp <= 0.0f && !bWasRightBroken)
+	{
+		PartHealth.bRightArmBroken = true;
+		RefreshEquippedWeaponMeshes();
+		RefreshActiveDefectOverlay();
+		Chosen = EWanzerDamageReaction::BreakRightArm;
+		TriggerDamageReaction(Chosen, 1.0f);
+		return Chosen;
+	}
+
+	if (Part == EWanzerMechPart::Legs && PartHealth.LegsHp <= 0.0f && !bWasLegsBroken)
+	{
+		PartHealth.bLegsBroken = true;
+		bDashing = false;
+		ApplyScaleMetricsToComponents();
+		RefreshActiveDefectOverlay();
+		Chosen = EWanzerDamageReaction::BreakLegs;
+		TriggerDamageReaction(Chosen, 1.0f);
+		return Chosen;
+	}
+
+	if (Part == EWanzerMechPart::Body && PartHealth.BodyHp <= 35.0f && !bWasBodyDefect)
+	{
+		PartHealth.bBodyDefect = true;
+		RefreshActiveDefectOverlay();
+	}
+
+	if (bHeavyTackle)
+	{
+		Chosen = bHitFromFront ? EWanzerDamageReaction::TackleFront : EWanzerDamageReaction::TackleBack;
+	}
+	else if (DamageAmount >= 20.0f)
+	{
+		// Hit from front knocks Zenith backward (KnockbackBack); hit from behind shoves forward (KnockbackFront)
+		Chosen = bHitFromFront ? EWanzerDamageReaction::KnockbackBack : EWanzerDamageReaction::KnockbackFront;
+	}
+	else
+	{
+		Chosen = EWanzerDamageReaction::HeadFlinch;
+	}
+
+	TriggerDamageReaction(Chosen, 1.0f);
+	return Chosen;
+}
+
+bool AWanzerCharacter::TriggerWallCollisionImpact(
+	const FVector& ImpactPointCm,
+	const FVector& ImpactNormal,
+	float ImpactSpeedCmPerSec)
+{
+	if (PartHealth.bDestroyed || WallSlamCooldownRemainingSec > 0.0f)
+	{
+		return false;
+	}
+
+	FVector Normal2D(ImpactNormal.X, ImpactNormal.Y, 0.0);
+	if (!Normal2D.Normalize())
+	{
+		Normal2D = -GetActorForwardVector();
+		Normal2D.Z = 0.0;
+		Normal2D.Normalize();
+	}
+
+	const bool bFrontImpact = FVector::DotProduct(GetActorForwardVector(), -Normal2D) >= 0.0;
+	const EWanzerDamageReaction Reaction = bFrontImpact
+		? EWanzerDamageReaction::WallFront
+		: EWanzerDamageReaction::WallBack;
+
+	LastPhysicsImpact.ImpactPointCm = ImpactPointCm;
+	LastPhysicsImpact.ImpactNormal = ImpactNormal.GetSafeNormal();
+	LastPhysicsImpact.ImpactSpeedCmPerSec = ImpactSpeedCmPerSec;
+	LastPhysicsImpact.TriggeredReaction = Reaction;
+	LastPhysicsImpact.TimestampSec = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+
+	WallSlamCooldownRemainingSec = FMath::Max(WallSlamCooldownDurationSec, 0.25f);
+
+	// Minor non-lethal armor impact scrape + H-normalized elastic rebound away from obstacle
+	if (PartHealth.BodyHp > 12.0f)
+	{
+		PartHealth.BodyHp = FMath::Max(PartHealth.BodyHp - 8.0f, 5.0f);
+		if (PartHealth.BodyHp <= 35.0f && !PartHealth.bBodyDefect)
+		{
+			PartHealth.bBodyDefect = true;
+			RefreshActiveDefectOverlay();
+		}
+	}
+
+	SpawnImpactVfxAtPoint(ImpactPointCm, ImpactNormal);
+
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		const FVector ReboundDelta = Normal2D * (CurrentMetrics.EffectiveHeightCm * 0.12f);
+		FHitResult ReboundHit;
+		MoveComp->SafeMoveUpdatedComponent(ReboundDelta, GetActorRotation(), true, ReboundHit);
+	}
+
+	return TriggerDamageReaction(Reaction, 1.0f);
+}
+
+void AWanzerCharacter::RepairAllParts()
+{
+	PartHealth = FWanzerPartHealthState();
+	ActiveDamageReaction = EWanzerDamageReaction::None;
+	ActiveDefectOverlay = EWanzerDefectType::None;
+	bEmpStunActive = false;
+	EmpStunRemainingSec = 0.0f;
+	DamageLockRemainingSec = 0.0f;
+	bDamageSlideActive = false;
+	WallSlamCooldownRemainingSec = 0.0f;
+
+	if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		AnimInst->ClearDamageAndDestroyState(0.18f);
+	}
+	ApplyScaleMetricsToComponents();
+	RefreshEquippedWeaponMeshes();
+}
+
+void AWanzerCharacter::HandleCapsuleHit(
+	UPrimitiveComponent* HitComp,
+	AActor* OtherActor,
+	UPrimitiveComponent* OtherComp,
+	FVector NormalImpulse,
+	const FHitResult& Hit)
+{
+	(void)HitComp;
+	(void)OtherComp;
+	(void)NormalImpulse;
+
+	if (!bEnableDashObstacleCollision || OtherActor == nullptr || OtherActor == this || IsControlLockedByDamage() || WallSlamCooldownRemainingSec > 0.0f)
+	{
+		return;
+	}
+
+	// Ignore floor / ramps / autostep surfaces; only steep vertical obstacles trigger a wall slam
+	if (Hit.ImpactNormal.Z >= 0.45f)
+	{
+		return;
+	}
+
+	const float ScaledWalk = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
+	const float MinSlamSpeed = ScaledWalk * WallSlamMinSpeedRatio;
+
+	FVector Normal2D(Hit.ImpactNormal.X, Hit.ImpactNormal.Y, 0.0);
+	if (!Normal2D.Normalize())
+	{
+		return;
+	}
+
+	const double ApproachSpeed = FVector::DotProduct(PrevFrameVelocity2D, -Normal2D);
+	if ((bDashing || bEvadeStepActive) && ApproachSpeed >= static_cast<double>(MinSlamSpeed))
+	{
+		TriggerWallCollisionImpact(Hit.ImpactPoint, Hit.ImpactNormal, static_cast<float>(ApproachSpeed));
+	}
+}
+
+void AWanzerCharacter::CheckDashObstacleCollision(float DeltaSeconds)
+{
+	(void)DeltaSeconds;
+	if (!bEnableDashObstacleCollision || IsControlLockedByDamage() || WallSlamCooldownRemainingSec > 0.0f)
+	{
+		return;
+	}
+
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	const float ScaledWalk = FMath::Max(NativeWalkSpeedCmPerSec * CurrentMetrics.ARScale, 1.0f);
+	const float MinSlamSpeed = ScaledWalk * WallSlamMinSpeedRatio;
+
+	FVector MoveDir2D = FVector::ZeroVector;
+	float MoveSpeed = 0.0f;
+	if (bEvadeStepActive)
+	{
+		switch (EvadeStepDirection)
+		{
+		case EWanzerStepDirection::Forward:  MoveDir2D = EvadeStepForward; break;
+		case EWanzerStepDirection::Backward: MoveDir2D = -EvadeStepForward; break;
+		case EWanzerStepDirection::Left:     MoveDir2D = -EvadeStepRight; break;
+		case EWanzerStepDirection::Right:    MoveDir2D = EvadeStepRight; break;
+		}
+		MoveSpeed = (EvadeStepAnimTimeSec > 0.15f && EvadeStepAnimTimeSec < 1.15f) ? (MinSlamSpeed * 1.4f) : 0.0f;
+	}
+	else if (bDashing)
+	{
+		const FVector Vel2D(GetVelocity().X, GetVelocity().Y, 0.0);
+		MoveSpeed = static_cast<float>(Vel2D.Size());
+		if (MoveSpeed > 1e-2f)
+		{
+			MoveDir2D = Vel2D / MoveSpeed;
+		}
+	}
+
+	if (MoveSpeed < MinSlamSpeed || MoveDir2D.IsNearlyZero(1e-3))
+	{
+		return;
+	}
+
+	const float Radius = FMath::Max(CurrentMetrics.CapsuleRadiusCm * 0.72f, 1.0f);
+	const float SweepDist = CurrentMetrics.CapsuleRadiusCm + FMath::Max(CurrentMetrics.EffectiveHeightCm * 0.16f, 2.0f);
+	const FVector Start = GetActorLocation() + FVector(0.0, 0.0, CurrentMetrics.EffectiveHeightCm * 0.10f);
+	const FVector End = Start + MoveDir2D * SweepDist;
+
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(WanzerDashWallSlam), false, this);
+	FCollisionObjectQueryParams ObjParams;
+	ObjParams.AddObjectTypesToQuery(ECC_WorldStatic);
+	ObjParams.AddObjectTypesToQuery(ECC_WorldDynamic);
+
+	if (World->SweepSingleByObjectType(Hit, Start, End, FQuat::Identity, ObjParams, FCollisionShape::MakeSphere(Radius), Params)
+		&& Hit.bBlockingHit
+		&& Hit.ImpactNormal.Z < 0.45f)
+	{
+		FVector HitNorm2D(Hit.ImpactNormal.X, Hit.ImpactNormal.Y, 0.0);
+		if (HitNorm2D.Normalize() && FVector::DotProduct(MoveDir2D, -HitNorm2D) > 0.55)
+		{
+			TriggerWallCollisionImpact(Hit.ImpactPoint, Hit.ImpactNormal, MoveSpeed);
+		}
+	}
+}
+
+void AWanzerCharacter::UpdateDamageAndEmpState(float DeltaSeconds)
+{
+	if (WallSlamCooldownRemainingSec > 0.0f)
+	{
+		WallSlamCooldownRemainingSec = FMath::Max(0.0f, WallSlamCooldownRemainingSec - DeltaSeconds);
+	}
+
+	if (bEmpStunActive)
+	{
+		EmpStunRemainingSec = FMath::Max(0.0f, EmpStunRemainingSec - DeltaSeconds);
+		if (EmpStunRemainingSec <= 0.0f)
+		{
+			bEmpStunActive = false;
+			if (UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+			{
+				AnimInst->EndEmpStun();
+			}
+			// Hold brief reboot recovery window while wap_DMG_EMP_ed (0.93s) plays out
+			DamageLockRemainingSec = 0.85f;
+		}
+		return;
+	}
+
+	if (DamageLockRemainingSec > 0.0f)
+	{
+		DamageLockRemainingSec = FMath::Max(0.0f, DamageLockRemainingSec - DeltaSeconds);
+		if (DamageLockRemainingSec <= 0.0f && !PartHealth.bDestroyed)
+		{
+			ActiveDamageReaction = EWanzerDamageReaction::None;
+		}
+	}
+}
+
+bool AWanzerCharacter::StepCurveDrivenDamageSlide(float DeltaSeconds)
+{
+	if (!bDamageSlideActive)
+	{
+		return false;
+	}
+
+	UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+	if (MoveComp)
+	{
+		MoveComp->Velocity.X = 0.0;
+		MoveComp->Velocity.Y = 0.0;
+	}
+
+	if (CharacterTickCount == DamageSlideStartTickCount)
+	{
+		return true;
+	}
+
+	const float SafeDelta = FMath::Max(DeltaSeconds, 1e-4f);
+	DamageSlideAnimTimeSec = FMath::Min(DamageSlideAnimTimeSec + SafeDelta * DamageSlidePlayRate, DamageSlideEndAnimTimeSec);
+
+	float CurrOffsetCm = 0.0f;
+	if (const UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		CurrOffsetCm = AnimInst->EvaluateDamageRootForwardCm(DamageSlideReaction, DamageSlideAnimTimeSec);
+	}
+
+	const float DeltaFwdWorldCm = (CurrOffsetCm - DamageSlidePrevOffsetCm) * CurrentMetrics.ARScale;
+	DamageSlidePrevOffsetCm = CurrOffsetCm;
+
+	if (MoveComp && !FMath::IsNearlyZero(DeltaFwdWorldCm, 1e-5f))
+	{
+		const FVector WorldDelta = DamageSlideForward * static_cast<double>(DeltaFwdWorldCm);
+		MoveComp->MoveSmooth(WorldDelta / SafeDelta, SafeDelta);
+		MoveComp->Velocity.X = 0.0;
+		MoveComp->Velocity.Y = 0.0;
+	}
+
+	if (DamageSlideAnimTimeSec >= (DamageSlideEndAnimTimeSec - 1e-4f))
+	{
+		bDamageSlideActive = false;
+		DamageSlideReaction = EWanzerDamageReaction::None;
+		DamageSlideAnimTimeSec = 0.0f;
+		DamageSlidePrevOffsetCm = 0.0f;
+		return false;
+	}
+
+	return true;
 }

@@ -117,6 +117,10 @@ protected:
 	void OnDefendCompleted(const FInputActionValue& Value);
 	void OnToggleCover(const FInputActionValue& Value);
 	void OnToggleAimCursor(const FInputActionValue& Value);
+	void OnTriggerHitstun(const FInputActionValue& Value);
+	void OnTriggerEMP(const FInputActionValue& Value);
+	void OnBreakNextPart(const FInputActionValue& Value);
+	void OnRepairMech(const FInputActionValue& Value);
 	void OnConnectBrainAction(const FInputActionValue& Value);
 	void OnToggleCommandInputAction(const FInputActionValue& Value);
 	void OnToggleVideoReplayAction(const FInputActionValue& Value);
@@ -131,5 +135,6 @@ protected:
 	bool bSitToggleState = false;
 	bool bCursorAimTrackingEnabled = false;
 	int32 CoverCycleStep = 0;
+	int32 HitstunCycleStep = 0;
 	int32 LastMicroStepAxisSign = 0;
 };

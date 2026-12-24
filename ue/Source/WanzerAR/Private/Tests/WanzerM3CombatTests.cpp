@@ -615,3 +615,247 @@ bool FWanzerM3WeaponMountVerificationTest::RunTest(const FString& Parameters)
 	WorldWrapper.DestroyTestWorld(false);
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWanzerM3PhysicsInteractionAndDamageTest,
+	"WanzerAR.M3.PhysicsInteractionAndDamage24Clips",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWanzerM3PhysicsInteractionAndDamageTest::RunTest(const FString& Parameters)
+{
+	// 1) Verify DA_Zenith_AnimSet covers all 110 / 110 native Zenith clips (40 Loco + 46 Combat + 24 Damage)
+	UWanzerAnimSetDataAsset* AnimSet = LoadObject<UWanzerAnimSetDataAsset>(
+		nullptr, TEXT("/Game/Wanzer/Animations/DA_Zenith_AnimSet.DA_Zenith_AnimSet"));
+	TestNotNull(TEXT("DA_Zenith_AnimSet loaded"), AnimSet);
+	if (!AnimSet)
+	{
+		return false;
+	}
+
+	TestEqual(TEXT("LocomotionClips == 40"), AnimSet->GetLocomotionClipCount(), 40);
+	TestEqual(TEXT("CombatClips == 46"), AnimSet->GetCombatClipCount(), 46);
+	TestEqual(TEXT("DamageClips == 24 (all 24 wap_DMG_* native clips)"), AnimSet->GetDamageClipCount(), 24);
+	TestEqual(TEXT("Total native Zenith clips == 110 / 110"),
+		AnimSet->GetLocomotionClipCount() + AnimSet->GetCombatClipCount() + AnimSet->GetDamageClipCount(), 110);
+	TestTrue(TEXT("EventMontages >= 53 (7 M2 + 28 M3 Combat + 18 M3 Damage/Defect)"),
+		AnimSet->GetEventMontageCount() >= 53);
+
+	const TArray<TPair<FName, FName>> ExpectedDamageSlots = {
+		{ TEXT("Dmg_Wall_F"),       TEXT("FullBody") },
+		{ TEXT("Dmg_Wall_B"),       TEXT("FullBody") },
+		{ TEXT("Dmg_Knockback_F"),  TEXT("FullBody") },
+		{ TEXT("Dmg_Knockback_B"),  TEXT("FullBody") },
+		{ TEXT("Dmg_Head"),         TEXT("UpperBody") },
+		{ TEXT("Dmg_Tackle_F"),     TEXT("FullBody") },
+		{ TEXT("Dmg_Tackle_B"),     TEXT("FullBody") },
+		{ TEXT("Dmg_EMP"),          TEXT("FullBody") },
+		{ TEXT("Dmg_Break_HandL"),  TEXT("FullBody") },
+		{ TEXT("Dmg_Break_HandR"),  TEXT("FullBody") },
+		{ TEXT("Dmg_Break_Leg"),    TEXT("FullBody") },
+		{ TEXT("Dmg_Destroy_F"),    TEXT("FullBody") },
+		{ TEXT("Dmg_Destroy_Air"),  TEXT("FullBody") },
+		{ TEXT("Dmg_Destroy_PC_F"), TEXT("FullBody") },
+		{ TEXT("Defect_Body"),      TEXT("DefectAdditive") },
+		{ TEXT("Defect_HandL"),     TEXT("DefectAdditive") },
+		{ TEXT("Defect_HandR"),     TEXT("DefectAdditive") },
+		{ TEXT("Defect_Leg"),       TEXT("DefectAdditive") },
+	};
+	for (const auto& Pair : ExpectedDamageSlots)
+	{
+		UAnimMontage* M = AnimSet->FindEventMontage(Pair.Key);
+		TestNotNull(*FString::Printf(TEXT("Damage/Defect montage %s present"), *Pair.Key.ToString()), M);
+		if (M && M->SlotAnimTracks.Num() > 0)
+		{
+			TestEqual(*FString::Printf(TEXT("Montage %s slot == %s"), *Pair.Key.ToString(), *Pair.Value.ToString()),
+				M->SlotAnimTracks[0].SlotName, Pair.Value);
+		}
+	}
+
+	if (UAnimMontage* EmpM = AnimSet->FindEventMontage(TEXT("Dmg_EMP")))
+	{
+		TestEqual(TEXT("Dmg_EMP has 3 sections (Start/Loop/End)"), EmpM->CompositeSections.Num(), 3);
+		if (EmpM->CompositeSections.Num() == 3)
+		{
+			TestEqual(TEXT("Dmg_EMP Loop section self-loops"), EmpM->CompositeSections[1].NextSectionName, FName(TEXT("Loop")));
+		}
+	}
+	if (UAnimMontage* DestM = AnimSet->FindEventMontage(TEXT("Dmg_Destroy_F")))
+	{
+		TestFalse(TEXT("Dmg_Destroy_F holds collapsed wreckage pose (bEnableAutoBlendOut == false)"), DestM->bEnableAutoBlendOut);
+	}
+	if (UAnimMontage* DefectM = AnimSet->FindEventMontage(TEXT("Defect_Leg")))
+	{
+		TestTrue(TEXT("Defect_Leg loops continuously"), DefectM->CompositeSections.Num() >= 1 && DefectM->CompositeSections[0].NextSectionName == FName(TEXT("Loop")));
+	}
+
+	// 2) Live world physics collision, hitstun, EMP, part-break, defect overlay, destroy & repair verification
+	FTestWorldWrapper WorldWrapper;
+	if (!WorldWrapper.CreateTestWorld(EWorldType::Game) || !WorldWrapper.BeginPlayInTestWorld())
+	{
+		return false;
+	}
+	UWorld* TestWorld = WorldWrapper.GetTestWorld();
+	TestNotNull(TEXT("Created physics/damage test world"), TestWorld);
+
+	if (UStaticMesh* PlaneMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")))
+	{
+		FActorSpawnParameters P;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (AStaticMeshActor* Floor = TestWorld->SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator, P))
+		{
+			Floor->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+			Floor->GetStaticMeshComponent()->SetStaticMesh(PlaneMesh);
+			Floor->SetActorScale3D(FVector(50.0, 50.0, 1.0));
+		}
+	}
+	if (UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+	{
+		FActorSpawnParameters P;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		// Solid vertical obstacle wall at X = +34 cm (near face at X = +24 cm) right in front of dashing Zenith
+		if (AStaticMeshActor* Wall = TestWorld->SpawnActor<AStaticMeshActor>(FVector(34.0, 0.0, 20.0), FRotator::ZeroRotator, P))
+		{
+			Wall->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+			Wall->GetStaticMeshComponent()->SetStaticMesh(CubeMesh);
+			Wall->SetActorScale3D(FVector(0.20, 0.80, 0.40));
+		}
+	}
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AWanzerCharacter* Wanzer = TestWorld->SpawnActor<AWanzerCharacter>(FVector(0.0, 0.0, 12.0), FRotator::ZeroRotator, SpawnParams);
+	TestNotNull(TEXT("Spawned AWanzerCharacter"), Wanzer);
+	if (!Wanzer)
+	{
+		WorldWrapper.DestroyTestWorld(false);
+		return false;
+	}
+	Wanzer->SpawnDefaultController();
+	UWanzerAnimInstance* Anim = Wanzer->GetWanzerAnimInstance();
+	USkeletalMeshComponent* MeshComp = Wanzer->GetMesh();
+	TestNotNull(TEXT("AnimInstance active"), Anim);
+	if (MeshComp)
+	{
+		MeshComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	}
+	for (int32 i = 0; i < 6; ++i)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+
+	// 2a) Real-world Dash into sudden obstacle wall triggers automatic WallFront hitstun + Staggered stance
+	const float NormalWalkSpeed = Wanzer->GetCharacterMovement()->MaxWalkSpeed;
+	Wanzer->SetDashing(true);
+	bool bSawWallSlam = false;
+	for (int32 i = 0; i < 30; ++i)
+	{
+		if (!Wanzer->IsControlLockedByDamage())
+		{
+			Wanzer->GetCharacterMovement()->Velocity = FVector(Wanzer->GetNormalizedMetrics().DashSpeedCmPerSec, 0.0, 0.0);
+			Wanzer->AddMovementInput(FVector::ForwardVector, 1.0f);
+		}
+		WorldWrapper.TickTestWorld(0.05f);
+		if (Wanzer->WasLastDamageWallSlam() && Wanzer->IsStaggered())
+		{
+			bSawWallSlam = true;
+			break;
+		}
+	}
+	TestTrue(TEXT("Dashing into sudden vertical obstacle auto-triggered WallFront wall-slam hitstun"), bSawWallSlam);
+	TestEqual(TEXT("Wall slam reports Staggered stance"), Wanzer->GetCurrentStance(), EWanzerStance::Staggered);
+	TestEqual(TEXT("Wall slam plays wap_DMG_wall_F"), Anim->GetActiveDamageClipName(), FName(TEXT("wap_DMG_wall_F")));
+	TestTrue(TEXT("Wall slam applied minor armor scrape to Body"), Wanzer->GetPartHealthState().BodyHp < 100.0f);
+
+	// Reset for subsequent isolated checks
+	Wanzer->RepairAllParts();
+	Wanzer->SetActorLocation(FVector(-60.0, 0.0, 12.0), false, nullptr, ETeleportType::TeleportPhysics);
+	for (int32 i = 0; i < 6; ++i) { WorldWrapper.TickTestWorld(0.05f); }
+
+	// 2b) Curve-driven KnockbackBack slides Zenith backward cleanly via baked RootDmgFwd curve
+	const double PreKnockX = Wanzer->GetActorLocation().X;
+	const float CurveEndBack = Anim->EvaluateDamageRootForwardCm(EWanzerDamageReaction::KnockbackBack, 3.2f);
+	TestTrue(FString::Printf(TEXT("KnockbackBack baked RootDmgFwd reaches ~-215 cm (got %.1f)"), CurveEndBack), CurveEndBack < -180.0f);
+	Wanzer->TriggerDamageReaction(EWanzerDamageReaction::KnockbackBack, 1.25f);
+	for (int32 i = 0; i < 24; ++i)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	const double KnockShiftX = Wanzer->GetActorLocation().X - PreKnockX;
+	TestTrue(FString::Printf(TEXT("KnockbackBack slid capsule backward (dX=%.2f cm < -2.0 cm)"), KnockShiftX), KnockShiftX < -2.0);
+
+	// 2c) Timed EMP Paralysis: Start -> looping wap_DMG_EMP_lp -> automatic reboot to wap_DMG_EMP_ed
+	Wanzer->RepairAllParts();
+	for (int32 i = 0; i < 4; ++i) { WorldWrapper.TickTestWorld(0.05f); }
+	TestTrue(TEXT("TriggerEmpStun(1.3s) succeeds"), Wanzer->TriggerEmpStun(1.3f));
+	bool bSawEmpLoop = false;
+	bool bSawEmpEnd = false;
+	for (int32 i = 0; i < 55; ++i)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+		if (Anim->GetActiveDamageClipName() == TEXT("wap_DMG_EMP_lp")) { bSawEmpLoop = true; }
+		if (Anim->GetActiveDamageClipName() == TEXT("wap_DMG_EMP_ed")) { bSawEmpEnd = true; }
+	}
+	TestTrue(TEXT("EMP entered looping wap_DMG_EMP_lp paralysis"), bSawEmpLoop);
+	TestTrue(TEXT("EMP transitioned cleanly into wap_DMG_EMP_ed reboot after timer"), bSawEmpEnd);
+	TestFalse(TEXT("EMP stun released cleanly after reboot"), Wanzer->IsEmpStunned());
+
+	// 2d) Headshot flinch layers cleanly on UpperBody without locking movement
+	Wanzer->RepairAllParts();
+	for (int32 i = 0; i < 4; ++i) { WorldWrapper.TickTestWorld(0.05f); }
+	Wanzer->TriggerDamageReaction(EWanzerDamageReaction::HeadFlinch, 1.0f);
+	WorldWrapper.TickTestWorld(0.05f);
+	TestFalse(TEXT("HeadFlinch does not lock locomotion"), Wanzer->IsControlLockedByDamage());
+	TestTrue(TEXT("HeadFlinch raises UpperBodySlotBlendWeight"), Anim->UpperBodySlotBlendWeight > 0.5f);
+
+	// 2e) Part-Break + Persistent DefectAdditive Overlay + Gameplay Penalties + Destruction + Field Repair
+	Wanzer->RepairAllParts();
+	for (int32 i = 0; i < 4; ++i) { WorldWrapper.TickTestWorld(0.05f); }
+
+	const EWanzerDamageReaction LBreak = Wanzer->ApplyPartDamage(EWanzerMechPart::LeftArm, 100.0f);
+	TestEqual(TEXT("LeftArm 100 dmg triggers BreakLeftArm"), LBreak, EWanzerDamageReaction::BreakLeftArm);
+	TestTrue(TEXT("LeftArm marked broken"), Wanzer->GetPartHealthState().bLeftArmBroken);
+	TestFalse(TEXT("Left hand shield hidden when LeftArm broken"), Wanzer->GetWeaponMountComponent(1)->IsVisible());
+	Wanzer->SetDefending(true);
+	TestFalse(TEXT("Cannot raise shield while LeftArm broken"), Wanzer->IsDefending());
+	TestEqual(TEXT("Active defect overlay set to LeftArm"), Wanzer->GetActiveDefectOverlay(), EWanzerDefectType::LeftArm);
+
+	const EWanzerDamageReaction RBreak = Wanzer->ApplyPartDamage(EWanzerMechPart::RightArm, 100.0f);
+	TestEqual(TEXT("RightArm 100 dmg triggers BreakRightArm"), RBreak, EWanzerDamageReaction::BreakRightArm);
+	TestFalse(TEXT("Right wrist weapon hidden when RightArm broken"), Wanzer->GetWeaponMountComponent(0)->IsVisible());
+
+	const EWanzerDamageReaction LegBreak = Wanzer->ApplyPartDamage(EWanzerMechPart::Legs, 100.0f);
+	TestEqual(TEXT("Legs 100 dmg triggers BreakLegs"), LegBreak, EWanzerDamageReaction::BreakLegs);
+	Wanzer->SetDashing(true);
+	TestFalse(TEXT("Cannot dash while Legs broken"), Wanzer->IsDashing());
+	TestTrue(TEXT("Walk speed crippled to ~55% when Legs broken"), Wanzer->GetCharacterMovement()->MaxWalkSpeed < NormalWalkSpeed * 0.70f);
+	TestEqual(TEXT("Active defect overlay escalated to Legs"), Wanzer->GetActiveDefectOverlay(), EWanzerDefectType::Legs);
+
+	// Tick past BreakLegs FullBody montage (~4.7s) and verify persistent DefectAdditive overlay blends in cleanly
+	for (int32 i = 0; i < 105; ++i)
+	{
+		WorldWrapper.TickTestWorld(0.05f);
+	}
+	TestTrue(FString::Printf(TEXT("Persistent DefectAdditive overlay active after part-break recovery (alpha=%.2f > 0.5)"), Anim->DamageDefectAlpha),
+		Anim->DamageDefectAlpha > 0.5f);
+
+	// Destroy Body -> collapses & stays destroyed until RepairAllParts()
+	const EWanzerDamageReaction DestReact = Wanzer->ApplyPartDamage(EWanzerMechPart::Body, 100.0f);
+	TestEqual(TEXT("Body 100 dmg triggers DestroyFront"), DestReact, EWanzerDamageReaction::DestroyFront);
+	TestTrue(TEXT("Zenith marked Destroyed"), Wanzer->IsDestroyed());
+	TestEqual(TEXT("Destroyed reports Staggered stance"), Wanzer->GetCurrentStance(), EWanzerStance::Staggered);
+	for (int32 i = 0; i < 15; ++i) { WorldWrapper.TickTestWorld(0.05f); }
+	TestTrue(TEXT("AnimInstance holds destroyed wreckage pose"), Anim->bIsDestroyedPose);
+	TestTrue(TEXT("DefectAdditive alpha suppresses cleanly during Destroyed pose"), Anim->DamageDefectAlpha < 0.05f);
+
+	// Field Repair revives Zenith, restores all 4 parts & weapons, and clears Defect overlay
+	Wanzer->RepairAllParts();
+	for (int32 i = 0; i < 6; ++i) { WorldWrapper.TickTestWorld(0.05f); }
+	TestFalse(TEXT("RepairAllParts revives Zenith"), Wanzer->IsDestroyed());
+	TestEqual(TEXT("RepairAllParts clears Defect overlay"), Wanzer->GetActiveDefectOverlay(), EWanzerDefectType::None);
+	TestTrue(TEXT("RepairAllParts restores Right wrist weapon visibility"), Wanzer->GetWeaponMountComponent(0)->IsVisible());
+	TestTrue(TEXT("RepairAllParts restores Left shield visibility"), Wanzer->GetWeaponMountComponent(1)->IsVisible());
+	TestTrue(TEXT("RepairAllParts restores full walk speed"), FMath::IsNearlyEqual(Wanzer->GetCharacterMovement()->MaxWalkSpeed, NormalWalkSpeed, 0.25f));
+
+	WorldWrapper.DestroyTestWorld(false);
+	return true;
+}

@@ -92,6 +92,11 @@ def main() -> None:
         "IA_Defend":             get_or_create_action("IA_Defend", B),
         "IA_ToggleCover":        get_or_create_action("IA_ToggleCover", B),
         "IA_ToggleAimCursor":    get_or_create_action("IA_ToggleAimCursor", B),
+        # M3 Physics Interaction, Hitstun, EMP & Part-Damage Actions (4)
+        "IA_TriggerHitstun":     get_or_create_action("IA_TriggerHitstun", B),
+        "IA_TriggerEMP":         get_or_create_action("IA_TriggerEMP", B),
+        "IA_BreakNextPart":      get_or_create_action("IA_BreakNextPart", B),
+        "IA_RepairMech":         get_or_create_action("IA_RepairMech", B),
         # AR Debug (8)
         "IA_ToggleVideoReplay":  get_or_create_action("IA_ToggleVideoReplay", B),
         "IA_StartWebcam":        get_or_create_action("IA_StartWebcam", B),
@@ -163,6 +168,10 @@ def main() -> None:
     map_simple(imc_combat, actions["IA_Defend"],          "G")
     map_simple(imc_combat, actions["IA_ToggleCover"],     "K")
     map_simple(imc_combat, actions["IA_ToggleAimCursor"], "Z")
+    map_simple(imc_combat, actions["IA_TriggerHitstun"],  "J")
+    map_simple(imc_combat, actions["IA_TriggerEMP"],      "U")
+    map_simple(imc_combat, actions["IA_BreakNextPart"],   "I")
+    map_simple(imc_combat, actions["IA_RepairMech"],      "N")
     imc_combat.modify()
     unreal.EditorAssetLibrary.save_asset(f"{ROOT_DIR}/IMC_Wanzer_Combat", only_if_is_dirty=False)
 
@@ -221,6 +230,10 @@ def main() -> None:
         "ia_defend":              "IA_Defend",
         "ia_toggle_cover":        "IA_ToggleCover",
         "ia_toggle_aim_cursor":   "IA_ToggleAimCursor",
+        "ia_trigger_hitstun":     "IA_TriggerHitstun",
+        "ia_trigger_emp":         "IA_TriggerEMP",
+        "ia_break_next_part":     "IA_BreakNextPart",
+        "ia_repair_mech":         "IA_RepairMech",
         "ia_toggle_video_replay": "IA_ToggleVideoReplay",
         "ia_start_webcam":        "IA_StartWebcam",
         "ia_toggle_occlusion":    "IA_ToggleOcclusion",

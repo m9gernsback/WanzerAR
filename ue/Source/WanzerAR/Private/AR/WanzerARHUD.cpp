@@ -163,8 +163,8 @@ void AWanzerARHUD::DrawHUD()
 	// Top-left telemetry card
 	const float PanelX = 16.0f;
 	const float PanelY = 16.0f;
-	const float PanelW = 600.0f;
-	const float PanelH = 274.0f;
+	const float PanelW = 630.0f;
+	const float PanelH = 312.0f;
 	DrawRect(FLinearColor(0.03f, 0.04f, 0.06f, 0.78f), PanelX, PanelY, PanelW, PanelH);
 
 	const FLinearColor FpsColor = (Fps >= 55.0f)
@@ -261,6 +261,30 @@ void AWanzerARHUD::DrawHUD()
 				ModeStr),
 			FLinearColor(1.0f, 0.76f, 0.45f), TextX, CursorY, GEngine->GetSmallFont(), 0.96f);
 		CursorY += LineH;
+
+		const FWanzerPartHealthState& HP = Wanzer->GetPartHealthState();
+		const FString DmgClipStr = (AnimInst && !AnimInst->GetActiveDamageClipName().IsNone())
+			? AnimInst->GetActiveDamageClipName().ToString()
+			: TEXT("None");
+		const TCHAR* DefectStr = TEXT("None");
+		switch (Wanzer->GetActiveDefectOverlay())
+		{
+		case EWanzerDefectType::Body:     DefectStr = TEXT("Body"); break;
+		case EWanzerDefectType::LeftArm:  DefectStr = TEXT("L-Arm"); break;
+		case EWanzerDefectType::RightArm: DefectStr = TEXT("R-Arm"); break;
+		case EWanzerDefectType::Legs:     DefectStr = TEXT("Legs"); break;
+		default: break;
+		}
+		const FLinearColor IntegrityColor = HP.bDestroyed
+			? FLinearColor(1.0f, 0.25f, 0.25f)
+			: ((HP.bLegsBroken || HP.bLeftArmBroken || HP.bRightArmBroken || HP.bBodyDefect)
+				? FLinearColor(1.0f, 0.62f, 0.30f)
+				: FLinearColor(0.68f, 0.96f, 0.78f));
+		DrawText(
+			FString::Printf(TEXT("Integrity: Body %.0f%% | L-Arm %.0f%% | R-Arm %.0f%% | Legs %.0f%% | Hit: %s | Defect: %s"),
+				HP.BodyHp, HP.LeftArmHp, HP.RightArmHp, HP.LegsHp, *DmgClipStr, DefectStr),
+			IntegrityColor, TextX, CursorY, GEngine->GetSmallFont(), 0.94f);
+		CursorY += LineH;
 	}
 
 	if (SceneActor)
@@ -318,6 +342,10 @@ void AWanzerARHUD::DrawHUD()
 	DrawText(
 		TEXT("F: Fire | R: Weapon | Space/H: Melee | G: Shield (Hold) | K: Cover L/R | Z: Live Cursor Aim"),
 		FLinearColor(0.95f, 0.82f, 0.56f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
+	CursorY += LineH - 2.0f;
+	DrawText(
+		TEXT("J: Hitstun/Tackle | U: EMP Stun | I: Part Break/Destroy | N: Repair | Dash into Obstacle -> Wall Slam"),
+		FLinearColor(0.98f, 0.66f, 0.52f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
 	CursorY += LineH - 2.0f;
 	DrawText(
 		TEXT("B: Connect Brain | T: Command Input | F1/F2: Demo Cmds | V/W: Video/Cam | O/D/M/C: AR"),
