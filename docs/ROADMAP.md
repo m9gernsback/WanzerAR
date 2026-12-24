@@ -70,8 +70,20 @@
 ---
 
 ## M5 — 物理全身控制（WBC）与 Wanzer 专属 VLA 微调（进阶探索）
-- [ ] **具身轨迹数据飞轮**：UE 与 Brain 自动录制 `(RGB-D, Proprioception, Instruction, Skill/Action Trace)` 标准数据集
+- [ ] **具身轨迹数据飞轮**：UE 与 Brain 自动录制 `(RGB-D, Proprioception, Instruction, Skill/Action Trace)` 标准数据集（含 3DGS 交互世界 LeRobot 数据集，详见 [`docs/3DGS_VLA_PIPELINE.md`](3DGS_VLA_PIPELINE.md)）
 - [ ] **物理全身控制策略**：基于 UE 5.9 内置 **`LearningAgents`**（或导出 URDF/MJCF 到 MuJoCo / Isaac Lab）以 110 段原生动画作为运动先验，训练抗扰动复杂地形行走与攀爬策略
-- [ ] **专属 VLA Action Expert 接入**：微调 `Qwen-VLA` / `GR00T` / `π0.5`，通过协议预留的 `vla_action_chunk` 通道直接驱动 UE Control Rig / Chaos WBC，并在 L2 Benchmark 上与 M2/M3 基线量化对比
+- [ ] **专属 VLA Action Expert 接入**：微调轻量 `3B` 级 VLA / `Qwen-VLA` / `GR00T` / `π0.5`，通过协议预留的 `vla_action_chunk`（12 维 `H`-归一化连续动作块，详见 [ADR-003](adr/003-3dgs-interactive-world-vla-loop.md)）直接驱动 UE AnimBP / Control Rig / Chaos WBC，并在 L2 Benchmark 与实拍摄像头 Zero-Shot 场景上与 M2/M3 基线量化对比
 
 **DoD**：完成至少 1 组非结构化真实场景下的连续动作 VLA/WBC 闭环对比评测。
+
+---
+
+## 并行专项（G0–G4）：视频 3DGS 交互世界与端到端 VLA 闭环
+
+> 详细 Review 与技术规划见 [`docs/3DGS_VLA_PIPELINE.md`](3DGS_VLA_PIPELINE.md) 及 [`docs/adr/003-3dgs-interactive-world-vla-loop.md`](adr/003-3dgs-interactive-world-vla-loop.md)。该专项与 M3/M4 主线解耦并行，采取 **“先基于现成精品 3DGS 场景（`Back to the future cafe`, 997k splats）前置验证混合渲染与 Niagara 交互（G0–G1），再补齐自拍视频重建（G2）与端到端 VLA 训练（G3–G4）”** 的敏捷路径。
+
+- [x] **G0 — 现成 3DGS 场景导入与 UE 5.9 混合渲染验证（已完成 ✅）**：启用内置 `GaussianSplat` + `Niagara` 插件，导入 `assets/local/3dgs/Back to the future cafe.zip`（`scene.ply`，`997,391` splats / SH3 / CC-BY 4.0，导入耗时 `0.84 s`，量化资产 `58.03 MB`）至 `L_3DGS_CafeSandbox`；落地 `M_3DGS_ContactShadow`（`AfterDOF BLEND_MODULATE` 无深度冲突接触阴影）、46 个点云提取隐藏碰撞代理与 `bInvertToneCurve=true` + `r.GaussianSplat.Depth=2` + `r.GaussianSplat.Velocity=1`；RTX 5080 DX12 7,945 帧实测稳态 **`3.86 ms / 258.8 FPS`（GPU `3.44 ms`）**，15/15 UE 自动化测试全绿；源码实证并记录 `TileRendering=1` 与 `bInvertToneCurve=true` 互斥约束
+- [ ] **G1 — 3DGS 局部物体切分与 Niagara 实时破坏闭环（基于现成场景）**：编写 `tools/split_ply_prop.py` 从 `scene.ply` 裁剪出 1~2 个吧台/桌面可交互物件并补平底面；UE 落地 Chaos 刚体 + `NiagaraDataInterfaceGaussianSplatReader/Writer` 实时塑性压瘪、灼烧与爆裂反馈（开启 `r.GaussianSplat.TileRendering=1`），接入 `UWanzerSkillController` 与 Brain 指令闭环
+- [ ] **G2 — 视频输入 → 3DGS 自动化语义重建与代理网格管线**：落地 `tools/gs_reconstruct/`（15~30s 实拍视频 → COLMAP/VGGT + DA3 度量深度标定 → 2DGS/gsplat 重建 → Grounded-SAM2 多视角实例分割与底面补洞 → 导出 `scene_bundle.json` + 碰撞代理网格），无缝复用 G0/G1 运行时
+- [ ] **G3 — 协议升级、Domain Randomization、LeRobot 采数与端到端 VLA 微调**：先更新 `protocol.schema.json` 与 `PROTOCOL.md` 正式化 12 维 `vla_action_chunk` 与 `propState`；基于 `Back to the future cafe` + G2 自拍桌面场景采集 ≥ 500 条标准 LeRobot（Parquet + MP4）轨迹，在 RTX 5080 上用 QLoRA + Flow-Matching Action Head 微调首版 `3B` 级 VLA，实现 `10–20 Hz` 连续动作闭环控制
+- [ ] **G4 — Real-Camera Zero-Shot 迁移评测、打包运行时加载与 iOS 验证**：切回 M1/M4 实时摄像头进行 Real-to-Sim-to-Real 迁移对比与 DAgger 纠偏；落地 `RegisterExternalProxySource` 运行时 `.ply` 加载与 iOS Mobile Deferred（`≤ 350k splats`）60 FPS 压测

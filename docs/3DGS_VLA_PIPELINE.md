@@ -1,0 +1,196 @@
+# WanzerAR 3DGS 交互式世界与端到端 VLA 闭环规划（Review & Design）
+
+> 版本：v0.1（2026-12）  
+> 适用对象：**Zenith HW2（`wap002`）** · 本地源码版 **Unreal Engine 5.9.0** · **Python Brain & VLA Training Stack**  
+> 定位：在现有实时摄像头 AR 链路（M1–M4）之外，构建一条 **Real-to-Sim-to-Real** 闭环管线——把手机/桌面拍摄的真实视频重建为可交互 **3D Gaussian Splatting（3DGS）** 场景，与 Zenith 统一混合渲染并产生 Niagara 实时物理反馈，进而作为高真实感具身仿真场，驱动并端到端训练 Wanzer 专属 **VLA（Vision-Language-Action）** 模型。
+
+---
+
+## 1. 全链路总览
+
+```text
+[1. 视频输入]                 [2. 3DGS 语义重建]              [3. UE 5.9 混合渲染]
+ 15~30s 真实环拍视频    ──►  位姿+度量深度(COLMAP/VGGT+DA3) ──►  Deferred BasePass(Zenith)
+ (手机/桌面 .mp4)             + 3DGS/2DGS 表面重建               + BeforeDOF 3DGS 合入(深度遮挡)
+                              + Grounded-SAM2 物体切分           + AfterDOF ShadowCatcher & VFX
+                              + 底面修补 + 碰撞代理网格          + 统一 DOF/TSR/Bloom/Tonemapper
+                                                                          │
+                                                                          ▼
+[6. 端到端 VLA 训练]          [5. VLA 闭环控制]               [4. Wanzer ↔ 3DGS 交互]
+ LeRobot Parquet+MP4   ◄──  10~20 Hz 12维连续 Action Chunk  ◄──  Chaos 刚体(击飞/滚落/碰撞)
+ + 视角/光照/布局随机化        + System 2 VLM(0.5~2Hz)协同        + Niagara Splat Reader→Writer
+ + Oracle/VLM蒸馏/DAgger      + UE System 1 60Hz零滑步合成        (局部压瘪/灼烧/爆裂/飞溅)
+ + LoRA / Flow-Matching                                          + 物体状态实时回写 SceneGraph
+```
+
+### 为什么这条链路对 WanzerAR 具有战略意义
+1. **消除 VLA 的 Sim-to-Real 视觉鸿沟**：常规合成仿真场景与真实桌面视频存在显著纹理/光照域差异；基于真实视频重建的 3DGS 在 UE 5.9 统一后处理下具备近乎实拍的视觉分布，在 3DGS 场景中训练的 VLA 策略可直接迁移回实时摄像头 AR（M1/M4）。
+2. **低成本无限重置与视角随机化**：真实桌面一旦打飞易拉罐便难以自动化复位；在 UE 5.9 3DGS 世界中可一键 Reset 物体状态、随机化相机视角/机位/`ARScale`/光照曝光与物体摆位，实现高吞吐自动采数。
+3. **几何能力全面超越单帧 2.5D 高度场**：多视角视频重建可导出完整的真 3D 表面碰撞网格（含物体背面与悬空结构），显著提升 Zenith 的攀爬 `LedgeAnchor`、掩体遮蔽与 Dynamic Recast NavMesh 精度。
+
+---
+
+## 2. 架构 Review：六大核心技术风险与对策
+
+在进入工程实现前，基于对本地 UE 5.9.0 `Engine/Plugins/GaussianSplat` 源码的核查与具身 AI 训练规律，识别出 **6 项高风险盲区**并确立硬性对策：
+
+| # | 阶段 | 风险与盲区（Review Findings） | 硬性工程对策 |
+|---|---|---|---|
+| **R1** | 3DGS 重建 | **外观与物理几何脱节**：原始 3DGS 存在 Floaters（漂浮伪影）与内部空心问题，直接反投影做碰撞体会导致机甲脚底起伏或空气墙卡死；无度量尺度会导致 `H` 归一化失效。 | 采用 **度量深度监督（DA3 / ARKit）+ 表面对齐重建（2DGS / PGSR / 3DGS+TSDF）**；强制同时导出双资产 `Visual (.ply)` + `Physics Proxy Mesh (.obj)`，并用桌面平面拟合对齐至 **Protocol RH Z-up 米制（`Z=0` 支撑面）**，尺度误差红线 `< 2%`。 |
+| **R2** | 物体拆分 | **整坨静态场景无法局部破坏 + 移走后留黑洞/残影**：未分离物体无法只打飞易拉罐；切出后易拉罐原位置下方桌面存在几何空洞与烘焙阴影残留。 | 复用 Brain 侧 **Grounded-SAM2 多视角 Mask 反投影投票**，将场景拆为 `StaticBg.ply` + `InteractiveProps[].ply`（每物体 5k–30k splats）；对底面遮挡区执行邻域桌面高斯克隆或 2D Inpainting 补平。 |
+| **R3** | UE 5.9 混合渲染 | **四项引擎底层陷阱（源码实证）**：<br>1. 3DGS 挂载在 `BeforeDOF`，若 `ShadowCatcher` 代理网格在 BasePass 写 `SceneDepth` 会直接剔除 3DGS 产生 Z-Fighting；<br>2. 默认 `r.GaussianSplat.Depth=0` 时 3DGS 不写深度，`AfterDOF` 粒子会穿透物体；<br>3. 默认 `r.GaussianSplat.TileRendering=0` 仅按包围盒中心粗排，多 Splat 重叠必穿帮；<br>4. `UGaussianSplat::SetData` 在 `#if WITH_EDITORONLY_DATA` 内，打包版运行时不能直接构造资产。 | 1. 代理网格设 `bHiddenInGame=true + bCastHiddenShadow=true`（仅向 Zenith 投阴影），Zenith 向 3DGS 投阴影改为 **`AfterDOF` Multiplicative ShadowCatcher**（关 DepthWrite，读 3DGS 深度）；<br>2. 强制启用 `r.GaussianSplat.Depth=2`（Stochastic，移动端自动退化为 `1` Hardware）+ `r.GaussianSplat.Velocity=1`，战斗 VFX 统一放 `AfterDOF`；<br>3. 存在动态物体 Splat 时需开 `r.GaussianSplat.TileRendering=1`（**G0 源码实测补充**：UE 5.9.0 `GaussianSplatRenderPipeline.cpp:2519` 中 `TileRendering=1` 与 `bInvertToneCurve=true` 当前互斥；单 Proxy 场景设 `TileRendering=0 + bInvertToneCurve=true`，G1 多 Proxy 重叠时需关闭 `bInvertToneCurve` 改用曝光校准，或扩展本地源码支持 Tile Pass 传 LUT）；<br>4. Editor 离线流导入 `.uasset`，打包版运行时加载 `.ply` 走 `GaussianSplat::RegisterExternalProxySource` 或 `UNiagaraDataInterfaceGaussianSplatWriter`。 |
+| **R4** | Niagara 交互反馈 | **全场景每帧写回触发全量 `BuildClusters`**：UE 5.9 `NiagaraDataInterfaceGaussianSplatWriter.cpp` 中只要绑定 Splat UAV 就会置 `bClustersDirty=true` 并全量重建 Cluster，对 500k+ 整场每帧写回在移动端不可接受。 | **严格静动分离 + 混合物理**：静态背景用只读 `UGaussianSplatComponent`（零每帧重写）；仅将受击/可交互小物体（10k–30k splats）托管给 Niagara `Reader → SimStage → Writer`，宏观刚体运动交由 Chaos，Niagara 专职局部压瘪、灼烧与爆裂。 |
+| **R5** | VLA 动作空间 | **Day-1 直接端到端预测 131 根骨骼关节角极易失败**：Zenith 含 131 根刚性骨骼且无百万级真机遥操数据，直接回归关节角会丧失零滑步、引发严重穿模且样本效率极低。 | 采用 **12 维 `H`-归一化连续 Action Chunk（10–20 Hz）** 作为 VLA 端到端输出（见第 5 节），由 UE 5.9 已验证的 `ABP_Zenith_HW2`（Distance Matching + 2D AimOffset + 上下身分层）与 `Control Rig FBIK` 确定性合成 60 Hz 131 骨运动；远期再向全身物理控制（WBC）演进。 |
+| **R6** | VLA 端到端训练 | **固定机位过拟合 + 采数瓶颈 + RTX 5080 16GB 显存限制**：单一路径/视角训练会导致实拍泛化崩塌；纯人工摇杆采数无法扩量；16GB 显存无法全参训练 7B VLA。 | 1. 在 UE 3DGS 中引入 **相机视角/光照/曝光/物体摆位/尺度 Domain Randomization**；<br>2. 构建 **特权自动专家（Oracle Rollout）+ VLM 离线蒸馏 + 少量人工 DAgger 纠偏** 的三源数据飞轮；<br>3. 统一导出 **LeRobot（Parquet + MP4）** 格式：RTX 5080 跑 `3B` 级轻量 VLA（如 `Qwen-VL-3B / SmolVLA` + Flow-Matching Action Head）QLoRA 快速闭环，大规模训练无缝推送云端 A100/H100。 |
+
+---
+
+## 3. 六阶段详细技术设计
+
+### Stage 1：视频输入与采集规范（Video Capture）
+- **输入格式**：标准 `.mp4` / `.mov`（1080p @ 30/60 FPS，15–30 秒），支持手机手持环拍或固定桌面轨迹拍摄；若由 iPhone 采集，优先附带 ARKit 6DoF 位姿与 LiDAR 度量深度帧（可直接跳过无尺度 SfM 标定）。
+- **拍摄采集守则（保障重建质量）**：
+  - 围绕目标工作区（如桌面 `1.2 m × 0.8 m`）覆盖 `≥ 180°` 水平弧度与 2 个俯仰高度（约 `25°` 与 `50°`）；
+  - 禁用强烈运动模糊与剧烈自动曝光跳变；画面中至少包含 1 个已知尺度参考（或由 DA3 / ARKit 提供度量深度先验）。
+- **目录与资产红线（对齐 `AGENTS.md`）**：所有原始视频、抽帧、中间 `.ply` 均存放于本地 `datasets/` 或 `assets/local/`（已在 `.gitignore` 忽略），严禁入库。
+
+### Stage 2：3DGS 语义重建与可交互资产导出（`tools/gs_reconstruct/` & `brain/`）
+产出标准化的 **Scene Bundle（`scene_bundle.json`）**，统一在 **Protocol RH Z-up 米制** 下定义：
+
+```text
+assets/local/scenes/<scene_id>/
+├── scene_bundle.json          # 坐标系、支撑面 Z=0 矩阵、度量尺度、物体清单与物理属性
+├── splats/
+│   ├── background.ply         # 剔除可交互物体并补平底面后的静态场景 3DGS
+│   └── prop_<id>.ply          # 独立可交互物体 3DGS（如 prop_can_01.ply, 5k~30k splats）
+├── collision/
+│   ├── background_proxy.obj   # 2DGS/TSDF 提取并简化的静态场景碰撞/导航网格
+│   └── prop_<id>_proxy.obj    # 单个物体凸包/圆柱碰撞代理（供 Chaos 刚体使用）
+└── metadata/
+    ├── cameras.json           # 原始拍摄相机位姿（可用于回放对比评测）
+    └── masks_summary.json     # Grounded-SAM2 实例语义标签、颜色与材质先验
+```
+
+**重建流水线 5 步**：
+1. **关键帧抽取与去模糊**：按光流/清晰度筛选 80–150 帧；
+2. **相机位姿与度量尺度对齐**：COLMAP / VGGT 求相对位姿 → 用 DA3 度量深度（或 iOS ARKit 深度）回归全局尺度因子 → RANSAC 拟合桌面主平面使其严格对齐到 `Z = 0`（RH Z-up m）；
+3. **表面对齐 3DGS 训练**：RTX 5080 上采用 `gsplat` / `2DGS` / `3DGS-MCMC`（30s–120s），导出总点数预算：**Desktop ≤ 1.0M splats / iOS ≤ 350k splats**；
+4. **开放词汇实例拆分**：调用 Brain Tier 1 的 `Grounded-SAM2` 对可交互对象（如 `soda can`, `mug`, `box`, `bottle`）在多视角生成 2D Mask，反投影投票给 3D Gaussian 得出 `ObjectID`，分离 `prop_<id>.ply` 并对 `background.ply` 的底面遮挡洞做局部邻域补全；
+5. **代理几何提取**：从 2DGS/TSDF 导出静态碰撞网格 `background_proxy.obj` 与各动态物体 OBB/圆柱/凸包代理。
+
+### Stage 3：UE 5.9 Zenith 与 3DGS 统一混合渲染管线
+基于本地 UE 5.9.0 `GaussianSplat` 插件源码实测机制，确立如下**强制渲染配置**：
+
+1. **插件启用**：在 `ue/WanzerAR.uproject` 中启用 `GaussianSplat` 与 `Niagara`（均含 Runtime 模块，支持 Win64 DX12 / macOS Metal / iOS ES3.1+ Mobile Deferred）。
+2. **坐标系入口**：所有 `.ply` 与 `proxy.obj` 的位姿与变换**必须且只能**经由 `FWanzerCoordConvert` 从 RH Z-up 米制转换到 UE LH Z-up 厘米制，禁止手写散落转换。
+3. **关键 CVar 与组件配置**：
+   - `bInvertToneCurve = true`（所有 `UGaussianSplatComponent` 与 `NiagaraDataInterfaceGaussianSplatWriter` 均开启，通过预烘焙 LUT 抵消 UE ACES Filmic 二次压色，确保 3DGS 还原实拍色调而 Zenith 保留完整 HDR PBR + Bloom）；
+   - `r.GaussianSplat.TileRendering = 1`（存在可移动/可破坏物体 Splat 时必开，确保跨 Proxy 精确排序）；
+   - `r.GaussianSplat.Depth = 2`（Desktop Stochastic Depth；iOS 自动退化为 `1` Hardware Depth）+ `r.GaussianSplat.Velocity = 1`（桌面端为 TSR/Motion Blur 提供运动矢量）；
+   - **移动端红线（遵循 `AGENTS.md`）**：iOS 强制 Mobile Deferred、禁用 Lumen/Nanite/VSM；启用 `r.GaussianSplat.LOD` 与按需 `r.GaussianSplat.DownsampleFactor`，总预算严守 60 FPS。
+4. **双向阴影标准接法（避开 `BeforeDOF` 深度冲突）**：
+   - **3DGS 投阴影到 Zenith**：`background_proxy` 与 `prop_proxy` 网格设为 `bHiddenInGame = true` + `bCastHiddenShadow = true`（只进 `ShadowDepthPass`，不写 BasePass Color/Depth）；
+   - **Zenith 投阴影到 3DGS**：放置 **`AfterDOF` 半透明 Shadow Catcher**（Multiplicative 混合、禁用 Depth Write、开启 Depth Test 读取 3DGS 写入的深度），将 Zenith 的软阴影与脚底接触 AO 叠乘到已完成绘制的 3DGS `SceneColor` 表面；
+   - **战斗 VFX 阶段约束**：弹道、爆炸火花、枪口焰等半透明 Niagara 特效统一放在 `AfterDOF`，即可自然被 3DGS 物体深度遮挡。
+5. **运行时加载策略**：
+   - **Editor 研发与离线评测**：通过 `tools/` Python 脚本导入 `.ply` 为 `UGaussianSplat` `.uasset`（存于本地未追踪目录）；
+   - **Packaged App 运行时热加载**：因 `UGaussianSplat::SetData` 受 `#if WITH_EDITORONLY_DATA` 限制，后续实现 `FWanzerRuntimeSplatLoader` 直接通过 `GaussianSplat::RegisterExternalProxySource`（`GaussianSplatViewExtension.cpp:408`）上传 `FRDGPooledBuffer` 渲染。
+
+### Stage 4：Wanzer 对 3DGS 场景的实时物理与 Niagara 交互反馈
+当 `UWanzerSkillController` 执行 `attack_target`（单手速射、肩炮、双炮、轨炮、近战打桩机/电击棒）或机甲高速冲刺碰撞可交互物体代理时，触发 **Hybrid Chaos + Niagara 反馈闭环**：
+
+1. **受击事件标准结构（`FWanzerPropImpactEvent`）**：
+   - `PropId`, `HitWorldPosCm`, `HitWorldDir`, `ImpulseNs`, `WeaponType`, `DamageEnergy`（半径与力度均按有效身高 `H` 归一化，如压瘪半径 `R_dent = k * H`）。
+2. **双层物理联动（宏观 Chaos + 微观 Niagara GPU）**：
+   - **宏观动力学（Chaos RigidBody）**：`AWanzerInteractiveSplatPropActor` 挂载简化圆柱/凸包 `UStaticMeshComponent`（不可见、模拟物理），接收冲量后完成真实的击飞、翻转、桌沿滚落、多物体连环撞击，并实时通知 Dynamic Recast NavMesh 与 `SceneGraph3D`。
+   - **微观形变与材质演化（`NS_Wanzer_SplatPropDeform`，Local Space）**：
+     - **Spawn 阶段**：通过 `UNiagaraDataInterfaceGaussianSplatReader` 一次性读取 `prop_<id>.ply` 全部 `10k~30k` 个 Gaussian 的局部 `RestPos / Rotation / Scale / Opacity` 及高阶 SH 索引；
+     - **Update / SimStage（仅在受击激活或有残留碎片运动时运行，静止后休眠省电）**：
+       1. **塑性凹陷（Dent / Crush）**：在距 `HitLocalPos` 衰减核内沿 `HitLocalDir` 累加不可逆塑性位移，并按局部形变梯度旋转/压扁 Gaussian 协方差（`Scale / Rotation`），防止拉扯破面；
+       2. **灼烧与动态火光**：对命中核心区永久压暗 SH0 颜色（焦黑弹痕），并在命中后 `0.15 s` 内叠加衰减的暖色自发光模拟弹着点瞬时闪光；
+       3. **高能击穿与爆裂（Railgun / Shoulder Cannon / 高伤害阈值）**：将核心区 Gaussian 标记为自由弹道态，解除局部绑定，在 World Space 下受重力与 `SceneDepth`/代理碰撞反弹散落；
+     - **Write 阶段**：调用 `UNiagaraDataInterfaceGaussianSplatWriter::SetBaseData` / `SetColor` / `SetSHCoefficient` 回写 Splat GPU 缓冲（保留原始高阶金属高光 SH）；
+     - **次级特效**：同系统附带一个 **`UNiagaraSplatRendererProperties`** 子发射器，将液体飞溅、金属火花与薄烟直接以 3D Gaussian 形式混合渲染。
+3. **动态物体状态回传 Brain**：当易拉罐位移超过 `0.15 * H` 或形变程度超过阈值（`deformRatio` / `isDestroyed`），UE 通过 `scene_graph_update` 增量同步回 Python Brain，让 VLM/VLA 准确知道“易拉罐已经打瘪滚到桌角”，触发后续追击或任务判定。
+
+### Stage 5：VLA 闭环控制架构（从 System 2 技能规划平滑过渡到 10–20 Hz 连续 VLA）
+严格遵守 `ADR-002` 与 `AGENTS.md` 的频率域隔离原则，采用 **双速分层 + 12 维连续 Action Chunk** 契约：
+
+- **观测输入（Observation `o_t`）**：
+  - `rgb_view`：UE 5.9 渲染的统一混合视图（Zenith + 3DGS + Niagara 反馈，经统一后处理，与真实摄像头同分布），推荐 `224×224` 或 `384×384`；可选拼入俯视/第一人称辅助视角或轻量深度通道；
+  - `proprioception`（10 维，全部在 RH Z-up & `H` 归一化空间）：`[pos_norm(3), yaw_sin, yaw_cos, vel_norm(2), stance_id, aim_pitch, aim_yaw]`；
+  - `instruction`：自然语言指令（如“绕过书堆打爆右侧的红色易拉罐”）。
+- **动作空间（`vla_action_chunk`，预测未来 `K = 8 ~ 16` 步 @ `10–20 Hz`）**：
+  每步连续动作 `a_t` 维度精简为 **12 维**（全部与 `ARScale` / `H` 解耦）：
+  1. `move_vx_h`, `move_vy_h`（`[-1, 1]`，按 `DashSpeed(H)` 归一化的局部移动速度，直接驱动 `ABP_Zenith_HW2` 步行/斜向 Dash BlendSpace 与 Distance Matching）；
+  2. `yaw_rate`（`[-1, 1]`，机体转向角速度）；
+  3. `dash_weight`（`[0, 1]`，步行 ↔ 助推滑步切换阈值）；
+  4. `aim_pitch_norm`, `aim_yaw_norm`（`[-1, 1]`，直接驱动上身 2D AimOffset）；
+  5. `fire_trigger`（`[0, 1]`）+ `weapon_logits`（离散武器选择：`none / gun / shoulder / both / railgun / melee`）；
+  6. `discrete_action_flags`（可选触发：`climb_mantle / cover_toggle / defend_shield / stop`）。
+- **UE 端 60 Hz 确定性安全执行器（System 1）**：
+  - 接收 `vla_action_chunk` 后通过时间插值 + Temporal Ensembling 平滑消费（屏蔽网络抖动）；
+  - 强制保留本地物理兜底（防跌落桌沿边界约束、高速撞墙自动 `DMG_wall` 反馈、断连 `3.0 s` 自动归零 `idle`）；
+  - 与现有 System 2 VLM（`SkillPlan`）共存：长程复杂语义规划可由 System 2 下发子目标文本给 VLA 执行，形成真正的 **System 2（VLM）+ System 1.5（Continuous VLA）+ System 1（UE ControlRig/AnimBP）** 三级协同。
+
+> **协议变更红线（遵循 `AGENTS.md`）**：正式落地 Stage 5 前，**必须先更新 `schemas/protocol.schema.json` 与 `docs/PROTOCOL.md`**（将预留的 `vla_action_chunk` 具象化，并在 `scene_graph_update` 中补齐动态物体形变状态字段 `propState`），再同步修改 UE `FWanzerProtocolTypes` 与 Python `Pydantic` 模型并补齐双端单元测试。
+
+### Stage 6：端到端 VLA 数据飞轮与训练评测方案
+
+#### 6.1 三源混合数据飞轮（无需纯人工硬采）
+1. **特权自动专家（Privileged Oracle Rollout，占 60%–70%）**：
+   - UE 5.9 3DGS 场景中拥有全部精确真值（物体 3D OBB、NavMesh 路径、LedgeAnchor、武器射线真值）；
+   - 通过程序化任务生成器（自动合成中文/英文指令 + 目标物体随机摆位 + 随机相机机位）驱动 `UWanzerSkillController` 自动执行并录制轨迹，同步记录每帧的连续 12 维控制真值 `a_t` 与混合渲染 RGB 帧（包含易拉罐被打瘪/击飞后的真实视觉变化！）。
+2. **System 2 VLM 轨迹蒸馏（占 20%–30%）**：
+   - 用强多模态模型（本地 Qwen3-VL / 云端 VLM）对多步复合任务与异常恢复场景离线生成规划并自动执行录包，将 `0.5 Hz` 的慢思考蒸馏进 `10–20 Hz` 端到端 VLA。
+3. **人工遥操与 DAgger 纠偏（占 10%）**：
+   - 对高频失败边缘案例（如易拉罐滚到书堆后遮挡、贴边攀爬起跳）由开发者用键鼠/手柄接管补录纠偏片段，精准消除 Covariate Shift。
+
+#### 6.2 3DGS Domain Randomization（防过拟合的核心抓手）
+每次录制 Episode Reset 时在 UE 5.9 中自动扰动：
+- **相机域**：围绕工作区在拍摄视锥内随机采样相机位置、焦距与俯仰角（保持在 3DGS 训练视角的有效插值带内，避免极端视角伪影）；
+- **场景组合域**：在静态桌面 3DGS 上随机增删、旋转、平移已拆分出的多个 `prop_<id>.ply`（易拉罐、马克杯、收纳盒）；
+- **尺度与外观域**：随机微调 `ARScale`（`±20%`）、PostProcess 曝光/色温/锐度/轻微传感器噪声，模拟不同手机摄像头与室内光线。
+
+#### 6.3 数据集标准与训练栈（兼顾本地 RTX 5080 与云端扩容）
+- **落盘格式**：采用机器人社区标准的 **LeRobot v2+ 格式（`Parquet` 状态/动作表 + `MP4` H.264 视频流 + `episodes.jsonl` 任务元数据）**，存于 `datasets/wanzer_vla_v1/`（gitignored），开箱兼容 HuggingFace LeRobot / GR00T / OpenPI 训练框架。
+- **推荐模型与训练策略**：
+  - **基线模型（RTX 5080 16GB 单卡可闭环）**：轻量 VLM 主干（`Qwen2.5/3-VL-3B` 或 `SigLIP + SmolLM2` 级视觉语言编码器）+ **Flow Matching / Diffusion Action Expert**（预测 `K=12` 步 × `12` 维连续动作块）；
+  - **训练阶段**：
+    1. **Phase 1（Behavioral Cloning / SFT）**：冻结视觉编码器，对语言投影层与 Action Expert 做 LoRA/全参微调（本地 RTX 5080 预计 500–2,000 条轨迹可在数小时内完成单卡迭代验证）；
+    2. **Phase 2（Interactive DAgger + Failure Recovery）**：将 Phase 1 策略放回 UE 3DGS 闭环 Rollout，自动捕获失败片段并由 Oracle/人工标注纠偏数据，混合重训；
+    3. **Phase 3（可选离线 RL / Advantage-Weighted Regression）**：利用 UE 内自动计算的稠密奖励（命中易拉罐形变度、无碰撞平滑度、任务完成时间）做策略精调。
+- **严格评测协议（L2 Offline Benchmark + L3 Real-Camera Zero-Shot）**：
+  - **Seen 3DGS Scene（新摆位/新视角）**：检验基础控制与交互成功率；
+  - **Unseen 3DGS Scene（全新拍摄重建的桌面）**：检验跨场景视觉泛化；
+  - **Real Live Camera Zero-Shot（切回 M1/M4 实时摄像头，不经 3DGS 重建）**：检验最终的 **Real-to-Sim-to-Real 迁移率**，与 M2/M3 的 `System 2 VLM + SkillController` 基线在**成功率、端到端响应延迟、动作自然度与 FPS** 四个维度量化对比。
+
+---
+
+## 4. 分阶段里程碑与验收标准（G0 → G4，并行衔接 M3–M5）
+
+该专项作为 `WanzerAR` 的 **G-Track（3DGS + VLA 演进线）**，采取 **“先用现成精品 3DGS 场景跑通 UE 5.9 混合渲染与 Niagara 交互（G0–G1），再补齐自拍视频重建管线（G2），最后推进端到端 VLA 数据飞轮与实拍迁移（G3–G4）”** 的敏捷顺序，不阻塞 M3 攀爬与 M4 iOS 真机主线。
+
+### 4.1 G0/G1 首发基准测试资产（本地未追踪）
+- **资产路径**：`assets/local/3dgs/Back to the future cafe.zip`（`scene.ply`，已在 `.gitignore` 中忽略）
+- **来源与许可**：`Back to the future cafe` by Agustin Latienda（[superspl.at/scene/b49c8638](https://superspl.at/scene/b49c8638)，**CC-BY 4.0**，允许研发与商用展示，公开演示需保留原作者署名）
+- **实测规格**：标准非压缩二进制 `PLY`（UE 5.9 `UGaussianSplatFactory` 原生直读），**`997,391` splats**（贴合 Desktop `≤ 1.0M` 预算上限），完整 **3 阶 SH**（`f_dc_0..2` + `f_rest_0..44`），中位高斯尺度约 `7.8 mm`（室内米制尺度，适配 Zenith `room` 比例或吧台 `tabletop` 比例测试）。
+
+### 4.2 G0 → G4 里程碑定义与 DoD
+
+| 里程碑 | 核心交付 | 量化验收标准（DoD） | 依赖 |
+|---|---|---|---|
+| **G0 — 现成 3DGS 场景导入与 UE 5.9 混合渲染验证（立即启动）** | `WanzerAR.uproject` 启用 `GaussianSplat` + `Niagara`；导入 `Back to the future cafe` (`scene.ply`) 至专用关卡 `L_3DGS_CafeSandbox`；完成坐标朝向/地面高度标定与粗糙碰撞平面/吧台代理；验证 `bInvertToneCurve=true`、`r.GaussianSplat.Depth=2`、`r.GaussianSplat.Velocity=1` 与 `AfterDOF` ShadowCatcher。 | Zenith 在咖啡馆 3DGS 场景中稳固站立与寻路，与 3DGS 家具/物体实现像素级双向深度遮挡（含 `AfterDOF` 火花/弹道遮挡），脚底具备柔和接触阴影且无二次 Tonemap 偏色；`997k` 点场景在 RTX 5080 上稳定 `≥ 60 FPS`，并记录 LOD / SH 阶数性能基线。 | M2/M3（已具备） |
+| **G1 — 3DGS 物体切分与 Niagara 实时破坏闭环（基于现成场景）** | 编写轻量 3D 点云裁剪工具 `tools/split_ply_prop.py`，从 `scene.ply` 中按 3D 包围盒/聚类切分出 1~2 个可交互桌面/吧台物件（`prop_<id>.ply`，5k–30k splats）并补平背景底面；UE 实现 `AWanzerInteractiveSplatPropActor`（Chaos 刚体代理 + `NS_Wanzer_SplatPropDeform` `Reader→SimStage→Writer` 塑性压瘪/灼烧/爆裂 + `NiagaraSplatRenderer` 次级飞溅），开启 `r.GaussianSplat.TileRendering=1`，接入 `UWanzerSkillController` `attack_target` 与 Brain 自然语言指令。 | 自然语言下达攻击指令后，Zenith 瞄准开火命中 3DGS 物件，目标实时产生局部塑性凹陷、焦黑弹痕与物理击飞滚落，原位置桌面无明显黑洞，`TileRendering=1` 跨 Proxy 排序无穿帮，全程稳定 `≥ 60 FPS`。 | G0 |
+| **G2 — 视频输入 → 3DGS 自动化语义重建与代理网格管线** | 落地 `tools/gs_reconstruct/`：实拍 15~30s 桌面/室内 `.mp4` → COLMAP/VGGT + DA3 度量深度尺标对齐（`Z=0` RH Z-up 米制）→ 2DGS/gsplat 重建 → Grounded-SAM2 多视角实例分割与底面补洞 → 导出标准 `scene_bundle.json`（含 `background.ply`、`prop_*.ply`、`proxy.obj`）一键导入 UE 5.9 复用 G0/G1 运行时。 | 任意新拍摄 1 段真实桌面视频可在 RTX 5080 上端到端自动产出可交互 3DGS Scene Bundle，尺度误差 `< 2%`，无需手工调参即可直接进入 G1 的混合渲染与物理破坏闭环。 | G1 |
+| **G3 — 协议升级、Domain Randomization、LeRobot 采数与端到端 VLA 微调** | 先更新 `schemas/protocol.schema.json` + `docs/PROTOCOL.md`（正式化 12 维 `H`-归一化 `vla_action_chunk` 与 `propState`）；基于 `Back to the future cafe` + G2 自拍的 2~3 个桌面 3DGS 场景，实现视角/摆位/光照随机化自动 Rollout（Oracle + VLM 蒸馏 + 少量 DAgger），导出 LeRobot（Parquet + MP4）数据集（`≥ 500` 条轨迹）；在 `brain/` 新增 `VLAActionExpertBackend` 并在 RTX 5080 上完成首版 `3B` 级 VLA（QLoRA + Flow-Matching Action Head）微调与 `10–20 Hz` 闭环控制。 | UE Automation Test 与 `brain/` `pytest` 全绿；LeRobot 数据集时间戳同步误差 `< 10 ms`；Seen / Unseen 3DGS 场景连续动作闭环任务成功率 `≥ 70%` / `≥ 50%`，UE 端全程保持 `60 FPS` 且零滑步。 | G2 |
+| **G4 — Real-Camera Zero-Shot 迁移评测、打包运行时加载与 iOS 验证** | 将 G3 训练好的 VLA 切回 M1/M4 实时摄像头 AR 做 Zero-Shot 迁移评测并补采少量 DAgger 数据；落地 `FWanzerRuntimeSplatLoader`（`GaussianSplat::RegisterExternalProxySource`）解除 `WITH_EDITORONLY_DATA` 限制，并在 iOS Mobile Deferred 上压测 `≤ 350k splats` 渲染预算。 | 产出与 M2/M3 VLM 基线的量化对比评测报告（成功率、端到端延迟、迁移率）；打包版支持运行时加载 `.ply`；iOS 真机在预算内稳定 `≥ 60 FPS`。 | G3 + M4 |
+
+---
+
+## 5. 与现有代码/文档的对齐检查清单
+
+- **首发机体锁定**：G0–G4 唯一聚焦 **Zenith HW2（`wap002`）**，所有受击半径、冲量、速度动作空间严格基于 `H` 归一化。
+- **坐标系红线**：3DGS 点云、代理碰撞网格、VLA 观测与动作块在协议/Python 侧一律 **RH Z-up 米制**，UE 边界唯一通过 `FWanzerCoordConvert` 转换。
+- **架构边界红线**：UE 客户端不直连任何大模型推理 SDK；VLA 推理与训练完全托管在 `brain/` 与 `tools/`，经 WebSocket 异步通信，严禁阻塞 GameThread。
+- **仓库体积与版权红线**：`.ply`、重建中间帧、LeRobot `.parquet`/`.mp4` 数据集与 VLA 权重严禁提交 Git（已在 `.gitignore` 中配置保护）。
