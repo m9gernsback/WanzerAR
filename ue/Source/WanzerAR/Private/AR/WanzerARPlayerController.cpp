@@ -1,6 +1,7 @@
 #include "AR/WanzerARPlayerController.h"
 #include "AR/WanzerInputConfigDataAsset.h"
 #include "AR/WanzerSceneMeshActor.h"
+#include "AR/WanzerInteractiveSplatPropActor.h"
 #include "AR/WanzerDesktopARProvider.h"
 #include "AR/WanzerARCameraRig.h"
 #include "AR/WanzerARHUD.h"
@@ -13,6 +14,7 @@
 #include "Camera/CameraActor.h"
 #include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
+#include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/Paths.h"
 
@@ -772,10 +774,30 @@ void AWanzerARPlayerController::OnBreakNextPart(const FInputActionValue&)
 
 void AWanzerARPlayerController::OnRepairMech(const FInputActionValue&)
 {
+	int32 ResetPropCount = 0;
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<AWanzerInteractiveSplatPropActor> It(World); It; ++It)
+		{
+			if (AWanzerInteractiveSplatPropActor* Prop = *It)
+			{
+				Prop->ResetPropState();
+				++ResetPropCount;
+			}
+		}
+	}
+
 	if (AWanzerCharacter* Wanzer = FindActiveWanzer())
 	{
 		Wanzer->RepairAllParts();
-		ShowToast(TEXT("Field Repair Complete: All 4 parts 100% integrity & Defect cleared"));
+		if (ResetPropCount > 0)
+		{
+			ShowToast(FString::Printf(TEXT("Field Repair Complete + Reset %d 3DGS Interactive Prop(s)"), ResetPropCount));
+		}
+		else
+		{
+			ShowToast(TEXT("Field Repair Complete: All 4 parts 100% integrity & Defect cleared"));
+		}
 	}
 }
 

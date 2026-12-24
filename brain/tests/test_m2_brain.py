@@ -214,3 +214,56 @@ def test_websocket_closed_loop_path_blocked_replanning() -> None:
     # 5) Binary keyframe stream smoke test
     with client.websocket_connect("/ws/stream/m2-replan") as stream_ws:
         stream_ws.send_bytes(_build_ue_binary_packet())
+
+
+@pytest.mark.anyio
+async def test_g1_cafe_3dgs_prop_natural_language_attack_planning() -> None:
+    """G1: Brain targets interactive 3DGS cafe props (jukebox & table_caddy) by natural language."""
+    planner = MockPlannerBackend()
+    graph = SceneGraphPayload(
+        revision=3,
+        floorZ=0.0,
+        objects=[
+            {
+                "id": "prop_jukebox",
+                "somId": "M1",
+                "label": "jukebox",
+                "bbox3d": {"min": [-1.85, 2.30, 0.0], "max": [-0.96, 2.99, 1.56]},
+                "centroid": [-1.404, 2.645, 0.782],
+                "topSurfaceZ": 1.56,
+                "confidence": 1.0,
+                "affordances": ["target", "obstacle", "cover"],
+            },
+            {
+                "id": "prop_table_caddy",
+                "somId": "M2",
+                "label": "table_caddy",
+                "bbox3d": {"min": [1.07, 0.73, 0.75], "max": [1.20, 1.23, 0.92]},
+                "centroid": [1.134, 0.979, 0.834],
+                "topSurfaceZ": 0.92,
+                "confidence": 1.0,
+                "affordances": ["target", "obstacle", "cover"],
+            },
+        ],
+    )
+    ctx = PlannerContext(session_id="g1-cafe", mech_id="wap002", state=None, scene_graph=graph)
+
+    plan_juke = await planner.plan(
+        UserCommandPayload(commandId="cmd-juke", text="用轨炮打爆点唱机"),
+        ctx,
+    )
+    assert len(plan_juke.steps) == 1
+    assert plan_juke.steps[0].skill == "attack_target"
+    assert plan_juke.steps[0].params["weapon"] == "railgun"
+    assert plan_juke.steps[0].params["burstCount"] == 2
+    assert plan_juke.steps[0].params["targetPos"] == [-1.404, 2.645, 0.782]
+
+    plan_caddy = await planner.plan(
+        UserCommandPayload(commandId="cmd-caddy", text="用肩炮射击桌上的调料瓶"),
+        ctx,
+    )
+    assert len(plan_caddy.steps) == 1
+    assert plan_caddy.steps[0].skill == "attack_target"
+    assert plan_caddy.steps[0].params["weapon"] == "shoulder"
+    assert plan_caddy.steps[0].params["targetPos"] == [1.134, 0.979, 0.834]
+

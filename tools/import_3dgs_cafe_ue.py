@@ -1,17 +1,22 @@
 #!/usr/bin/env python
-"""UE 5.9 Editor Python script (G0):
-Import the downloaded 'Back to the future cafe' 3DGS scene.ply and build
-the hybrid-rendering sandbox level /Game/Maps/L_3DGS_CafeSandbox.
+"""UE 5.9 Editor Python script (G0 + G1):
+Import the split 'Back to the future cafe' 3DGS assets (patched background.ply +
+interactive props prop_jukebox.ply & prop_table_caddy.ply), build the GPU Niagara
+splat deformation system /Game/VFX/NS_Wanzer_SplatPropDeform (Reader->SimStage->Writer
++ UNiagaraSplatRendererProperties), and construct /Game/Maps/L_3DGS_CafeSandbox.
 
 What it builds:
-  1. /Game/3DGS/Local/GS_BackToTheFutureCafe  (gitignored 997k splats, SH3)
-  2. /Game/Materials/M_3DGS_ContactShadow     (AfterDOF BLEND_MODULATE contact shadow)
-  3. /Game/Maps/L_3DGS_CafeSandbox
-       - AGaussianSplatActor (bInvertToneCurve=True, aligned so floor Z ~ 0.39 cm)
-       - Hidden floor collision plane + coarse hidden obstacle boxes extracted from
-         the PLY occupancy grid (Chaos + Dynamic Recast NavMesh + bCastHiddenShadow)
+  1. /Game/3DGS/Local/GS_Cafe_Background     (979.6k splats, patched floor & tabletop)
+  2. /Game/3DGS/Local/GS_Prop_Jukebox        (18.8k splats, re-centered Wurlitzer jukebox)
+  3. /Game/3DGS/Local/GS_Prop_TableCaddy     (3.2k splats, re-centered tabletop caddy)
+  4. /Game/VFX/NS_Wanzer_SplatPropDeform     (GPU SimStage dent/scorch/flash/shatter + SplatRenderer debris)
+  5. /Game/Materials/M_3DGS_ContactShadow    (AfterDOF BLEND_MODULATE contact shadow)
+  6. /Game/Maps/L_3DGS_CafeSandbox
+       - AGaussianSplatActor (patched background, bInvertToneCurve=False for TileRendering=1)
+       - 2x AWanzerInteractiveSplatPropActor (Cafe_Prop_Jukebox + Cafe_Prop_TableCaddy)
+       - Hidden floor + Booth Table 1 tabletop collider + coarse obstacle proxies (bCastHiddenShadow=True)
        - AWanzerCharacter (Zenith HW2 at Room scale, H ~ 121 cm) + AfterDOF contact shadow
-       - Cafe lighting rig + dual verification cameras (Hero & Foreground Occlusion)
+       - Cafe lighting rig + calibrated +0.35 EV PostProcess + dual verification cameras
 
 Attribution:
   "Back to the future cafe" by Agustin Latienda (https://superspl.at/scene/b49c8638),
@@ -24,15 +29,20 @@ Run headless:
         -nop4 -unattended -NoSound -AllowCommandletRendering
 """
 
+import json
 import math
 import os
 import struct
 import unreal
 
-PLY_REL_PATH = os.path.join("assets", "local", "3dgs", "bttf_cafe", "scene.ply")
+RAW_PLY_REL_PATH = os.path.join("assets", "local", "3dgs", "bttf_cafe", "scene.ply")
+SPLIT_DIR_REL_PATH = os.path.join("assets", "local", "3dgs", "bttf_cafe", "split")
+SPLIT_MANIFEST_NAME = "split_manifest.json"
+
 SPLAT_DEST_DIR = "/Game/3DGS/Local"
-SPLAT_ASSET_NAME = "GS_BackToTheFutureCafe"
-SPLAT_ASSET_PATH = f"{SPLAT_DEST_DIR}/{SPLAT_ASSET_NAME}"
+BG_SPLAT_NAME = "GS_Cafe_Background"
+VFX_DEST_DIR = "/Game/VFX"
+VFX_SYSTEM_NAME = "NS_Wanzer_SplatPropDeform"
 MAT_DEST_DIR = "/Game/Materials"
 CONTACT_SHADOW_MAT_NAME = "M_3DGS_ContactShadow"
 CONTACT_SHADOW_MAT_PATH = f"{MAT_DEST_DIR}/{CONTACT_SHADOW_MAT_NAME}"
@@ -44,13 +54,9 @@ def get_repo_root():
     return os.path.abspath(os.path.join(proj_dir, os.pardir))
 
 
-def analyze_ply_floor_and_obstacles(ply_path):
-    """Extract floor Z (cm) and coarse obstacle boxes in UE LH Z-up cm coordinates.
-
-    Matches UE 5.9 UGaussianSplatFactory RH_RDF conversion (ImportScale=100):
-        UE.X =  PLY.Z * 100
-        UE.Y =  PLY.X * 100
-        UE.Z = -PLY.Y * 100
+def analyze_ply_floor_and_obstacles(ply_path, prop_clear_boxes):
+    """Extract floor Z (cm) and coarse obstacle boxes in UE LH Z-up cm coordinates,
+    excluding interactive prop footprints so Chaos props never interpenetrate static proxies.
     """
     with open(ply_path, "rb") as f:
         while True:
@@ -89,15 +95,22 @@ def analyze_ply_floor_and_obstacles(ply_path):
     z_floor_samples.sort()
     floor_z = z_floor_samples[len(z_floor_samples) // 2] if z_floor_samples else 0.0
 
-    # Keep dense interior obstacle cells (tables, counters, chairs) and merge adjacent runs along Y
-    # Exclude the primary open walkway spawn zone around (-150, 50) so Zenith spawns cleanly.
     solid_cells = {}
     for (gx, gy), (cnt, max_z) in obs_cells.items():
         if cnt < 28:
             continue
         cx = (gx + 0.5) * cell_cm
         cy = (gy + 0.5) * cell_cm
+        # Keep Zenith spawn walkway clear
         if math.hypot(cx - (-150.0), cy - 50.0) < 95.0:
+            continue
+        # Keep extracted interactive prop footprints and Booth Table 1 (handled by dedicated precision tabletop proxy) clear
+        skip = False
+        for bx0, bx1, by0, by1 in prop_clear_boxes:
+            if (bx0 - 30.0) <= cx <= (bx1 + 30.0) and (by0 - 30.0) <= cy <= (by1 + 30.0):
+                skip = True
+                break
+        if skip:
             continue
         solid_cells[(gx, gy)] = min(max(max_z, 55.0), 180.0)
 
@@ -142,19 +155,20 @@ def analyze_ply_floor_and_obstacles(ply_path):
     return floor_z, obstacle_proxies
 
 
-def import_gaussian_splat(ply_path):
+def import_gaussian_splat(ply_path, dest_name):
+    asset_path = f"{SPLAT_DEST_DIR}/{dest_name}"
     force_reimport = os.environ.get("WANZER_FORCE_REIMPORT", "").strip() in {"1", "true", "True"}
-    if not force_reimport and unreal.EditorAssetLibrary.does_asset_exist(SPLAT_ASSET_PATH):
-        asset = unreal.EditorAssetLibrary.load_asset(SPLAT_ASSET_PATH)
+    if not force_reimport and unreal.EditorAssetLibrary.does_asset_exist(asset_path):
+        asset = unreal.EditorAssetLibrary.load_asset(asset_path)
         if asset:
-            unreal.log(f"[import_3dgs_cafe] Reusing existing asset: {SPLAT_ASSET_PATH}")
+            unreal.log(f"[import_3dgs_cafe] Reusing existing asset: {asset_path}")
             return asset
 
     unreal.EditorAssetLibrary.make_directory(SPLAT_DEST_DIR)
     task = unreal.AssetImportTask()
     task.filename = ply_path
     task.destination_path = SPLAT_DEST_DIR
-    task.destination_name = SPLAT_ASSET_NAME
+    task.destination_name = dest_name
     task.replace_existing = True
     task.automated = True
     task.save = True
@@ -162,24 +176,17 @@ def import_gaussian_splat(ply_path):
     asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
     asset_tools.import_asset_tasks([task])
 
-    asset = unreal.EditorAssetLibrary.load_asset(SPLAT_ASSET_PATH)
+    asset = unreal.EditorAssetLibrary.load_asset(asset_path)
     if not asset:
-        raise RuntimeError(f"Failed to import GaussianSplat asset at {SPLAT_ASSET_PATH}")
+        raise RuntimeError(f"Failed to import GaussianSplat asset at {asset_path}")
 
     unreal.EditorAssetLibrary.save_loaded_asset(asset)
-    unreal.log(f"[import_3dgs_cafe] Imported & saved {SPLAT_ASSET_PATH}")
+    unreal.log(f"[import_3dgs_cafe] Imported & saved {asset_path}")
     return asset
 
 
 def build_after_dof_contact_shadow_material():
-    """Build M_3DGS_ContactShadow: AfterDOF BLEND_MODULATE soft radial contact shadow.
-
-    Why AfterDOF + BLEND_MODULATE:
-      UE 5.9 renders 3DGS in EPostProcessingPass::BeforeDOF. An opaque BasePass floor
-      shadow catcher would write SceneDepth and cull 3DGS floor splats. Rendering a
-      depth-read-only AfterDOF Modulate contact shadow multiplies smoothly onto the
-      already-composited 3DGS floor without depth conflicts and stays Mobile ES3.1 safe.
-    """
+    """Build M_3DGS_ContactShadow: AfterDOF BLEND_MODULATE soft radial contact shadow."""
     mel = unreal.MaterialEditingLibrary
     if unreal.EditorAssetLibrary.does_asset_exist(CONTACT_SHADOW_MAT_PATH):
         mat = unreal.EditorAssetLibrary.load_asset(CONTACT_SHADOW_MAT_PATH)
@@ -193,22 +200,14 @@ def build_after_dof_contact_shadow_material():
             unreal.MaterialFactoryNew(),
         )
 
-    # Set MSM_UNLIT before BLEND_MODULATE so UE does not trigger a transient lit-modulate compile warning
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MODULATE)
     mtp_enum = getattr(unreal, "MaterialTranslucencyPass", None)
     if mtp_enum is not None and hasattr(mtp_enum, "MTP_AFTER_DOF"):
         mat.set_editor_property("translucency_pass", mtp_enum.MTP_AFTER_DOF)
-    else:
-        # Default UE translucency_pass is already AfterDOF; log resolved value for verification
-        unreal.log(f"[import_3dgs_cafe] translucency_pass kept at default: {mat.get_editor_property('translucency_pass')}")
     mat.set_editor_property("two_sided", True)
 
-    # Radial soft shadow mask from UV centered at (0.5, 0.5):
-    # dist = length((UV - 0.5) * 2.0), falloff = saturate(1 - dist)^2.2
-    # Emissive (Modulate factor) = lerp(1.0, 1.0 - ShadowStrength, falloff)
     uv = mel.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -950, 0)
-
     c_half = mel.create_material_expression(mat, unreal.MaterialExpressionConstant2Vector, -950, 120)
     c_half.set_editor_property("r", 0.5)
     c_half.set_editor_property("g", 0.5)
@@ -224,7 +223,6 @@ def build_after_dof_contact_shadow_material():
     mel.connect_material_expressions(sub_center, "", mul_two, "A")
     mel.connect_material_expressions(c_two, "", mul_two, "B")
 
-    # Dot(v, v) = r^2 in [0, 1] inside inscribed circle
     dot_r2 = mel.create_material_expression(mat, unreal.MaterialExpressionDotProduct, -420, 40)
     mel.connect_material_expressions(mul_two, "", dot_r2, "A")
     mel.connect_material_expressions(mul_two, "", dot_r2, "B")
@@ -265,8 +263,7 @@ def build_after_dof_contact_shadow_material():
     return mat
 
 
-def build_cafe_lighting(actor_sub):
-    # Warm indoor diner directional key light shining onto Zenith's front-3/4 armor
+def build_cafe_lighting(actor_sub, multi_proxy_tile_mode=True):
     key = actor_sub.spawn_actor_from_class(
         unreal.DirectionalLight,
         unreal.Vector(0, 0, 400),
@@ -274,12 +271,11 @@ def build_cafe_lighting(actor_sub):
     )
     key.set_actor_label("Cafe_KeyDirectionalLight")
     key_comp = key.get_component_by_class(unreal.DirectionalLightComponent)
-    key_comp.set_editor_property("intensity", 6.2)
+    key_comp.set_editor_property("intensity", 5.8)
     key_comp.set_editor_property("light_color", unreal.Color(255, 244, 226, 255))
     key_comp.set_editor_property("cast_shadows", True)
     key_comp.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
 
-    # Front-left cool-neutral fill PointLight to bring out Zenith's gunmetal specular bevels
     fill = actor_sub.spawn_actor_from_class(
         unreal.PointLight,
         unreal.Vector(-240, -60, 145),
@@ -288,12 +284,11 @@ def build_cafe_lighting(actor_sub):
     fill.set_actor_label("Cafe_WindowFillLight")
     fill_comp = fill.get_component_by_class(unreal.PointLightComponent)
     fill_comp.set_editor_property("intensity_units", unreal.LightUnits.UNITLESS)
-    fill_comp.set_editor_property("intensity", 24.0)
+    fill_comp.set_editor_property("intensity", 22.0)
     fill_comp.set_editor_property("attenuation_radius", 1200.0)
     fill_comp.set_editor_property("light_color", unreal.Color(232, 242, 255, 255))
     fill_comp.set_editor_property("cast_shadows", False)
 
-    # Real-time cubemap IBL so Zenith metallic armor (~0.55) matches bright cafe bounce light
     sky = actor_sub.spawn_actor_from_class(unreal.SkyLight, unreal.Vector(0, 0, 500), unreal.Rotator(0, 0, 0))
     sky.set_actor_label("Cafe_SkyLight_IBL")
     sky_comp = sky.get_component_by_class(unreal.SkyLightComponent)
@@ -302,11 +297,12 @@ def build_cafe_lighting(actor_sub):
     cube = unreal.load_asset("/Engine/EditorMaterials/AssetViewer/EpicQuadPanorama_CC+EV1.EpicQuadPanorama_CC+EV1")
     if cube:
         sky_comp.set_editor_property("cubemap", cube)
-    sky_comp.set_editor_property("intensity", 1.85)
+    sky_comp.set_editor_property("intensity", 1.75)
     sky_comp.set_editor_property("light_color", unreal.Color(255, 248, 238, 255))
     sky_comp.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
 
-    # Unbound PostProcessVolume locking stable exposure (works cleanly with bInvertToneCurve)
+    # Exposure calibration: when TileRendering=1 forces bInvertToneCurve=false (UE 5.9.0),
+    # a +0.35 EV bias keeps the 3DGS diner vibrant without clipping Zenith's HDR metallic highlights.
     ppv = actor_sub.spawn_actor_from_class(unreal.PostProcessVolume, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0))
     ppv.set_actor_label("Cafe_PostProcess")
     ppv.set_editor_property("unbound", True)
@@ -316,7 +312,7 @@ def build_cafe_lighting(actor_sub):
     s.set_editor_property("override_auto_exposure_bias", True)
     s.set_editor_property("auto_exposure_min_brightness", 1.0)
     s.set_editor_property("auto_exposure_max_brightness", 1.0)
-    s.set_editor_property("auto_exposure_bias", 0.0)
+    s.set_editor_property("auto_exposure_bias", 0.35 if multi_proxy_tile_mode else 0.0)
     s.set_editor_property("override_bloom_intensity", True)
     s.set_editor_property("override_bloom_threshold", True)
     s.set_editor_property("bloom_intensity", 0.25)
@@ -324,13 +320,21 @@ def build_cafe_lighting(actor_sub):
     ppv.set_editor_property("settings", s)
 
 
-def build_cafe_sandbox_level(splat_asset, contact_shadow_mat, floor_z, obstacle_proxies):
+def build_cafe_sandbox_level(
+    bg_splat_asset,
+    prop_records,
+    deform_niagara_sys,
+    contact_shadow_mat,
+    floor_z,
+    obstacle_proxies,
+):
     actor_sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     world = unreal.EditorLoadingAndSavingUtils.new_blank_map(False)
 
-    build_cafe_lighting(actor_sub)
+    multi_proxy_tile_mode = len(prop_records) > 0
+    build_cafe_lighting(actor_sub, multi_proxy_tile_mode=multi_proxy_tile_mode)
 
-    # 1. Spawn AGaussianSplatActor with Back to the future cafe
+    # 1. Spawn patched static cafe background AGaussianSplatActor
     splat_actor_cls = unreal.load_class(None, "/Script/GaussianSplat.GaussianSplatActor")
     if not splat_actor_cls:
         raise RuntimeError("GaussianSplatActor class not found. Ensure GaussianSplat plugin is enabled.")
@@ -340,16 +344,17 @@ def build_cafe_sandbox_level(splat_asset, contact_shadow_mat, floor_z, obstacle_
         unreal.Vector(0.0, 0.0, -floor_z),
         unreal.Rotator(0.0, 0.0, 0.0),
     )
-    splat_actor.set_actor_label("Cafe_3DGS_Scene")
+    splat_actor.set_actor_label("Cafe_3DGS_Background")
     gs_comp = splat_actor.get_component_by_class(unreal.GaussianSplatComponent)
-    gs_comp.set_editor_property("asset", splat_asset)
+    gs_comp.set_editor_property("asset", bg_splat_asset)
     gs_comp.set_editor_property("point_scale_factor", 1.0)
     gs_comp.set_editor_property("opacity_scale", 1.0)
-    gs_comp.set_editor_property("invert_tone_curve", True)
+    # Keep bInvertToneCurve=False in multi-proxy G1 scenes so r.GaussianSplat.TileRendering=1 is genuinely active!
+    gs_comp.set_editor_property("invert_tone_curve", not multi_proxy_tile_mode)
     gs_comp.set_editor_property("inverse_tone_curve_strength", 1.0)
     gs_comp.set_editor_property("invert_expand_gamut", True)
 
-    # 2. Hidden solid floor collider at Z = 0 (Chaos + Dynamic NavMesh only; never writes BasePass depth)
+    # 2. Hidden solid floor collider at Z = 0
     cube_mesh = unreal.EditorAssetLibrary.load_asset("/Engine/BasicShapes/Cube")
     plane_mesh = unreal.EditorAssetLibrary.load_asset("/Engine/BasicShapes/Plane")
 
@@ -368,7 +373,25 @@ def build_cafe_sandbox_level(splat_asset, contact_shadow_mat, floor_z, obstacle_
     fc_comp.set_editor_property("cast_shadow", False)
     fc_comp.set_collision_profile_name("BlockAll")
 
-    # 3. Coarse hidden obstacle proxies extracted from PLY occupancy (NavMesh avoidance + HiddenShadow onto Zenith)
+    # 2b. Precision hidden Booth Table 1 tabletop collider (Z = 75 cm) so prop_table_caddy rests on the table
+    #     and tumbles realistically off the edge onto the checkerboard floor when Zenith blasts it!
+    table1_collider = actor_sub.spawn_actor_from_class(
+        unreal.StaticMeshActor,
+        unreal.Vector(60.0, -97.5, 37.5),
+        unreal.Rotator(0.0, 0.0, 0.0),
+    )
+    table1_collider.set_actor_label("Cafe_BoothTable1_Collider_Hidden")
+    table1_collider.set_actor_scale3d(unreal.Vector(1.38, 0.74, 0.75))  # X=[-9..129], Y=[-134.5..-60.5], Z=[0..75]
+    t1_comp = table1_collider.get_component_by_class(unreal.StaticMeshComponent)
+    if cube_mesh:
+        t1_comp.set_static_mesh(cube_mesh)
+    t1_comp.set_editor_property("hidden_in_game", True)
+    t1_comp.set_editor_property("visible", False)
+    t1_comp.set_editor_property("cast_shadow", True)
+    t1_comp.set_editor_property("cast_hidden_shadow", True)
+    t1_comp.set_collision_profile_name("BlockAll")
+
+    # 3. Coarse hidden obstacle proxies for NavMesh avoidance & hidden shadow casting
     for idx, proxy in enumerate(obstacle_proxies[:64]):
         cx, cy, cz = proxy["center"]
         sx, sy, sz = proxy["size"]
@@ -388,7 +411,42 @@ def build_cafe_sandbox_level(splat_asset, contact_shadow_mat, floor_z, obstacle_
         oc.set_editor_property("cast_hidden_shadow", True)
         oc.set_collision_profile_name("BlockAll")
 
-    # 4. Dynamic Recast NavMeshBoundsVolume spanning the cafe interior
+    # 4. Spawn G1 AWanzerInteractiveSplatPropActor instances (Jukebox + Tabletop Caddy)
+    prop_actor_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerInteractiveSplatPropActor")
+    if prop_actor_cls and prop_records:
+        for rec in prop_records:
+            meta = rec["meta"]
+            asset = rec["asset"]
+            cx, cy, cz = meta["world_center_ue_cm"]
+            sx, sy, sz = meta["size_ue_cm"]
+            ar, ag, ab = meta["mean_albedo_linear_rgb"]
+
+            # Nudge Z slightly (+0.2 cm) so Chaos box starts cleanly above floor/tabletop with zero initial depenetration jump
+            prop_actor = actor_sub.spawn_actor_from_class(
+                prop_actor_cls,
+                unreal.Vector(cx, cy, cz + 0.2),
+                unreal.Rotator(0.0, 0.0, 0.0),
+            )
+            prop_actor.set_actor_label(f"Cafe_Interactive_{meta['prop_id']}")
+            prop_actor.set_editor_property("display_name_zh", meta["display_name_zh"])
+            prop_actor.set_editor_property("invert_tone_curve", False)
+            if deform_niagara_sys:
+                prop_actor.set_editor_property("splat_deform_system_asset", deform_niagara_sys)
+            prop_actor.configure_prop(
+                meta["prop_id"],
+                meta["label"],
+                asset,
+                unreal.Vector(sx, sy, sz),
+                float(meta["mass_kg"]),
+                unreal.LinearColor(ar, ag, ab, 1.0),
+                meta.get("proxy_shape") == "cylinder",
+            )
+            unreal.log(
+                f"[import_3dgs_cafe] Spawned {meta['prop_id']} ({meta['num_splats']} splats) "
+                f"at ({cx:.1f}, {cy:.1f}, {cz:.1f}) cm"
+            )
+
+    # 5. Dynamic Recast NavMeshBoundsVolume spanning the cafe interior
     nav_vol = actor_sub.spawn_actor_from_class(
         unreal.NavMeshBoundsVolume,
         unreal.Vector(-50.0, -200.0, 120.0),
@@ -398,7 +456,7 @@ def build_cafe_sandbox_level(splat_asset, contact_shadow_mat, floor_z, obstacle_
         nav_vol.set_actor_label("Cafe_NavMeshBounds")
         nav_vol.set_actor_scale3d(unreal.Vector(5.0, 8.0, 2.0))
 
-    # 5. Spawn Zenith HW2 on the open cafe floor at Room scale (H ~ 121 cm)
+    # 6. Spawn Zenith HW2 on the open cafe floor at Room scale (H ~ 121 cm), facing towards the Jukebox & Booth Table 1
     zenith_spawn = unreal.Vector(-150.0, 50.0, 44.0)
     wanzer_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerCharacter")
     zenith = None
@@ -406,7 +464,7 @@ def build_cafe_sandbox_level(splat_asset, contact_shadow_mat, floor_z, obstacle_
         zenith = actor_sub.spawn_actor_from_class(
             wanzer_cls,
             zenith_spawn,
-            unreal.Rotator(roll=0.0, pitch=0.0, yaw=-145.0),
+            unreal.Rotator(roll=0.0, pitch=0.0, yaw=-75.0),
         )
         zenith.set_actor_label("Zenith_HW2_Cafe")
         zenith.set_editor_property("initial_scale_preset", unreal.WanzerScalePreset.ROOM)
@@ -414,7 +472,7 @@ def build_cafe_sandbox_level(splat_asset, contact_shadow_mat, floor_z, obstacle_
     else:
         unreal.log_warning("[import_3dgs_cafe] WanzerCharacter class not found.")
 
-    # 6. AfterDOF Modulate contact shadow plane anchored cleanly at Z = 0.6 cm beneath Zenith
+    # 7. AfterDOF Modulate contact shadow plane beneath Zenith
     shadow_plane = actor_sub.spawn_actor_from_class(
         unreal.StaticMeshActor,
         unreal.Vector(zenith_spawn.x, zenith_spawn.y, 0.6),
@@ -440,16 +498,14 @@ def build_cafe_sandbox_level(splat_asset, contact_shadow_mat, floor_z, obstacle_
             False,
         )
 
-    # 7. Dual verification cameras:
-    #    (a) Hero 3/4 view along open cafe aisle
+    # 8. Verification cameras framing Zenith + Jukebox + Booth Table 1 Caddy
     cam_hero = actor_sub.spawn_actor_from_class(
         unreal.CameraActor,
-        unreal.Vector(-295.0, -95.0, 125.0),
-        unreal.Rotator(roll=0.0, pitch=-14.0, yaw=44.0),
+        unreal.Vector(-265.0, 145.0, 145.0),
+        unreal.Rotator(roll=0.0, pitch=-16.0, yaw=-48.0),
     )
     cam_hero.set_actor_label("Cam_Cafe_Hero")
 
-    #    (b) Foreground occlusion view looking across cafe tables/booths towards Zenith
     cam_occ = actor_sub.spawn_actor_from_class(
         unreal.CameraActor,
         unreal.Vector(120.0, 175.0, 105.0),
@@ -457,7 +513,6 @@ def build_cafe_sandbox_level(splat_asset, contact_shadow_mat, floor_z, obstacle_
     )
     cam_occ.set_actor_label("Cam_Cafe_OcclusionTest")
 
-    # World GameMode override
     gm_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerARGameMode")
     if world and gm_cls:
         ws = world.get_world_settings()
@@ -466,20 +521,58 @@ def build_cafe_sandbox_level(splat_asset, contact_shadow_mat, floor_z, obstacle_
     ok = unreal.EditorLoadingAndSavingUtils.save_map(world, MAP_PATH)
     if not ok:
         raise RuntimeError(f"Failed to save map: {MAP_PATH}")
-    unreal.log(f"[import_3dgs_cafe] Saved hybrid 3DGS sandbox level: {MAP_PATH}")
+    unreal.log(f"[import_3dgs_cafe] Saved G1 interactive 3DGS sandbox level: {MAP_PATH}")
 
 
 def main():
     repo_root = get_repo_root()
-    ply_path = os.path.join(repo_root, PLY_REL_PATH)
-    if not os.path.exists(ply_path):
-        raise RuntimeError(f"3DGS PLY not found: {ply_path}")
+    split_dir = os.path.join(repo_root, SPLIT_DIR_REL_PATH)
+    manifest_path = os.path.join(split_dir, SPLIT_MANIFEST_NAME)
 
-    floor_z, obstacle_proxies = analyze_ply_floor_and_obstacles(ply_path)
-    splat_asset = import_gaussian_splat(ply_path)
+    # Build & compile /Game/VFX/NS_Wanzer_SplatPropDeform via C++ NiagaraEditor builder
+    deform_sys = unreal.WanzerSplatNiagaraBuilder.build_splat_prop_deform_system(
+        VFX_DEST_DIR, VFX_SYSTEM_NAME, True
+    )
+    if not deform_sys:
+        raise RuntimeError("Failed to build /Game/VFX/NS_Wanzer_SplatPropDeform")
+    unreal.log(f"[import_3dgs_cafe] Built & compiled Niagara system: {deform_sys.get_path_name()}")
+
+    prop_records = []
+    prop_clear_boxes = [(-15.0, 135.0, -140.0, -55.0)]  # Keep Booth Table 1 clear for precision tabletop collider
+
+    if os.path.exists(manifest_path):
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+        bg_ply_path = os.path.join(split_dir, manifest["background_ply"])
+        floor_z = float(manifest["floor_z_cm"])
+        for pmeta in manifest["props"]:
+            cx, cy, _ = pmeta["world_center_ue_cm"]
+            sx, sy, _ = pmeta["size_ue_cm"]
+            prop_clear_boxes.append((cx - sx * 0.5, cx + sx * 0.5, cy - sy * 0.5, cy + sy * 0.5))
+            dest_name = "GS_" + "".join(part.capitalize() for part in pmeta["prop_id"].split("_"))
+            p_asset = import_gaussian_splat(os.path.join(split_dir, pmeta["ply_file"]), dest_name)
+            prop_records.append({"meta": pmeta, "asset": p_asset})
+    else:
+        bg_ply_path = os.path.join(repo_root, RAW_PLY_REL_PATH)
+        floor_z = 0.0
+
+    if not os.path.exists(bg_ply_path):
+        raise RuntimeError(f"3DGS background PLY not found: {bg_ply_path}")
+
+    analyzed_floor_z, obstacle_proxies = analyze_ply_floor_and_obstacles(bg_ply_path, prop_clear_boxes)
+    if floor_z == 0.0:
+        floor_z = analyzed_floor_z
+    bg_splat_asset = import_gaussian_splat(bg_ply_path, BG_SPLAT_NAME)
     contact_shadow_mat = build_after_dof_contact_shadow_material()
-    build_cafe_sandbox_level(splat_asset, contact_shadow_mat, floor_z, obstacle_proxies)
-    unreal.log("[import_3dgs_cafe] G0 import and L_3DGS_CafeSandbox build complete.")
+    build_cafe_sandbox_level(
+        bg_splat_asset,
+        prop_records,
+        deform_sys,
+        contact_shadow_mat,
+        floor_z,
+        obstacle_proxies,
+    )
+    unreal.log("[import_3dgs_cafe] G1 3DGS split import, Niagara build & L_3DGS_CafeSandbox build complete.")
 
 
 if __name__ == "__main__":

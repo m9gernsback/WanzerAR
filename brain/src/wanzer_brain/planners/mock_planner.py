@@ -19,11 +19,13 @@ class MockPlannerBackend(PlannerBackend):
 
     @staticmethod
     def _find_object_by_keywords(objects: list[SceneObject], keywords: tuple[str, ...]) -> SceneObject | None:
-        for obj in objects:
-            label_l = obj.label.lower()
-            som_l = (obj.somId or "").lower()
-            if any(k in label_l or k == som_l for k in keywords):
-                return obj
+        # Match keywords in priority order so semantic labels beat fallback SoM IDs (M1/M2)
+        for k in keywords:
+            for obj in objects:
+                label_l = obj.label.lower()
+                som_l = (obj.somId or "").lower()
+                if k in label_l or k == som_l:
+                    return obj
         return objects[0] if objects else None
 
     async def plan(
@@ -223,7 +225,13 @@ class MockPlannerBackend(PlannerBackend):
             summaries.append(f"{'助推滑步' if use_dash else '动态避障步行'}前往 ({tx:.2f}, {ty:.2f})m")
 
         if wants_attack:
-            target_obj = self._find_object_by_keywords(objects, ("mug", "target", "doll", "m2", "m1"))
+            # G1: Prioritize semantic 3DGS interactive prop keywords (jukebox, table_caddy, can, etc.)
+            if any(k in text for k in ("点唱机", "音箱", "jukebox")):
+                target_obj = self._find_object_by_keywords(objects, ("jukebox", "prop_jukebox", "m1"))
+            elif any(k in text for k in ("调料", "餐巾", "瓶", "桌上", "易拉罐", "caddy", "bottle", "can")):
+                target_obj = self._find_object_by_keywords(objects, ("table_caddy", "caddy", "can", "bottle", "m2", "m1"))
+            else:
+                target_obj = self._find_object_by_keywords(objects, ("jukebox", "table_caddy", "mug", "target", "doll", "m1", "m2"))
             target = list(target_obj.centroid) if target_obj else [0.55, -0.10, round(floor_z + 0.15, 3)]
             weapon = "gun"
             if "肩炮" in text or "shoulder" in text:
@@ -234,14 +242,16 @@ class MockPlannerBackend(PlannerBackend):
                 weapon = "both"
             elif "近战" in text or "打桩" in text or "melee" in text:
                 weapon = "melee"
+            burst = 2 if any(k in text for k in ("连射", "扫射", "打爆", "破坏", "burst", "destroy")) else 1
             steps.append(
                 SkillDirective(
                     skillId=f"s{len(steps) + 1}",
                     skill="attack_target",
-                    params={"targetPos": target, "weapon": weapon, "burstCount": 1},
+                    params={"targetPos": target, "weapon": weapon, "burstCount": burst},
                 )
             )
-            summaries.append(f"锁定目标并发起 {weapon} 攻击")
+            label_desc = target_obj.label if target_obj else "目标"
+            summaries.append(f"锁定 {label_desc} 并发起 {weapon} 攻击（x{burst}）")
 
         return SkillPlanPayload(
             planId=plan_id,

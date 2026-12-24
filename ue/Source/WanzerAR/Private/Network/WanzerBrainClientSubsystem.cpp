@@ -2,6 +2,7 @@
 #include "Core/WanzerCoordConvert.h"
 #include "Mech/WanzerCharacter.h"
 #include "AR/WanzerSceneMeshActor.h"
+#include "AR/WanzerInteractiveSplatPropActor.h"
 #include "AR/WanzerDesktopARProvider.h"
 #include "AR/WanzerARCameraRig.h"
 #include "Skills/WanzerSkillController.h"
@@ -11,6 +12,7 @@
 #include "Modules/ModuleManager.h"
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
+#include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
@@ -546,64 +548,89 @@ void UWanzerBrainClientSubsystem::PumpPeriodicTelemetry(float DeltaTime)
 		SendWanzerState(Wanzer->BuildProtocolState(ActiveSkillId));
 	}
 
-	// 2) Geometric Scene Graph summary at 1 Hz (floorZ + classified obstacles -> Brain RH Z-up meters)
+	// 2) Geometric + 3DGS Interactive Prop Scene Graph summary at 1 Hz (or immediately on prop impact/displacement > 0.15*H)
+	TArray<AWanzerInteractiveSplatPropActor*> SplatProps;
+	bool bAnyPropDirty = false;
+	const float Hcm = Wanzer ? FMath::Max(Wanzer->GetNormalizedMetrics().EffectiveHeightCm, 1.0f) : 120.0f;
+	for (TActorIterator<AWanzerInteractiveSplatPropActor> It(World); It; ++It)
+	{
+		if (AWanzerInteractiveSplatPropActor* Prop = *It)
+		{
+			SplatProps.Add(Prop);
+			if (Prop->ConsumeSceneGraphDirty(Hcm))
+			{
+				bAnyPropDirty = true;
+			}
+		}
+	}
+
 	SceneGraphUploadAccumSec += DeltaTime;
-	if (SceneActor && Wanzer && SceneGraphUploadAccumSec >= 1.0f)
+	if ((SceneActor || SplatProps.Num() > 0) && Wanzer && (bAnyPropDirty || SceneGraphUploadAccumSec >= 1.0f))
 	{
 		SceneGraphUploadAccumSec = 0.0f;
 		FWanzerSceneGraphPayload Graph;
 		Graph.Revision = ++UploadedSceneRevision;
-		const FVector FloorBrainM = UWanzerCoordConvert::UEPositionToBrainMeters(FVector(0.0, 0.0, SceneActor->GetSupportPlaneZCm()));
+		const float SupportZCm = SceneActor ? SceneActor->GetSupportPlaneZCm() : 0.0f;
+		const FVector FloorBrainM = UWanzerCoordConvert::UEPositionToBrainMeters(FVector(0.0, 0.0, SupportZCm));
 		Graph.FloorZBrainM = static_cast<float>(FloorBrainM.Z);
 
-		const TArray<FWanzerDetectedObstacle>& Obstacles = SceneActor->GetCachedObstacles();
-		const float Hcm = FMath::Max(Wanzer->GetNormalizedMetrics().EffectiveHeightCm, 1.0f);
-		for (int32 Idx = 0; Idx < Obstacles.Num(); ++Idx)
+		int32 NextSomIndex = 1;
+		// Include G1 dynamic 3DGS interactive props first so Brain SoM IDs (M1, M2, ...) target them directly
+		for (const AWanzerInteractiveSplatPropActor* Prop : SplatProps)
 		{
-			const FWanzerDetectedObstacle& Obs = Obstacles[Idx];
-			const FVector CenterBrainM = UWanzerCoordConvert::UEPositionToBrainMeters(Obs.WorldCenterCm);
-			const float HalfXY = 0.08f; // ~8 cm default tabletop cluster extent
-			const float HeightM = static_cast<float>(Obs.RelativeHeightCm * UWanzerCoordConvert::CmToMeters);
+			Graph.Objects.Add(Prop->BuildProtocolSceneObject(NextSomIndex++));
+		}
 
-			FWanzerSceneObject Obj;
-			Obj.Id = FString::Printf(TEXT("obs-%d"), Idx + 1);
-			Obj.SomId = FString::Printf(TEXT("M%d"), Idx + 1);
-			Obj.CentroidBrainM = CenterBrainM;
-			Obj.BBoxMinBrainM = FVector(CenterBrainM.X - HalfXY, CenterBrainM.Y - HalfXY, Graph.FloorZBrainM);
-			Obj.BBoxMaxBrainM = FVector(CenterBrainM.X + HalfXY, CenterBrainM.Y + HalfXY, Graph.FloorZBrainM + HeightM);
-			Obj.TopSurfaceZBrainM = Graph.FloorZBrainM + HeightM;
-			Obj.Confidence = 0.9f;
-
-			switch (Obs.TraversalClass)
+		if (SceneActor)
+		{
+			const TArray<FWanzerDetectedObstacle>& Obstacles = SceneActor->GetCachedObstacles();
+			for (int32 Idx = 0; Idx < Obstacles.Num(); ++Idx)
 			{
-			case EWanzerObstacleTraversal::Autostep:
-				Obj.Label = TEXT("low_step_book");
-				Obj.Affordances = { TEXT("walkable"), TEXT("obstacle") };
-				break;
-			case EWanzerObstacleTraversal::MantleBoost:
-				Obj.Label = TEXT("climbable_box");
-				Obj.Affordances = { TEXT("climbable"), TEXT("cover"), TEXT("obstacle") };
-				break;
-			default:
-				Obj.Label = TEXT("tall_obstacle_mug");
-				Obj.Affordances = { TEXT("cover"), TEXT("obstacle"), TEXT("target") };
-				break;
-			}
-			Graph.Objects.Add(MoveTemp(Obj));
+				const FWanzerDetectedObstacle& Obs = Obstacles[Idx];
+				const FVector CenterBrainM = UWanzerCoordConvert::UEPositionToBrainMeters(Obs.WorldCenterCm);
+				const float HalfXY = 0.08f; // ~8 cm default tabletop cluster extent
+				const float HeightM = static_cast<float>(Obs.RelativeHeightCm * UWanzerCoordConvert::CmToMeters);
 
-			// Emit climbable LedgeAnchor for [0.25H, 1.2H] obstacles
-			if (Obs.TraversalClass == EWanzerObstacleTraversal::MantleBoost)
-			{
-				FWanzerLedgeAnchor Ledge;
-				Ledge.Id = FString::Printf(TEXT("ledge-%d"), Idx + 1);
-				Ledge.ObjectId = FString::Printf(TEXT("obs-%d"), Idx + 1);
-				Ledge.StartBrainM = FVector(CenterBrainM.X - HalfXY - 0.06, CenterBrainM.Y, Graph.FloorZBrainM);
-				Ledge.EndBrainM = FVector(CenterBrainM.X, CenterBrainM.Y, Graph.FloorZBrainM + HeightM);
-				Ledge.NormalBrain = FVector(-1.0, 0.0, 0.0);
-				Ledge.TopZBrainM = Graph.FloorZBrainM + HeightM;
-				Ledge.BottomZBrainM = Graph.FloorZBrainM;
-				Ledge.HeightRatioH = Obs.RelativeHeightCm / Hcm;
-				Graph.Ledges.Add(MoveTemp(Ledge));
+				FWanzerSceneObject Obj;
+				Obj.Id = FString::Printf(TEXT("obs-%d"), Idx + 1);
+				Obj.SomId = FString::Printf(TEXT("M%d"), NextSomIndex++);
+				Obj.CentroidBrainM = CenterBrainM;
+				Obj.BBoxMinBrainM = FVector(CenterBrainM.X - HalfXY, CenterBrainM.Y - HalfXY, Graph.FloorZBrainM);
+				Obj.BBoxMaxBrainM = FVector(CenterBrainM.X + HalfXY, CenterBrainM.Y + HalfXY, Graph.FloorZBrainM + HeightM);
+				Obj.TopSurfaceZBrainM = Graph.FloorZBrainM + HeightM;
+				Obj.Confidence = 0.9f;
+
+				switch (Obs.TraversalClass)
+				{
+				case EWanzerObstacleTraversal::Autostep:
+					Obj.Label = TEXT("low_step_book");
+					Obj.Affordances = { TEXT("walkable"), TEXT("obstacle") };
+					break;
+				case EWanzerObstacleTraversal::MantleBoost:
+					Obj.Label = TEXT("climbable_box");
+					Obj.Affordances = { TEXT("climbable"), TEXT("cover"), TEXT("obstacle") };
+					break;
+				default:
+					Obj.Label = TEXT("tall_obstacle_mug");
+					Obj.Affordances = { TEXT("cover"), TEXT("obstacle"), TEXT("target") };
+					break;
+				}
+				Graph.Objects.Add(MoveTemp(Obj));
+
+				// Emit climbable LedgeAnchor for [0.25H, 1.2H] obstacles
+				if (Obs.TraversalClass == EWanzerObstacleTraversal::MantleBoost)
+				{
+					FWanzerLedgeAnchor Ledge;
+					Ledge.Id = FString::Printf(TEXT("ledge-%d"), Idx + 1);
+					Ledge.ObjectId = FString::Printf(TEXT("obs-%d"), Idx + 1);
+					Ledge.StartBrainM = FVector(CenterBrainM.X - HalfXY - 0.06, CenterBrainM.Y, Graph.FloorZBrainM);
+					Ledge.EndBrainM = FVector(CenterBrainM.X, CenterBrainM.Y, Graph.FloorZBrainM + HeightM);
+					Ledge.NormalBrain = FVector(-1.0, 0.0, 0.0);
+					Ledge.TopZBrainM = Graph.FloorZBrainM + HeightM;
+					Ledge.BottomZBrainM = Graph.FloorZBrainM;
+					Ledge.HeightRatioH = Obs.RelativeHeightCm / Hcm;
+					Graph.Ledges.Add(MoveTemp(Ledge));
+				}
 			}
 		}
 

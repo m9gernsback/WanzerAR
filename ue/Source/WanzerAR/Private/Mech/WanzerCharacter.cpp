@@ -2,6 +2,7 @@
 #include "Mech/WanzerAnimInstance.h"
 #include "Core/WanzerCoordConvert.h"
 #include "AR/WanzerSceneMeshActor.h"
+#include "AR/WanzerInteractiveSplatPropActor.h"
 #include "Skills/WanzerSkillController.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -614,6 +615,49 @@ FWanzerWeaponImpactRecord AWanzerCharacter::PerformWeaponTraceAndSpawnVfx(
 			Record.bHitWorld = true;
 			Record.ImpactPointCm = Hit.ImpactPoint;
 			Record.ImpactNormal = Hit.ImpactNormal.GetSafeNormal();
+
+			// G1: Deliver H-normalized Chaos + Niagara GPU deformation impact to 3DGS interactive props
+			if (AWanzerInteractiveSplatPropActor* SplatProp = Cast<AWanzerInteractiveSplatPropActor>(Hit.GetActor()))
+			{
+				const float Hcm = FMath::Max(CurrentMetrics.EffectiveHeightCm, 10.0f);
+				FWanzerPropImpactEvent PropEvent;
+				PropEvent.PropId = SplatProp->GetPropId();
+				PropEvent.HitWorldPosCm = Record.ImpactPointCm;
+				PropEvent.HitWorldDir = Dir;
+				PropEvent.WeaponType = Weapon;
+
+				float ImpulseScale = 2.4f;
+				switch (Weapon)
+				{
+				case EWanzerWeaponType::ShoulderCannon:
+					PropEvent.DamageEnergy = 0.48f;
+					PropEvent.DentRadiusCm = Hcm * 0.22f;
+					ImpulseScale = 4.8f;
+					break;
+				case EWanzerWeaponType::BothShot:
+					PropEvent.DamageEnergy = 0.62f;
+					PropEvent.DentRadiusCm = Hcm * 0.26f;
+					ImpulseScale = 5.8f;
+					break;
+				case EWanzerWeaponType::Railgun:
+					PropEvent.DamageEnergy = 1.00f;
+					PropEvent.DentRadiusCm = Hcm * 0.34f;
+					ImpulseScale = 9.5f;
+					break;
+				case EWanzerWeaponType::Melee:
+					PropEvent.DamageEnergy = 0.42f;
+					PropEvent.DentRadiusCm = Hcm * 0.20f;
+					ImpulseScale = 4.2f;
+					break;
+				default:
+					PropEvent.DamageEnergy = 0.20f;
+					PropEvent.DentRadiusCm = Hcm * 0.14f;
+					ImpulseScale = 2.2f;
+					break;
+				}
+				PropEvent.ImpulseNs = SplatProp->ProxyMassKg * ImpulseScale * (Hcm / 120.0f);
+				SplatProp->ApplyPropImpact(PropEvent, Hcm);
+			}
 
 			// Spawn H-normalized DBuffer scorch decal at real depth-mesh / obstacle surface normal
 			if (!ScorchDecalMaterial.IsNull())
@@ -2104,6 +2148,24 @@ void AWanzerCharacter::HandleCapsuleHit(
 	const double ApproachSpeed = FVector::DotProduct(PrevFrameVelocity2D, -Normal2D);
 	if ((bDashing || bEvadeStepActive) && ApproachSpeed >= static_cast<double>(MinSlamSpeed))
 	{
+		if (AWanzerInteractiveSplatPropActor* SplatProp = Cast<AWanzerInteractiveSplatPropActor>(OtherActor))
+		{
+			const float Hcm = FMath::Max(CurrentMetrics.EffectiveHeightCm, 10.0f);
+			FWanzerPropImpactEvent DashEvent;
+			DashEvent.PropId = SplatProp->GetPropId();
+			DashEvent.HitWorldPosCm = Hit.ImpactPoint;
+			DashEvent.HitWorldDir = -Normal2D;
+			DashEvent.WeaponType = EWanzerWeaponType::Melee;
+			DashEvent.DamageEnergy = 0.32f;
+			DashEvent.DentRadiusCm = Hcm * 0.18f;
+			DashEvent.ImpulseNs = SplatProp->ProxyMassKg * 3.8f * (Hcm / 120.0f);
+			SplatProp->ApplyPropImpact(DashEvent, Hcm);
+			// Lightweight interactive props get knocked aside cleanly without stun-locking Zenith
+			if (SplatProp->ProxyMassKg < 15.0f)
+			{
+				return;
+			}
+		}
 		TriggerWallCollisionImpact(Hit.ImpactPoint, Hit.ImpactNormal, static_cast<float>(ApproachSpeed));
 	}
 }
