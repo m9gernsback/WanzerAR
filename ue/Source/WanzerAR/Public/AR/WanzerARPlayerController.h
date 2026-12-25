@@ -4,11 +4,13 @@
 #include "GameFramework/PlayerController.h"
 #include "InputActionValue.h"
 #include "Core/WanzerScaleConfig.h"
+#include "AR/WanzerObserverCameraActor.h"
 #include "WanzerARPlayerController.generated.h"
 
 class AWanzerCharacter;
 class AWanzerSceneMeshActor;
 class AWanzerARCameraRig;
+class AWanzerPolicyCameraRig;
 class UWanzerInputConfigDataAsset;
 
 /**
@@ -64,6 +66,31 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Brain")
 	void SendBrainDemoCommand(const FString& CommandText);
 
+	// --- Decoupled Human Observer & Policy Sensor Camera Controls (ADR-003 Decision 3) ---
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|ObserverCamera")
+	void SetObserverCameraMode(EWanzerObserverCameraMode NewMode);
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|ObserverCamera")
+	void CycleObserverCameraMode();
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|ObserverCamera")
+	EWanzerObserverCameraMode GetObserverCameraMode() const;
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|VLA")
+	void TogglePolicyCameraPreview();
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|VLA")
+	void RandomizePolicyExoCamera();
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|VLA")
+	void TogglePolicyHeadEgoMask();
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|ObserverCamera")
+	AWanzerObserverCameraActor* FindActiveObserverCamera() const;
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|VLA")
+	AWanzerPolicyCameraRig* FindActivePolicyCameraRig() const;
+
 	/** Enable or disable the ARDebug InputMappingContext dynamically at runtime. */
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Input")
 	void SetARDebugInputEnabled(bool bEnabled);
@@ -90,6 +117,8 @@ public:
 protected:
 	void EnsureInputConfigResolved();
 	void RegisterInputMappingContexts();
+	void UpdateObserverInputMappingContext(EWanzerObserverCameraMode ActiveMode);
+	void EnsureDecoupledCamerasInitialized();
 
 	AWanzerCharacter* FindActiveWanzer() const;
 	AWanzerSceneMeshActor* FindActiveSceneMesh() const;
@@ -131,7 +160,22 @@ protected:
 	void OnCalibratePlaneAction(const FInputActionValue& Value);
 	void OnSendDemoCommandF1(const FInputActionValue& Value);
 	void OnSendDemoCommandF2(const FInputActionValue& Value);
+	void OnCycleObserverCameraAction(const FInputActionValue& Value);
+	void OnTogglePolicyPreviewAction(const FInputActionValue& Value);
+	void OnRandomizePolicyExoPoseAction(const FInputActionValue& Value);
+	void OnToggleHeadEgoMaskAction(const FInputActionValue& Value);
+	void OnObserverMove(const FInputActionValue& Value);
+	void OnObserverElevate(const FInputActionValue& Value);
+	void OnObserverLook(const FInputActionValue& Value);
+	void OnObserverZoom(const FInputActionValue& Value);
 
+	UPROPERTY(Transient)
+	TWeakObjectPtr<AWanzerObserverCameraActor> CachedObserverCamera;
+
+	UPROPERTY(Transient)
+	TWeakObjectPtr<AWanzerPolicyCameraRig> CachedPolicyCameraRig;
+
+	bool bObserverImcMounted = false;
 	bool bSitToggleState = false;
 	bool bCursorAimTrackingEnabled = false;
 	int32 CoverCycleStep = 0;

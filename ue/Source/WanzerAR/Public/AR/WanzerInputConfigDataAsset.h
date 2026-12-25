@@ -46,6 +46,13 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
 	int32 ARDebugMappingPriority = 10;
 
+	/** Dynamically mounted ONLY while Human Observer Camera is in FreeFly or OrbitZenith mode. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
+	TObjectPtr<UInputMappingContext> ObserverCameraMappingContext;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
+	int32 ObserverCameraMappingPriority = 20;
+
 	// --- Core Actions ---
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Core")
 	TObjectPtr<UInputAction> IA_Navigate;
@@ -146,7 +153,44 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|ARDebug")
 	TObjectPtr<UInputAction> IA_DemoCommand2;
 
-	/** Returns true when all 3 IMCs and all 20 InputActions are assigned. */
+	// --- Decoupled Human Observer & Policy Sensor Actions (ADR-003 Decision 3) ---
+	/** Cycle Human Observer Viewport mode: FixedAR -> FreeFly -> OrbitZenith -> HeadPreview (Tab). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Observer")
+	TObjectPtr<UInputAction> IA_CycleObserverCamera;
+
+	/** Toggle live clean 224x224 Policy Sensor PIP preview on HUD (F3). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Observer")
+	TObjectPtr<UInputAction> IA_TogglePolicyPreview;
+
+	/** Domain-randomize exo_ar policy camera pose inside the 3DGS frustum envelope (F5). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Observer")
+	TObjectPtr<UInputAction> IA_RandomizePolicyExoPose;
+
+	/** Toggle image_mask.head_ego to preview View Dropout & G4 monocular AR Zero-Shot degradation (F6). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Observer")
+	TObjectPtr<UInputAction> IA_ToggleHeadEgoMask;
+
+	/** Axis2D (X=Right, Y=Forward) FreeFly / Orbit motion (mounted only in FreeFly / OrbitZenith). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Observer")
+	TObjectPtr<UInputAction> IA_ObserverMove;
+
+	/** Axis1D (+1 Up / -1 Down) vertical camera elevation in FreeFly / OrbitZenith. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Observer")
+	TObjectPtr<UInputAction> IA_ObserverElevate;
+
+	/** Boolean chord gate (MMB or RMB) enabling mouse look / orbit drag without hijacking LMB navigation. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Observer")
+	TObjectPtr<UInputAction> IA_ObserverLookEngage;
+
+	/** Axis2D mouse look / orbit delta (chorded with IA_ObserverLookEngage). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Observer")
+	TObjectPtr<UInputAction> IA_ObserverLook;
+
+	/** Axis1D mouse wheel zoom (OrbitZenith) or fly speed multiplier (FreeFly). */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Observer")
+	TObjectPtr<UInputAction> IA_ObserverZoom;
+
+	/** Returns true when all layered IMCs and InputActions are assigned. */
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Input")
 	bool IsComplete() const;
 

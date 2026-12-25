@@ -2,6 +2,8 @@
 #include "AR/WanzerSceneMeshActor.h"
 #include "AR/WanzerDesktopARProvider.h"
 #include "AR/WanzerARCameraRig.h"
+#include "AR/WanzerObserverCameraActor.h"
+#include "AR/WanzerPolicyCameraRig.h"
 #include "Core/WanzerCoordConvert.h"
 #include "Mech/WanzerCharacter.h"
 #include "Mech/WanzerAnimInstance.h"
@@ -12,6 +14,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/Texture2D.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Kismet/GameplayStatics.h"
@@ -155,6 +158,10 @@ void AWanzerARHUD::DrawHUD()
 		UGameplayStatics::GetActorOfClass(GetWorld(), AWanzerCharacter::StaticClass()));
 	AWanzerARCameraRig* CamRig = Cast<AWanzerARCameraRig>(
 		UGameplayStatics::GetActorOfClass(GetWorld(), AWanzerARCameraRig::StaticClass()));
+	AWanzerObserverCameraActor* ObserverCam = Cast<AWanzerObserverCameraActor>(
+		UGameplayStatics::GetActorOfClass(GetWorld(), AWanzerObserverCameraActor::StaticClass()));
+	AWanzerPolicyCameraRig* PolicyRig = Cast<AWanzerPolicyCameraRig>(
+		UGameplayStatics::GetActorOfClass(GetWorld(), AWanzerPolicyCameraRig::StaticClass()));
 	UWanzerBrainClientSubsystem* Brain = GetWorld()->GetGameInstance()
 		? GetWorld()->GetGameInstance()->GetSubsystem<UWanzerBrainClientSubsystem>()
 		: nullptr;
@@ -163,8 +170,8 @@ void AWanzerARHUD::DrawHUD()
 	// Top-left telemetry card
 	const float PanelX = 16.0f;
 	const float PanelY = 16.0f;
-	const float PanelW = 630.0f;
-	const float PanelH = 312.0f;
+	const float PanelW = 650.0f;
+	const float PanelH = 352.0f;
 	DrawRect(FLinearColor(0.03f, 0.04f, 0.06f, 0.78f), PanelX, PanelY, PanelW, PanelH);
 
 	const FLinearColor FpsColor = (Fps >= 55.0f)
@@ -333,6 +340,31 @@ void AWanzerARHUD::DrawHUD()
 	DrawText(
 		FString::Printf(TEXT("Brain: %s | Skill: %s"), *BrainConnStr, *SkillStr),
 		BrainColor, TextX, CursorY, GEngine->GetSmallFont(), 0.98f);
+	CursorY += LineH;
+
+	// Decoupled Human Observer vs Policy Sensor telemetry
+	const FString ObsModeStr = ObserverCam
+		? AWanzerObserverCameraActor::GetModeDisplayName(ObserverCam->GetObserverMode())
+		: TEXT("FixedAR");
+	if (PolicyRig)
+	{
+		const FWanzerPolicyImageMask& Mask = PolicyRig->GetImageMask();
+		DrawText(
+			FString::Printf(TEXT("Cameras [Decoupled]: Observer=%s | Policy %dx%d: exo_ar=%s head_ego=%s (PIP:%s)"),
+				*ObsModeStr,
+				PolicyRig->PolicyImageSize,
+				PolicyRig->PolicyImageSize,
+				Mask.bExoAr ? TEXT("ON") : TEXT("MASK"),
+				Mask.bHeadEgo ? TEXT("ON") : TEXT("MASK"),
+				bShowPolicyPreviewPip ? TEXT("ON") : TEXT("F3")),
+			FLinearColor(0.62f, 0.92f, 1.0f), TextX, CursorY, GEngine->GetSmallFont(), 0.95f);
+	}
+	else
+	{
+		DrawText(
+			FString::Printf(TEXT("Cameras: Observer=%s | PolicyRig: Pending"), *ObsModeStr),
+			FLinearColor(0.62f, 0.92f, 1.0f), TextX, CursorY, GEngine->GetSmallFont(), 0.95f);
+	}
 	CursorY += LineH + 3.0f;
 
 	DrawText(
@@ -350,6 +382,10 @@ void AWanzerARHUD::DrawHUD()
 	DrawText(
 		TEXT("B: Connect Brain | T: Command Input | F1/F2: Demo Cmds | V/W: Video/Cam | O/D/M/C: AR"),
 		FLinearColor(0.70f, 0.76f, 0.84f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
+	CursorY += LineH - 2.0f;
+	DrawText(
+		TEXT("Tab: Observer Cam (Fixed/FreeFly/Orbit/Head) | F3: Policy PIP | F5: Rand exo_ar | F6: head_ego Mask"),
+		FLinearColor(0.58f, 0.90f, 0.98f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
 
 	// Top-right Brain CoT (Reasoning Summary) card
 	if (Brain && (!Brain->GetLastReasoningSummary().IsEmpty() || !Brain->GetLastCommandText().IsEmpty()))
@@ -374,6 +410,64 @@ void AWanzerARHUD::DrawHUD()
 		const float ToastY = PanelY + PanelH + 8.0f;
 		DrawRect(FLinearColor(0.08f, 0.22f, 0.14f, 0.85f), PanelX, ToastY, PanelW, 28.0f);
 		DrawText(StatusToastMessage, FLinearColor(0.65f, 1.0f, 0.75f), PanelX + 12.0f, ToastY + 6.0f, GEngine->GetSmallFont(), 1.0f);
+	}
+
+	// Bottom-left decoupled VLA Policy Sensor PIP (GPU-direct render target preview, zero CPU readback)
+	if (bShowPolicyPreviewPip && PolicyRig)
+	{
+		const float CardSize = 172.0f;
+		const float CardGap = 14.0f;
+		const float HeaderH = 22.0f;
+		const float FooterH = 20.0f;
+		const float TotalW = CardSize * 2.0f + CardGap + 16.0f;
+		const float TotalH = HeaderH + CardSize + FooterH + 12.0f;
+		const float BoxX = 16.0f;
+		const float BoxY = Canvas->SizeY - TotalH - 16.0f;
+
+		DrawRect(FLinearColor(0.02f, 0.04f, 0.07f, 0.86f), BoxX, BoxY, TotalW, TotalH);
+
+		const FWanzerPolicyImageMask& Mask = PolicyRig->GetImageMask();
+		auto DrawPolicyCard = [this, BoxY, HeaderH, CardSize](
+			float CardX,
+			const FString& Label,
+			bool bMaskedOn,
+			UTextureRenderTarget2D* RT)
+		{
+			const FLinearColor LabelColor = bMaskedOn
+				? FLinearColor(0.35f, 0.98f, 0.65f)
+				: FLinearColor(1.0f, 0.58f, 0.28f);
+			DrawText(
+				FString::Printf(TEXT("%s [%s]"), *Label, bMaskedOn ? TEXT("MASK=1") : TEXT("MASK=0")),
+				LabelColor, CardX, BoxY + 4.0f, GEngine->GetSmallFont(), 0.90f);
+
+			const float ImgY = BoxY + HeaderH + 4.0f;
+			if (bMaskedOn && RT)
+			{
+				DrawTexture(RT, CardX, ImgY, CardSize, CardSize, 0.0f, 0.0f, 1.0f, 1.0f);
+			}
+			else
+			{
+				DrawRect(FLinearColor(0.01f, 0.01f, 0.015f, 1.0f), CardX, ImgY, CardSize, CardSize);
+				DrawText(
+					TEXT("ZERO-FILLED\n(View Dropout / G4 AR)"),
+					FLinearColor(0.95f, 0.60f, 0.30f),
+					CardX + 14.0f,
+					ImgY + CardSize * 0.42f,
+					GEngine->GetSmallFont(),
+					0.88f);
+			}
+		};
+
+		DrawPolicyCard(BoxX + 8.0f, TEXT("exo_ar"), Mask.bExoAr, PolicyRig->GetExoArRenderTarget());
+		DrawPolicyCard(BoxX + 8.0f + CardSize + CardGap, TEXT("head_ego"), Mask.bHeadEgo, PolicyRig->GetHeadEgoRenderTarget());
+
+		DrawText(
+			TEXT("Clean 224x224 Offscreen Policy Sensors (Zero HUD / Independent of Observer Cam)"),
+			FLinearColor(0.72f, 0.86f, 0.96f),
+			BoxX + 8.0f,
+			BoxY + HeaderH + CardSize + 8.0f,
+			GEngine->GetSmallFont(),
+			0.82f);
 	}
 
 	if (!bShowDebugOverlay)

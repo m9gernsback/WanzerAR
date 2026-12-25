@@ -513,6 +513,32 @@ def build_cafe_sandbox_level(
     )
     cam_occ.set_actor_label("Cam_Cafe_OcclusionTest")
 
+    # 8b. Decoupled Human Observer Camera & Independent Offscreen Dual-Camera VLA Policy Rig (ADR-003 Decision 3)
+    obs_cam_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerObserverCameraActor")
+    if obs_cam_cls:
+        obs_cam = actor_sub.spawn_actor_from_class(
+            obs_cam_cls,
+            cam_hero.get_actor_location(),
+            cam_hero.get_actor_rotation(),
+        )
+        obs_cam.set_actor_label("Cafe_ObserverCamera_HumanViewport")
+        obs_cam.set_anchor_camera(cam_hero)
+        if zenith:
+            obs_cam.set_target_wanzer(zenith)
+
+    policy_rig_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerPolicyCameraRig")
+    if policy_rig_cls:
+        policy_rig = actor_sub.spawn_actor_from_class(
+            policy_rig_cls,
+            cam_hero.get_actor_location(),
+            cam_hero.get_actor_rotation(),
+        )
+        policy_rig.set_actor_label("Cafe_PolicyCameraRig_ExoAndHeadEgo")
+        policy_rig.set_editor_property("policy_image_size", 224)
+        policy_rig.set_anchor_from_actor(cam_hero)
+        if zenith:
+            policy_rig.set_target_wanzer(zenith)
+
     gm_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerARGameMode")
     if world and gm_cls:
         ws = world.get_world_settings()

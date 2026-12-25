@@ -186,6 +186,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
 	FVector GetAimOriginWorldLocation() const;
 
+	/**
+	 * World-space egocentric head sensor camera transform calibrated from J_neck_001
+	 * (cancels FBX bone roll via ReferenceSkeleton delta and offsets along H-normalized visor axes).
+	 */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Sensors")
+	FTransform GetHeadCameraWorldTransform(float ForwardOffsetH = 0.12f, float UpOffsetH = 0.08f) const;
+
 	/** World-space muzzle/emitter location from Zenith's real weapon sockets (J_R/L_wrist_weapon, J_R/L_upArm_weapon). */
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Combat")
 	FVector GetMuzzleWorldLocation(EWanzerWeaponType Weapon, bool bRightHand = true) const;

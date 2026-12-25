@@ -5,6 +5,7 @@
 #include "AR/WanzerInteractiveSplatPropActor.h"
 #include "AR/WanzerDesktopARProvider.h"
 #include "AR/WanzerARCameraRig.h"
+#include "AR/WanzerPolicyCameraRig.h"
 #include "Skills/WanzerSkillController.h"
 
 #include "WebSocketsModule.h"
@@ -445,6 +446,33 @@ void UWanzerBrainClientSubsystem::TryCaptureAndSendKeyframe()
 		UGameplayStatics::GetActorOfClass(World, AWanzerSceneMeshActor::StaticClass()));
 	const AWanzerARCameraRig* CamRig = Cast<AWanzerARCameraRig>(
 		UGameplayStatics::GetActorOfClass(World, AWanzerARCameraRig::StaticClass()));
+	AWanzerPolicyCameraRig* PolicyRig = Cast<AWanzerPolicyCameraRig>(
+		UGameplayStatics::GetActorOfClass(World, AWanzerPolicyCameraRig::StaticClass()));
+
+	// Prefer the decoupled offscreen PolicyCameraRig (exo_ar, clean 224x224 RGB, zero HUD) whenever
+	// no live monocular webcam/video depth provider is active (e.g. L_3DGS_CafeSandbox).
+	const bool bHasLiveDepthProvider = SceneActor && SceneActor->DesktopARProvider &&
+		(SceneActor->DesktopARProvider->GetSourceMode() == EWanzerARSourceMode::VideoFile ||
+		 SceneActor->DesktopARProvider->GetSourceMode() == EWanzerARSourceMode::Webcam);
+
+	if (PolicyRig && !bHasLiveDepthProvider)
+	{
+		FWanzerPolicyObservationFrame ObsFrame;
+		PolicyRig->CapturePolicyObservationNow(ObsFrame);
+		TArray<uint8> PolicyJpeg;
+		if (PolicyRig->EncodePolicyCameraJpeg(false, PolicyJpeg, 80))
+		{
+			TArray<uint16> EmptyDepth;
+			SendBinaryKeyframe(
+				PolicyJpeg,
+				ObsFrame.ExoAr.Width,
+				ObsFrame.ExoAr.Height,
+				ObsFrame.ExoAr.Intrinsics,
+				ObsFrame.ExoAr.WorldTransformUeCm,
+				EmptyDepth);
+			return;
+		}
+	}
 
 	FWanzerCameraIntrinsics Intrinsics;
 	Intrinsics.Width = 640;

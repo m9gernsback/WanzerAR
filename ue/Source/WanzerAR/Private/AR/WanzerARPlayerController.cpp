@@ -4,6 +4,8 @@
 #include "AR/WanzerInteractiveSplatPropActor.h"
 #include "AR/WanzerDesktopARProvider.h"
 #include "AR/WanzerARCameraRig.h"
+#include "AR/WanzerObserverCameraActor.h"
+#include "AR/WanzerPolicyCameraRig.h"
 #include "AR/WanzerARHUD.h"
 #include "Mech/WanzerCharacter.h"
 #include "Network/WanzerBrainClientSubsystem.h"
@@ -109,15 +111,123 @@ void AWanzerARPlayerController::BeginPlay()
 	SetInputMode(InputMode);
 
 	RegisterInputMappingContexts();
+	EnsureDecoupledCamerasInitialized();
+}
 
-	// Frame viewport immediately through our AR Camera Rig (or fallback level CameraActor)
-	if (AActor* CamRig = FindActiveCameraRig())
+void AWanzerARPlayerController::EnsureDecoupledCamerasInitialized()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// 1. Discover scene anchor camera (AWanzerARCameraRig in live AR, or hero ACameraActor in 3DGS)
+	AActor* AnchorCam = FindActiveCameraRig();
+	if (!AnchorCam)
+	{
+		for (TActorIterator<ACameraActor> It(World); It; ++It)
+		{
+			ACameraActor* Candidate = *It;
+			if (Candidate && !Candidate->IsA<AWanzerObserverCameraActor>())
+			{
+				AnchorCam = Candidate;
+				break;
+			}
+		}
+	}
+
+	AWanzerCharacter* Wanzer = FindActiveWanzer();
+
+	// 2. Discover or auto-spawn dedicated Human Observer Camera (never used as VLA policy input)
+	AWanzerObserverCameraActor* ObserverCam = FindActiveObserverCamera();
+	if (!ObserverCam)
+	{
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		const FVector InitLoc = AnchorCam ? AnchorCam->GetActorLocation() : FVector(-200.0, 120.0, 120.0);
+		const FRotator InitRot = AnchorCam ? AnchorCam->GetActorRotation() : FRotator(-18.0, -35.0, 0.0);
+		ObserverCam = World->SpawnActor<AWanzerObserverCameraActor>(InitLoc, InitRot, SpawnParams);
+	}
+	if (ObserverCam)
+	{
+		CachedObserverCamera = ObserverCam;
+		ObserverCam->SetAnchorCamera(AnchorCam);
+		ObserverCam->SetTargetWanzer(Wanzer);
+		ObserverCam->SnapToAnchor();
+	}
+
+	// 3. Discover or auto-spawn independent offscreen Dual-Camera VLA Policy Rig (exo_ar + head_ego)
+	AWanzerPolicyCameraRig* PolicyRig = FindActivePolicyCameraRig();
+	if (!PolicyRig)
+	{
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		const FVector InitLoc = AnchorCam ? AnchorCam->GetActorLocation() : FVector(-200.0, 120.0, 120.0);
+		const FRotator InitRot = AnchorCam ? AnchorCam->GetActorRotation() : FRotator(-18.0, -35.0, 0.0);
+		PolicyRig = World->SpawnActor<AWanzerPolicyCameraRig>(InitLoc, InitRot, SpawnParams);
+	}
+	if (PolicyRig)
+	{
+		CachedPolicyCameraRig = PolicyRig;
+		PolicyRig->SetTargetWanzer(Wanzer);
+		if (AnchorCam)
+		{
+			PolicyRig->SetAnchorFromActor(AnchorCam);
+		}
+		PolicyRig->SyncSensorTransforms();
+	}
+
+	// 4. Start in FixedAR view target: keep AWanzerARCameraRig active for live AR depth occlusion PostProcess,
+	//    or frame through ObserverCamera snapped to the level hero camera in 3DGS sandboxes.
+	if (AWanzerARCameraRig* CamRig = FindActiveCameraRig())
 	{
 		SetViewTarget(CamRig);
 	}
-	else if (AActor* LevelCam = UGameplayStatics::GetActorOfClass(GetWorld(), ACameraActor::StaticClass()))
+	else if (ObserverCam)
 	{
-		SetViewTarget(LevelCam);
+		SetViewTarget(ObserverCam);
+	}
+	else if (AnchorCam)
+	{
+		SetViewTarget(AnchorCam);
+	}
+
+	UpdateObserverInputMappingContext(GetObserverCameraMode());
+}
+
+void AWanzerARPlayerController::UpdateObserverInputMappingContext(EWanzerObserverCameraMode ActiveMode)
+{
+	EnsureInputConfigResolved();
+	if (!InputConfig || !InputConfig->ObserverCameraMappingContext)
+	{
+		return;
+	}
+
+	ULocalPlayer* LocalPlayer = GetLocalPlayer();
+	UEnhancedInputLocalPlayerSubsystem* InputSubsystem = LocalPlayer
+		? LocalPlayer->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>()
+		: nullptr;
+	if (!InputSubsystem)
+	{
+		return;
+	}
+
+	const bool bNeedObserverImc =
+		(ActiveMode == EWanzerObserverCameraMode::FreeFly) ||
+		(ActiveMode == EWanzerObserverCameraMode::OrbitZenith);
+
+	if (bNeedObserverImc && !bObserverImcMounted)
+	{
+		InputSubsystem->AddMappingContext(
+			InputConfig->ObserverCameraMappingContext,
+			InputConfig->ObserverCameraMappingPriority);
+		bObserverImcMounted = true;
+	}
+	else if (!bNeedObserverImc && bObserverImcMounted)
+	{
+		InputSubsystem->RemoveMappingContext(InputConfig->ObserverCameraMappingContext);
+		bObserverImcMounted = false;
 	}
 }
 
@@ -221,6 +331,29 @@ void AWanzerARPlayerController::SetupInputComponent()
 	BindStarted(InputConfig->IA_CalibratePlane,    &AWanzerARPlayerController::OnCalibratePlaneAction);
 	BindStarted(InputConfig->IA_DemoCommand1,      &AWanzerARPlayerController::OnSendDemoCommandF1);
 	BindStarted(InputConfig->IA_DemoCommand2,      &AWanzerARPlayerController::OnSendDemoCommandF2);
+
+	// Decoupled Human Observer & Policy Sensor Camera actions
+	BindStarted(InputConfig->IA_CycleObserverCamera,   &AWanzerARPlayerController::OnCycleObserverCameraAction);
+	BindStarted(InputConfig->IA_TogglePolicyPreview,   &AWanzerARPlayerController::OnTogglePolicyPreviewAction);
+	BindStarted(InputConfig->IA_RandomizePolicyExoPose,&AWanzerARPlayerController::OnRandomizePolicyExoPoseAction);
+	BindStarted(InputConfig->IA_ToggleHeadEgoMask,     &AWanzerARPlayerController::OnToggleHeadEgoMaskAction);
+
+	if (InputConfig->IA_ObserverMove)
+	{
+		EnhancedInput->BindAction(InputConfig->IA_ObserverMove, ETriggerEvent::Triggered, this, &AWanzerARPlayerController::OnObserverMove);
+	}
+	if (InputConfig->IA_ObserverElevate)
+	{
+		EnhancedInput->BindAction(InputConfig->IA_ObserverElevate, ETriggerEvent::Triggered, this, &AWanzerARPlayerController::OnObserverElevate);
+	}
+	if (InputConfig->IA_ObserverLook)
+	{
+		EnhancedInput->BindAction(InputConfig->IA_ObserverLook, ETriggerEvent::Triggered, this, &AWanzerARPlayerController::OnObserverLook);
+	}
+	if (InputConfig->IA_ObserverZoom)
+	{
+		EnhancedInput->BindAction(InputConfig->IA_ObserverZoom, ETriggerEvent::Triggered, this, &AWanzerARPlayerController::OnObserverZoom);
+	}
 }
 
 AWanzerCharacter* AWanzerARPlayerController::FindActiveWanzer() const
@@ -236,6 +369,157 @@ AWanzerSceneMeshActor* AWanzerARPlayerController::FindActiveSceneMesh() const
 AWanzerARCameraRig* AWanzerARPlayerController::FindActiveCameraRig() const
 {
 	return Cast<AWanzerARCameraRig>(UGameplayStatics::GetActorOfClass(GetWorld(), AWanzerARCameraRig::StaticClass()));
+}
+
+AWanzerObserverCameraActor* AWanzerARPlayerController::FindActiveObserverCamera() const
+{
+	if (CachedObserverCamera.IsValid())
+	{
+		return CachedObserverCamera.Get();
+	}
+	return Cast<AWanzerObserverCameraActor>(UGameplayStatics::GetActorOfClass(GetWorld(), AWanzerObserverCameraActor::StaticClass()));
+}
+
+AWanzerPolicyCameraRig* AWanzerARPlayerController::FindActivePolicyCameraRig() const
+{
+	if (CachedPolicyCameraRig.IsValid())
+	{
+		return CachedPolicyCameraRig.Get();
+	}
+	return Cast<AWanzerPolicyCameraRig>(UGameplayStatics::GetActorOfClass(GetWorld(), AWanzerPolicyCameraRig::StaticClass()));
+}
+
+void AWanzerARPlayerController::SetObserverCameraMode(EWanzerObserverCameraMode NewMode)
+{
+	EnsureDecoupledCamerasInitialized();
+	AWanzerObserverCameraActor* ObserverCam = FindActiveObserverCamera();
+	if (!ObserverCam)
+	{
+		return;
+	}
+
+	ObserverCam->SetObserverMode(NewMode);
+	UpdateObserverInputMappingContext(NewMode);
+
+	// In FixedAR with a live AWanzerARCameraRig, keep ViewTarget on CamRig so M_AR_DepthOcclusion PostProcess runs.
+	// In all other modes (or 3DGS maps without CamRig), switch ViewTarget cleanly to ObserverCam.
+	if (NewMode == EWanzerObserverCameraMode::FixedAR)
+	{
+		if (AWanzerARCameraRig* CamRig = FindActiveCameraRig())
+		{
+			SetViewTargetWithBlend(CamRig, 0.15f);
+		}
+		else
+		{
+			SetViewTargetWithBlend(ObserverCam, 0.15f);
+		}
+	}
+	else
+	{
+		SetViewTargetWithBlend(ObserverCam, 0.15f);
+	}
+
+	const FString ModeName = AWanzerObserverCameraActor::GetModeDisplayName(NewMode);
+	if (NewMode == EWanzerObserverCameraMode::FreeFly)
+	{
+		ShowToast(FString::Printf(TEXT("Observer Camera: %s (WASD/Arrows + Q/E + MMB/RMB Look + Wheel Speed | Policy Unaffected)"), *ModeName));
+	}
+	else if (NewMode == EWanzerObserverCameraMode::OrbitZenith)
+	{
+		ShowToast(FString::Printf(TEXT("Observer Camera: %s (MMB/RMB Drag Orbit + Wheel Zoom | Policy Unaffected)"), *ModeName));
+	}
+	else if (NewMode == EWanzerObserverCameraMode::HeadPreview)
+	{
+		ShowToast(FString::Printf(TEXT("Observer Camera: %s (Viewing Zenith J_neck_001 Visor | Policy Unaffected)"), *ModeName));
+	}
+	else
+	{
+		ShowToast(FString::Printf(TEXT("Observer Camera: %s (Anchor View)"), *ModeName));
+	}
+}
+
+void AWanzerARPlayerController::CycleObserverCameraMode()
+{
+	EnsureDecoupledCamerasInitialized();
+	if (AWanzerObserverCameraActor* ObserverCam = FindActiveObserverCamera())
+	{
+		EWanzerObserverCameraMode NextMode = EWanzerObserverCameraMode::FixedAR;
+		switch (ObserverCam->GetObserverMode())
+		{
+		case EWanzerObserverCameraMode::FixedAR:     NextMode = EWanzerObserverCameraMode::FreeFly; break;
+		case EWanzerObserverCameraMode::FreeFly:     NextMode = EWanzerObserverCameraMode::OrbitZenith; break;
+		case EWanzerObserverCameraMode::OrbitZenith: NextMode = EWanzerObserverCameraMode::HeadPreview; break;
+		case EWanzerObserverCameraMode::HeadPreview: NextMode = EWanzerObserverCameraMode::FixedAR; break;
+		}
+		SetObserverCameraMode(NextMode);
+	}
+}
+
+EWanzerObserverCameraMode AWanzerARPlayerController::GetObserverCameraMode() const
+{
+	if (const AWanzerObserverCameraActor* ObserverCam = FindActiveObserverCamera())
+	{
+		return ObserverCam->GetObserverMode();
+	}
+	return EWanzerObserverCameraMode::FixedAR;
+}
+
+void AWanzerARPlayerController::TogglePolicyCameraPreview()
+{
+	EnsureDecoupledCamerasInitialized();
+	AWanzerARHUD* ArHud = Cast<AWanzerARHUD>(GetHUD());
+	AWanzerPolicyCameraRig* PolicyRig = FindActivePolicyCameraRig();
+
+	bool bNextVisible = true;
+	if (ArHud)
+	{
+		bNextVisible = !ArHud->IsPolicyPreviewVisible();
+		ArHud->SetPolicyPreviewVisible(bNextVisible);
+	}
+	if (PolicyRig)
+	{
+		PolicyRig->SetPeriodicCaptureEnabled(bNextVisible, 10.0f);
+		if (bNextVisible)
+		{
+			FWanzerPolicyObservationFrame Frame;
+			PolicyRig->CapturePolicyObservationNow(Frame);
+		}
+	}
+	ShowToast(bNextVisible
+		? TEXT("VLA Policy Sensor PIP: ON (10 Hz Clean 224x224 exo_ar + head_ego, Zero HUD)")
+		: TEXT("VLA Policy Sensor PIP: OFF (Offscreen periodic capture paused)"));
+}
+
+void AWanzerARPlayerController::RandomizePolicyExoCamera()
+{
+	EnsureDecoupledCamerasInitialized();
+	if (AWanzerPolicyCameraRig* PolicyRig = FindActivePolicyCameraRig())
+	{
+		const FTransform NewTm = PolicyRig->RandomizeExoCameraPose();
+		FWanzerPolicyObservationFrame Frame;
+		PolicyRig->CapturePolicyObservationNow(Frame);
+		ShowToast(FString::Printf(
+			TEXT("Policy exo_ar Domain Randomized: BrainPos=(%.2f, %.2f, %.2f)m FOV=%.1f deg (Observer unchanged)"),
+			Frame.ExoAr.PositionBrainM.X,
+			Frame.ExoAr.PositionBrainM.Y,
+			Frame.ExoAr.PositionBrainM.Z,
+			Frame.ExoAr.FovDeg));
+	}
+}
+
+void AWanzerARPlayerController::TogglePolicyHeadEgoMask()
+{
+	EnsureDecoupledCamerasInitialized();
+	if (AWanzerPolicyCameraRig* PolicyRig = FindActivePolicyCameraRig())
+	{
+		const bool bNext = !PolicyRig->GetImageMask().bHeadEgo;
+		PolicyRig->SetHeadEgoEnabled(bNext);
+		FWanzerPolicyObservationFrame Frame;
+		PolicyRig->CapturePolicyObservationNow(Frame);
+		ShowToast(bNext
+			? TEXT("Policy image_mask.head_ego = TRUE (3DGS Dual-Camera Mode: exo_ar + head_ego)")
+			: TEXT("Policy image_mask.head_ego = FALSE (View Dropout / G4 Monocular AR Zero-Shot Mode)"));
+	}
 }
 
 void AWanzerARPlayerController::ShowToast(const FString& Message) const
@@ -298,6 +582,10 @@ void AWanzerARPlayerController::ToggleOfflineVideoReplay()
 		{
 			CamRig->SyncWithSourceMode(EWanzerARSourceMode::SyntheticSandbox);
 		}
+		if (AWanzerPolicyCameraRig* PolicyRig = FindActivePolicyCameraRig())
+		{
+			PolicyRig->SyncWithLiveARMode(false);
+		}
 		ShowToast(TEXT("Switched back to Synthetic Tabletop Sandbox"));
 		return;
 	}
@@ -317,6 +605,10 @@ void AWanzerARPlayerController::ToggleOfflineVideoReplay()
 		{
 			CamRig->SyncWithSourceMode(EWanzerARSourceMode::VideoFile);
 		}
+		if (AWanzerPolicyCameraRig* PolicyRig = FindActivePolicyCameraRig())
+		{
+			PolicyRig->SyncWithLiveARMode(true);
+		}
 		ShowToast(FString::Printf(TEXT("L2 Video Replay Active: %s"), *FPaths::GetCleanFilename(VideoPath)));
 	}
 }
@@ -335,6 +627,10 @@ void AWanzerARPlayerController::StartLiveWebcam()
 		if (AWanzerARCameraRig* CamRig = FindActiveCameraRig())
 		{
 			CamRig->SyncWithSourceMode(EWanzerARSourceMode::Webcam);
+		}
+		if (AWanzerPolicyCameraRig* PolicyRig = FindActivePolicyCameraRig())
+		{
+			PolicyRig->SyncWithLiveARMode(true);
 		}
 		ShowToast(TEXT("Live Webcam Started (vidcap://0)"));
 	}
@@ -818,4 +1114,56 @@ void AWanzerARPlayerController::OnSendDemoCommandF1(const FInputActionValue&)
 void AWanzerARPlayerController::OnSendDemoCommandF2(const FInputActionValue&)
 {
 	SendBrainDemoCommand(TEXT("冲刺到左侧然后朝目标开肩炮"));
+}
+
+void AWanzerARPlayerController::OnCycleObserverCameraAction(const FInputActionValue&)
+{
+	CycleObserverCameraMode();
+}
+
+void AWanzerARPlayerController::OnTogglePolicyPreviewAction(const FInputActionValue&)
+{
+	TogglePolicyCameraPreview();
+}
+
+void AWanzerARPlayerController::OnRandomizePolicyExoPoseAction(const FInputActionValue&)
+{
+	RandomizePolicyExoCamera();
+}
+
+void AWanzerARPlayerController::OnToggleHeadEgoMaskAction(const FInputActionValue&)
+{
+	TogglePolicyHeadEgoMask();
+}
+
+void AWanzerARPlayerController::OnObserverMove(const FInputActionValue& Value)
+{
+	if (AWanzerObserverCameraActor* ObserverCam = FindActiveObserverCamera())
+	{
+		ObserverCam->AddFreeFlyMoveInput(Value.Get<FVector2D>(), 0.0f);
+	}
+}
+
+void AWanzerARPlayerController::OnObserverElevate(const FInputActionValue& Value)
+{
+	if (AWanzerObserverCameraActor* ObserverCam = FindActiveObserverCamera())
+	{
+		ObserverCam->AddFreeFlyMoveInput(FVector2D::ZeroVector, Value.Get<float>());
+	}
+}
+
+void AWanzerARPlayerController::OnObserverLook(const FInputActionValue& Value)
+{
+	if (AWanzerObserverCameraActor* ObserverCam = FindActiveObserverCamera())
+	{
+		ObserverCam->AddLookInput(Value.Get<FVector2D>());
+	}
+}
+
+void AWanzerARPlayerController::OnObserverZoom(const FInputActionValue& Value)
+{
+	if (AWanzerObserverCameraActor* ObserverCam = FindActiveObserverCamera())
+	{
+		ObserverCam->AddZoomOrSpeedInput(Value.Get<float>());
+	}
 }

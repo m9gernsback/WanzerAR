@@ -33,6 +33,12 @@ public:
 	bool IsDebugOverlayVisible() const { return bShowDebugOverlay; }
 
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|HUD")
+	void SetPolicyPreviewVisible(bool bVisible) { bShowPolicyPreviewPip = bVisible; }
+
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|HUD")
+	bool IsPolicyPreviewVisible() const { return bShowPolicyPreviewPip; }
+
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|HUD")
 	void SetStatusToast(const FString& Message, float DurationSeconds = 3.0f);
 
 	/** Open or close the in-viewport Slate command input box for sending natural-language instructions to Brain. */
@@ -55,6 +61,7 @@ protected:
 	bool bCommandInputOpen = false;
 
 	bool bShowDebugOverlay = true;
+	bool bShowPolicyPreviewPip = false;
 	float SmoothedFrameTimeMs = 16.6f;
 	FString StatusToastMessage;
 	double StatusToastExpireTimeSec = 0.0;

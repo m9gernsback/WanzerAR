@@ -67,10 +67,11 @@ def main() -> None:
 
     B = unreal.InputActionValueType.BOOLEAN
     A1 = unreal.InputActionValueType.AXIS1D
+    A2 = unreal.InputActionValueType.AXIS2D
 
-    # 1) Create all 20 UInputActions
+    # 1) Create all UInputActions
     actions = {
-        # Core (8)
+        # Core (9)
         "IA_Navigate":           get_or_create_action("IA_Navigate", B),
         "IA_FaceLockNavigate":   get_or_create_action("IA_FaceLockNavigate", B),
         "IA_Dash":               get_or_create_action("IA_Dash", B),
@@ -79,6 +80,7 @@ def main() -> None:
         "IA_ScaleOutdoor":       get_or_create_action("IA_ScaleOutdoor", B),
         "IA_ConnectBrain":       get_or_create_action("IA_ConnectBrain", B),
         "IA_ToggleCommandInput": get_or_create_action("IA_ToggleCommandInput", B),
+        "IA_CycleObserverCamera":get_or_create_action("IA_CycleObserverCamera", B),
         # Locomotion Actions (4)
         "IA_ToggleSit":          get_or_create_action("IA_ToggleSit", B),
         "IA_Pickup":             get_or_create_action("IA_Pickup", B),
@@ -97,7 +99,7 @@ def main() -> None:
         "IA_TriggerEMP":         get_or_create_action("IA_TriggerEMP", B),
         "IA_BreakNextPart":      get_or_create_action("IA_BreakNextPart", B),
         "IA_RepairMech":         get_or_create_action("IA_RepairMech", B),
-        # AR Debug (8)
+        # AR Debug & Policy Sensor Debug (11)
         "IA_ToggleVideoReplay":  get_or_create_action("IA_ToggleVideoReplay", B),
         "IA_StartWebcam":        get_or_create_action("IA_StartWebcam", B),
         "IA_ToggleOcclusion":    get_or_create_action("IA_ToggleOcclusion", B),
@@ -106,6 +108,15 @@ def main() -> None:
         "IA_CalibratePlane":     get_or_create_action("IA_CalibratePlane", B),
         "IA_DemoCommand1":       get_or_create_action("IA_DemoCommand1", B),
         "IA_DemoCommand2":       get_or_create_action("IA_DemoCommand2", B),
+        "IA_TogglePolicyPreview":    get_or_create_action("IA_TogglePolicyPreview", B),
+        "IA_RandomizePolicyExoPose": get_or_create_action("IA_RandomizePolicyExoPose", B),
+        "IA_ToggleHeadEgoMask":      get_or_create_action("IA_ToggleHeadEgoMask", B),
+        # Decoupled Human Observer FreeFly / Orbit Camera Actions (5)
+        "IA_ObserverMove":       get_or_create_action("IA_ObserverMove", A2),
+        "IA_ObserverElevate":    get_or_create_action("IA_ObserverElevate", A1),
+        "IA_ObserverLookEngage": get_or_create_action("IA_ObserverLookEngage", B),
+        "IA_ObserverLook":       get_or_create_action("IA_ObserverLook", A2),
+        "IA_ObserverZoom":       get_or_create_action("IA_ObserverZoom", A1),
     }
 
     # 2) IMC_Wanzer_Core (Priority 0)
@@ -118,6 +129,7 @@ def main() -> None:
     map_simple(imc_core, actions["IA_ScaleOutdoor"],       "Three")
     map_simple(imc_core, actions["IA_ConnectBrain"],       "B")
     map_simple(imc_core, actions["IA_ToggleCommandInput"], "T")
+    map_simple(imc_core, actions["IA_CycleObserverCamera"],"Tab")
     imc_core.modify()
     unreal.EditorAssetLibrary.save_asset(f"{ROOT_DIR}/IMC_Wanzer_Core", only_if_is_dirty=False)
 
@@ -177,16 +189,71 @@ def main() -> None:
 
     # 4) IMC_Wanzer_ARDebug (Priority 10)
     imc_debug = get_or_create_imc("IMC_Wanzer_ARDebug")
-    map_simple(imc_debug, actions["IA_ToggleVideoReplay"], "V")
-    map_simple(imc_debug, actions["IA_StartWebcam"],       "W")
-    map_simple(imc_debug, actions["IA_ToggleOcclusion"],   "O")
-    map_simple(imc_debug, actions["IA_ToggleDebugHUD"],    "D")
-    map_simple(imc_debug, actions["IA_CycleMeshMode"],     "M")
-    map_simple(imc_debug, actions["IA_CalibratePlane"],    "C")
-    map_simple(imc_debug, actions["IA_DemoCommand1"],      "F1")
-    map_simple(imc_debug, actions["IA_DemoCommand2"],      "F2")
+    map_simple(imc_debug, actions["IA_ToggleVideoReplay"],     "V")
+    map_simple(imc_debug, actions["IA_StartWebcam"],           "W")
+    map_simple(imc_debug, actions["IA_ToggleOcclusion"],       "O")
+    map_simple(imc_debug, actions["IA_ToggleDebugHUD"],        "D")
+    map_simple(imc_debug, actions["IA_CycleMeshMode"],         "M")
+    map_simple(imc_debug, actions["IA_CalibratePlane"],        "C")
+    map_simple(imc_debug, actions["IA_DemoCommand1"],          "F1")
+    map_simple(imc_debug, actions["IA_DemoCommand2"],          "F2")
+    map_simple(imc_debug, actions["IA_TogglePolicyPreview"],   "F3")
+    map_simple(imc_debug, actions["IA_RandomizePolicyExoPose"],"F5")
+    map_simple(imc_debug, actions["IA_ToggleHeadEgoMask"],     "F6")
     imc_debug.modify()
     unreal.EditorAssetLibrary.save_asset(f"{ROOT_DIR}/IMC_Wanzer_ARDebug", only_if_is_dirty=False)
+
+    # 4b) IMC_Wanzer_ObserverCamera (Priority 20, dynamically mounted ONLY in FreeFly / OrbitZenith)
+    imc_observer = get_or_create_imc("IMC_Wanzer_ObserverCamera")
+
+    look_chord = unreal.InputTriggerChordAction(outer=actions["IA_ObserverLook"])
+    look_chord.set_editor_property("chord_action", actions["IA_ObserverLookEngage"])
+    actions["IA_ObserverLook"].set_editor_property("triggers", [look_chord])
+    actions["IA_ObserverLook"].modify()
+    unreal.EditorAssetLibrary.save_asset(f"{ACTIONS_DIR}/IA_ObserverLook", only_if_is_dirty=False)
+
+    def make_obs_mapping(action: unreal.InputAction, key_name: str, swizzle_yxz: bool = False, negate: bool = False) -> unreal.EnhancedActionKeyMapping:
+        m = unreal.EnhancedActionKeyMapping()
+        m.set_editor_property("action", action)
+        m.set_editor_property("key", make_key(key_name))
+        mods = []
+        if swizzle_yxz:
+            sw = unreal.InputModifierSwizzleAxis(outer=imc_observer)
+            sw.set_editor_property("order", unreal.InputAxisSwizzle.YXZ)
+            mods.append(sw)
+        if negate:
+            neg = unreal.InputModifierNegate(outer=imc_observer)
+            mods.append(neg)
+        if mods:
+            m.set_editor_property("modifiers", mods)
+        return m
+
+    obs_mapping_data = unreal.InputMappingContextMappingData()
+    obs_mapping_data.set_editor_property("mappings", [
+        # Horizontal plane move / orbit (WASD + Arrow keys)
+        make_obs_mapping(actions["IA_ObserverMove"], "D",     swizzle_yxz=False, negate=False),
+        make_obs_mapping(actions["IA_ObserverMove"], "A",     swizzle_yxz=False, negate=True),
+        make_obs_mapping(actions["IA_ObserverMove"], "W",     swizzle_yxz=True,  negate=False),
+        make_obs_mapping(actions["IA_ObserverMove"], "S",     swizzle_yxz=True,  negate=True),
+        make_obs_mapping(actions["IA_ObserverMove"], "Right", swizzle_yxz=False, negate=False),
+        make_obs_mapping(actions["IA_ObserverMove"], "Left",  swizzle_yxz=False, negate=True),
+        make_obs_mapping(actions["IA_ObserverMove"], "Up",    swizzle_yxz=True,  negate=False),
+        make_obs_mapping(actions["IA_ObserverMove"], "Down",  swizzle_yxz=True,  negate=True),
+        # Vertical elevation (E/Q + PageUp/PageDown)
+        make_obs_mapping(actions["IA_ObserverElevate"], "E",        negate=False),
+        make_obs_mapping(actions["IA_ObserverElevate"], "Q",        negate=True),
+        make_obs_mapping(actions["IA_ObserverElevate"], "PageUp",   negate=False),
+        make_obs_mapping(actions["IA_ObserverElevate"], "PageDown", negate=True),
+        # Look / Orbit drag (chorded with MMB or RMB so LMB stays free for Zenith navigation)
+        make_obs_mapping(actions["IA_ObserverLookEngage"], "MiddleMouseButton"),
+        make_obs_mapping(actions["IA_ObserverLookEngage"], "RightMouseButton"),
+        make_obs_mapping(actions["IA_ObserverLook"], "Mouse2D"),
+        # Wheel zoom / fly speed multiplier
+        make_obs_mapping(actions["IA_ObserverZoom"], "MouseWheelAxis"),
+    ])
+    imc_observer.set_editor_property("default_key_mappings", obs_mapping_data)
+    imc_observer.modify()
+    unreal.EditorAssetLibrary.save_asset(f"{ROOT_DIR}/IMC_Wanzer_ObserverCamera", only_if_is_dirty=False)
 
     # 5) DA_Wanzer_InputConfig (UWanzerInputConfigDataAsset)
     da_path = f"{ROOT_DIR}/DA_Wanzer_InputConfig"
@@ -209,6 +276,8 @@ def main() -> None:
     da.set_editor_property("combat_mapping_priority", 6)
     da.set_editor_property("ar_debug_mapping_context", imc_debug)
     da.set_editor_property("ar_debug_mapping_priority", 10)
+    da.set_editor_property("observer_camera_mapping_context", imc_observer)
+    da.set_editor_property("observer_camera_mapping_priority", 20)
 
     prop_map = {
         "ia_navigate":            "IA_Navigate",
@@ -219,6 +288,7 @@ def main() -> None:
         "ia_scale_outdoor":       "IA_ScaleOutdoor",
         "ia_connect_brain":       "IA_ConnectBrain",
         "ia_toggle_command_input":"IA_ToggleCommandInput",
+        "ia_cycle_observer_camera":"IA_CycleObserverCamera",
         "ia_toggle_sit":          "IA_ToggleSit",
         "ia_pickup":              "IA_Pickup",
         "ia_micro_step_lateral":  "IA_MicroStepLateral",
@@ -242,6 +312,14 @@ def main() -> None:
         "ia_calibrate_plane":     "IA_CalibratePlane",
         "ia_demo_command1":       "IA_DemoCommand1",
         "ia_demo_command2":       "IA_DemoCommand2",
+        "ia_toggle_policy_preview":    "IA_TogglePolicyPreview",
+        "ia_randomize_policy_exo_pose":"IA_RandomizePolicyExoPose",
+        "ia_toggle_head_ego_mask":     "IA_ToggleHeadEgoMask",
+        "ia_observer_move":       "IA_ObserverMove",
+        "ia_observer_elevate":    "IA_ObserverElevate",
+        "ia_observer_look_engage":"IA_ObserverLookEngage",
+        "ia_observer_look":       "IA_ObserverLook",
+        "ia_observer_zoom":       "IA_ObserverZoom",
     }
     for prop_name, action_key in prop_map.items():
         da.set_editor_property(prop_name, actions[action_key])
@@ -249,7 +327,7 @@ def main() -> None:
     da.modify()
     unreal.EditorAssetLibrary.save_asset(da_path, only_if_is_dirty=False)
     assert da.is_complete(), "DA_Wanzer_InputConfig is missing an IMC or InputAction!"
-    unreal.log("[M2] Built Enhanced Input assets (20 IA_*, 3 IMC_*, DA_Wanzer_InputConfig) cleanly.")
+    unreal.log("[M2/G3] Built Enhanced Input assets (40 IA_*, 5 IMC_*, DA_Wanzer_InputConfig) cleanly.")
 
 
 if __name__ == "__main__":

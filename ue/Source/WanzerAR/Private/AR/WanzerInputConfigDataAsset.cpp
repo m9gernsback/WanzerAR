@@ -8,6 +8,7 @@ bool UWanzerInputConfigDataAsset::IsComplete() const
 		&& LocomotionActionsMappingContext != nullptr
 		&& CombatMappingContext != nullptr
 		&& ARDebugMappingContext != nullptr
+		&& ObserverCameraMappingContext != nullptr
 		&& IA_Navigate != nullptr
 		&& IA_FaceLockNavigate != nullptr
 		&& IA_Dash != nullptr
@@ -38,7 +39,16 @@ bool UWanzerInputConfigDataAsset::IsComplete() const
 		&& IA_CycleMeshMode != nullptr
 		&& IA_CalibratePlane != nullptr
 		&& IA_DemoCommand1 != nullptr
-		&& IA_DemoCommand2 != nullptr;
+		&& IA_DemoCommand2 != nullptr
+		&& IA_CycleObserverCamera != nullptr
+		&& IA_TogglePolicyPreview != nullptr
+		&& IA_RandomizePolicyExoPose != nullptr
+		&& IA_ToggleHeadEgoMask != nullptr
+		&& IA_ObserverMove != nullptr
+		&& IA_ObserverElevate != nullptr
+		&& IA_ObserverLookEngage != nullptr
+		&& IA_ObserverLook != nullptr
+		&& IA_ObserverZoom != nullptr;
 }
 
 FPrimaryAssetId UWanzerInputConfigDataAsset::GetPrimaryAssetId() const

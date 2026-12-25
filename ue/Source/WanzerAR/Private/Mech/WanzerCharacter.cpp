@@ -6,6 +6,7 @@
 #include "Skills/WanzerSkillController.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Mech/WanzerAnimSetDataAsset.h"
@@ -348,6 +349,69 @@ FVector AWanzerCharacter::GetAimOriginWorldLocation() const
 		? GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()
 		: CurrentMetrics.CapsuleHalfHeightCm;
 	return GetActorLocation() + FVector(0.0, 0.0, CurrentMetrics.EffectiveHeightCm * 0.68 - HalfH);
+}
+
+FTransform AWanzerCharacter::GetHeadCameraWorldTransform(float ForwardOffsetH, float UpOffsetH) const
+{
+	const float H = FMath::Max(CurrentMetrics.EffectiveHeightCm, 1.0f);
+	const FName NeckBoneName(TEXT("J_neck_001"));
+
+	if (const USkeletalMeshComponent* MeshComp = GetMesh())
+	{
+		if (const USkeletalMesh* SkelMesh = MeshComp->GetSkeletalMeshAsset())
+		{
+			const FReferenceSkeleton& RefSkel = SkelMesh->GetRefSkeleton();
+			const int32 NeckIdx = RefSkel.FindBoneIndex(NeckBoneName);
+			if (NeckIdx != INDEX_NONE && MeshComp->DoesSocketExist(NeckBoneName))
+			{
+				// Walk the short parent chain (4-5 hops) to compute J_neck_001's reference component-space rotation,
+				// cancelling arbitrary FBX bone roll while preserving true AimOffset / hitstun / lean motion.
+				FQuat RefCompRot = FQuat::Identity;
+				int32 WalkIdx = NeckIdx;
+				while (WalkIdx != INDEX_NONE)
+				{
+					RefCompRot = RefSkel.GetRefBonePose()[WalkIdx].GetRotation() * RefCompRot;
+					WalkIdx = RefSkel.GetParentIndex(WalkIdx);
+				}
+				RefCompRot.Normalize();
+
+				const FTransform CurNeckCompTm = MeshComp->GetSocketTransform(NeckBoneName, RTS_Component);
+				const FQuat CompDelta = CurNeckCompTm.GetRotation() * RefCompRot.Inverse();
+
+				// SK_Zenith_HW2 faces +Y in Mesh Component Space with +Z up; Mesh itself is rotated -90 deg Yaw to Actor +X.
+				const FVector HeadFwdCS = CompDelta.RotateVector(FVector(0.0, 1.0, 0.0));
+				const FVector HeadUpCS  = CompDelta.RotateVector(FVector(0.0, 0.0, 1.0));
+
+				const FQuat MeshWorldRot = MeshComp->GetComponentQuat();
+				const FVector HeadFwdWS = MeshWorldRot.RotateVector(HeadFwdCS).GetSafeNormal();
+				const FVector HeadUpWS  = MeshWorldRot.RotateVector(HeadUpCS).GetSafeNormal();
+				const FQuat HeadWorldRot = FRotationMatrix::MakeFromXZ(HeadFwdWS, HeadUpWS).ToQuat();
+
+				const FVector NeckWorldPos = MeshComp->GetSocketLocation(NeckBoneName);
+				const FVector VisorPos = NeckWorldPos
+					+ HeadFwdWS * (ForwardOffsetH * H)
+					+ HeadUpWS * (UpOffsetH * H);
+				return FTransform(HeadWorldRot, VisorPos, FVector::OneVector);
+			}
+		}
+	}
+
+	// Headless / no-mesh fallback: H-normalized head height with AimOffset yaw/pitch if available
+	const float HalfH = GetCapsuleComponent()
+		? GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()
+		: CurrentMetrics.CapsuleHalfHeightCm;
+	FRotator FallbackRot = GetActorRotation();
+	if (const UWanzerAnimInstance* AnimInst = GetWanzerAnimInstance())
+	{
+		FallbackRot.Yaw += AnimInst->UpperBodyAimYawDeg;
+		FallbackRot.Pitch = FMath::Clamp(FallbackRot.Pitch + AnimInst->UpperBodyAimPitchDeg, -75.0, 75.0);
+	}
+	const FQuat FallbackQuat = FallbackRot.Quaternion();
+	const FVector FallbackFwd = FallbackQuat.GetForwardVector();
+	const FVector FallbackUp = FallbackQuat.GetUpVector();
+	const FVector FallbackBase = GetActorLocation() + FVector(0.0, 0.0, H * 0.85 - HalfH);
+	const FVector FallbackPos = FallbackBase + FallbackFwd * (ForwardOffsetH * H) + FallbackUp * (UpOffsetH * H);
+	return FTransform(FallbackQuat, FallbackPos, FVector::OneVector);
 }
 
 const UWanzerAnimSetDataAsset* AWanzerCharacter::ResolveAnimSetForWeapons() const
