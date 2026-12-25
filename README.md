@@ -69,6 +69,7 @@
 | [`docs/PROTOCOL.md`](docs/PROTOCOL.md) | UE Client ↔ Python Brain 通信协议、3D Scene Graph 与 8 个核心技能原语契约 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | M0 → M5 里程碑、G0 → G4（3DGS+VLA 专项）与可验证验收标准（DoD） |
 | [`docs/3DGS_VLA_PIPELINE.md`](docs/3DGS_VLA_PIPELINE.md) | **视频 → 3DGS 重建 → UE 5.9 混合渲染 → Niagara 交互反馈 → VLA 控制与端到端训练**全链路 Review 与规划 |
+| [`docs/VLA_CAMERA_AND_TRAINING_SURVEY.md`](docs/VLA_CAMERA_AND_TRAINING_SURVEY.md) | 主流 VLA/机器人（ALOHA、`π0/π0.5`、`GR00T N1/N1.5`、`SmolVLA`、`OpenVLA-OFT`）相机配置、多路 LeRobot 数据流与训练范式调研及 WanzerAR 选型 |
 | [`docs/adr/001-cross-platform-ar-runtime.md`](docs/adr/001-cross-platform-ar-runtime.md) | ADR-001：为什么选用本地 **UE 5.9** 作为 Win/Mac/iOS 统一前端引擎 |
 | [`docs/adr/002-hierarchical-vla-brain.md`](docs/adr/002-hierarchical-vla-brain.md) | ADR-002：分层具身大脑架构（System 2 VLM/VLA + System 1 UE StateTree/ControlRig） |
 | [`docs/adr/003-3dgs-interactive-world-vla-loop.md`](docs/adr/003-3dgs-interactive-world-vla-loop.md) | ADR-003：3DGS 静动分离 Niagara 交互模拟与 12 维连续 VLA Action Chunk 设计 |
