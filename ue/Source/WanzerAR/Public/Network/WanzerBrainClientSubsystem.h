@@ -20,6 +20,7 @@ enum class EWanzerBrainConnectionState : uint8
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnWanzerSkillPlanReceived, const FWanzerSkillPlan&, Plan);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnWanzerSceneGraphReceived, const FWanzerSceneGraphPayload&, SceneGraph);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnWanzerVlaActionChunkReceived, const FWanzerVlaActionChunk&, ActionChunk);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnWanzerBrainConnectionChanged, EWanzerBrainConnectionState, NewState);
 
 /**
@@ -117,11 +118,17 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Brain")
 	const FString& GetServerUrl() const { return BaseWsUrl; }
 
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Brain")
+	const FWanzerVlaActionChunk& GetLatestVlaActionChunk() const { return LatestVlaActionChunk; }
+
 	UPROPERTY(BlueprintAssignable, Category = "WanzerAR|Brain")
 	FOnWanzerSkillPlanReceived OnSkillPlanReceived;
 
 	UPROPERTY(BlueprintAssignable, Category = "WanzerAR|Brain")
 	FOnWanzerSceneGraphReceived OnSceneGraphReceived;
+
+	UPROPERTY(BlueprintAssignable, Category = "WanzerAR|Brain")
+	FOnWanzerVlaActionChunkReceived OnVlaActionChunkReceived;
 
 	UPROPERTY(BlueprintAssignable, Category = "WanzerAR|Brain")
 	FOnWanzerBrainConnectionChanged OnConnectionStateChanged;
@@ -148,6 +155,7 @@ protected:
 	EWanzerBrainConnectionState ConnectionState = EWanzerBrainConnectionState::Disconnected;
 	FWanzerSessionAck LastSessionAck;
 	FWanzerSceneGraphPayload LatestSemanticSceneGraph;
+	FWanzerVlaActionChunk LatestVlaActionChunk;
 	FString LastReasoningSummary;
 	FString LastCommandText;
 

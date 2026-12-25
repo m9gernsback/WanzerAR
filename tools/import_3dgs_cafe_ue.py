@@ -539,6 +539,18 @@ def build_cafe_sandbox_level(
         if zenith:
             policy_rig.set_target_wanzer(zenith)
 
+    # 8c. G3 Step 3 Privileged Oracle Multi-Task Dataset Recorder (idle until triggered via PIE or CLI)
+    recorder_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerVlaDatasetRecorderActor")
+    if recorder_cls:
+        recorder = actor_sub.spawn_actor_from_class(
+            recorder_cls,
+            unreal.Vector(0.0, 0.0, 0.0),
+            unreal.Rotator(0.0, 0.0, 0.0),
+        )
+        recorder.set_actor_label("Cafe_VlaDatasetRecorder")
+        recorder.set_editor_property("scene_id", "bttf_cafe_v1")
+        recorder.set_editor_property("record_rate_hz", 10.0)
+
     gm_cls = unreal.load_class(None, "/Script/WanzerAR.WanzerARGameMode")
     if world and gm_cls:
         ws = world.get_world_settings()

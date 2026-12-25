@@ -134,6 +134,28 @@
       },
       "additionalProperties": false
     },
+    "PolicyImageMask": {
+      "type": "object",
+      "description": "Boolean visibility mask for decoupled dual policy cameras (OpenPI / SmolVLA View Dropout contract).",
+      "required": ["exo_ar", "head_ego"],
+      "properties": {
+        "exo_ar": { "type": "boolean" },
+        "head_ego": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "PropState": {
+      "type": "object",
+      "description": "Dynamic physical deformation and displacement telemetry for interactive 3DGS props (G1/G3).",
+      "required": ["deformRatio", "isDestroyed", "impactCount", "displacedMeters"],
+      "properties": {
+        "deformRatio": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "isDestroyed": { "type": "boolean" },
+        "impactCount": { "type": "integer", "minimum": 0 },
+        "displacedMeters": { "type": "number", "minimum": 0.0 }
+      },
+      "additionalProperties": false
+    },
     "WanzerStatePayload": {
       "type": "object",
       "required": ["position", "yaw", "arScale", "heightMeters", "grounded", "stance"],
@@ -156,6 +178,21 @@
             "heat": { "type": "number" }
           },
           "additionalProperties": false
+        },
+        "proprioception": {
+          "description": "Canonical 10D H-normalized proprioception vector matching LeRobot observation.state: [pos_x_h, pos_y_h, pos_z_h, yaw_sin, yaw_cos, vel_local_x_h, vel_local_y_h, stance_norm, aim_pitch_norm, aim_yaw_norm].",
+          "oneOf": [
+            {
+              "type": "array",
+              "items": { "type": "number" },
+              "minItems": 10,
+              "maxItems": 10
+            },
+            { "type": "null" }
+          ]
+        },
+        "imageMask": {
+          "oneOf": [{ "$ref": "#/$defs/PolicyImageMask" }, { "type": "null" }]
         }
       },
       "additionalProperties": false
@@ -177,6 +214,9 @@
             "type": "string",
             "enum": ["walkable", "climbable", "cover", "obstacle", "target"]
           }
+        },
+        "propState": {
+          "oneOf": [{ "$ref": "#/$defs/PropState" }, { "type": "null" }]
         }
       },
       "additionalProperties": false
@@ -301,21 +341,41 @@
       "type": "object",
       "required": ["chunkId", "horizonSteps", "rateHz", "controlSpace", "actions"],
       "properties": {
-        "chunkId": { "type": "string" },
-        "horizonSteps": { "type": "integer", "minimum": 1 },
-        "rateHz": { "type": "number", "exclusiveMinimum": 0 },
+        "chunkId": { "type": "string", "minLength": 1 },
+        "commandId": { "type": ["string", "null"] },
+        "horizonSteps": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "rateHz": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 },
         "controlSpace": {
           "type": "string",
-          "enum": ["root_vel_and_ee", "joint_targets"]
+          "enum": ["wanzer_12d_h_norm", "root_vel_and_ee", "joint_targets"]
+        },
+        "imageMask": {
+          "oneOf": [{ "$ref": "#/$defs/PolicyImageMask" }, { "type": "null" }]
         },
         "actions": {
           "type": "array",
+          "minItems": 1,
           "items": {
             "type": "array",
             "items": { "type": "number" }
           }
         }
       },
+      "allOf": [
+        {
+          "if": { "properties": { "controlSpace": { "const": "wanzer_12d_h_norm" } } },
+          "then": {
+            "properties": {
+              "actions": {
+                "items": {
+                  "minItems": 12,
+                  "maxItems": 12
+                }
+              }
+            }
+          }
+        }
+      ],
       "additionalProperties": false
     }
   }

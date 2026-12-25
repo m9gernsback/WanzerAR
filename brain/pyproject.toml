@@ -22,6 +22,12 @@ dev = [
     "jsonschema>=4.23.0",
     "ruff>=0.7.0",
 ]
+vla-data = [
+    "numpy>=1.26.0",
+    "pyarrow>=17.0.0",
+    "pillow>=10.4.0",
+    "av>=13.0.0",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

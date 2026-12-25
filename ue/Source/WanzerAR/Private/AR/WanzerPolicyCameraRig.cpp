@@ -8,6 +8,7 @@
 #include "Camera/CameraComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
+#include "Components/LineBatchComponent.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "EngineUtils.h"
 #include "IImageWrapper.h"
@@ -67,6 +68,23 @@ void AWanzerPolicyCameraRig::ConfigureCleanCaptureFlags(USceneCaptureComponent2D
 	CaptureComp->ShowFlags.SetBillboardSprites(false);
 	CaptureComp->ShowFlags.SetSelectionOutline(false);
 	CaptureComp->ShowFlags.SetGrid(false);
+
+	// Hide UWorld debug LineBatchers so HUD DrawDebugLine / DrawDebugSphere overlays never leak into policy frames
+	if (const UWorld* World = GetWorld())
+	{
+		if (ULineBatchComponent* LB = World->GetLineBatcher(UWorld::ELineBatcherType::World))
+		{
+			CaptureComp->HideComponent(LB);
+		}
+		if (ULineBatchComponent* LB = World->GetLineBatcher(UWorld::ELineBatcherType::WorldPersistent))
+		{
+			CaptureComp->HideComponent(LB);
+		}
+		if (ULineBatchComponent* LB = World->GetLineBatcher(UWorld::ELineBatcherType::Foreground))
+		{
+			CaptureComp->HideComponent(LB);
+		}
+	}
 }
 
 void AWanzerPolicyCameraRig::BeginPlay()

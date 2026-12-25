@@ -8,6 +8,7 @@
 #include "WanzerCharacter.generated.h"
 
 class UWanzerSkillController;
+class UWanzerVlaActionExecutor;
 class UMaterialInterface;
 class UNiagaraSystem;
 class UStaticMeshComponent;
@@ -398,6 +399,9 @@ public:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|Skills")
 	TObjectPtr<UWanzerSkillController> SkillController;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "WanzerAR|VLA")
+	TObjectPtr<UWanzerVlaActionExecutor> VlaExecutor;
 
 	/** Zenith native walk cycle speed at 1:1 (9.3 m) scale in cm/s (exact HLK wap_IDO_walk_f1_L/R: 2.02m / 1.333s = 151.5 cm/s). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|Locomotion")

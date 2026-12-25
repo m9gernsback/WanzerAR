@@ -351,6 +351,12 @@ void AWanzerInteractiveSplatPropActor::ResetPropState()
 	bSceneGraphDirty = true;
 }
 
+void AWanzerInteractiveSplatPropActor::SetEpisodeRestTransformAndReset(const FTransform& NewRestTransform)
+{
+	InitialRestTransform = NewRestTransform;
+	ResetPropState();
+}
+
 void AWanzerInteractiveSplatPropActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -457,5 +463,12 @@ FWanzerSceneObject AWanzerInteractiveSplatPropActor::BuildProtocolSceneObject(in
 	{
 		Obj.Affordances = { TEXT("target"), TEXT("obstacle"), TEXT("cover") };
 	}
+
+	Obj.bHasPropState = true;
+	Obj.PropState.DeformRatio = FMath::Clamp(DeformRatio, 0.0f, 1.0f);
+	Obj.PropState.bIsDestroyed = bIsDestroyed;
+	Obj.PropState.ImpactCount = FMath::Max(ImpactCount, 0);
+	Obj.PropState.DisplacedMeters = static_cast<float>(
+		FVector::Dist(WorldCenterCm, InitialRestTransform.GetLocation()) * UWanzerCoordConvert::CmToMeters);
 	return Obj;
 }

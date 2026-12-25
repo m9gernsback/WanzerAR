@@ -4,6 +4,7 @@
 #include "AR/WanzerSceneMeshActor.h"
 #include "AR/WanzerInteractiveSplatPropActor.h"
 #include "Skills/WanzerSkillController.h"
+#include "Skills/WanzerVlaActionExecutor.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
@@ -29,6 +30,7 @@ AWanzerCharacter::AWanzerCharacter()
 	bUseControllerRotationRoll = false;
 
 	SkillController = CreateDefaultSubobject<UWanzerSkillController>(TEXT("SkillController"));
+	VlaExecutor = CreateDefaultSubobject<UWanzerVlaActionExecutor>(TEXT("VlaExecutor"));
 
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
@@ -385,12 +387,19 @@ FTransform AWanzerCharacter::GetHeadCameraWorldTransform(float ForwardOffsetH, f
 				const FQuat MeshWorldRot = MeshComp->GetComponentQuat();
 				const FVector HeadFwdWS = MeshWorldRot.RotateVector(HeadFwdCS).GetSafeNormal();
 				const FVector HeadUpWS  = MeshWorldRot.RotateVector(HeadUpCS).GetSafeNormal();
-				const FQuat HeadWorldRot = FRotationMatrix::MakeFromXZ(HeadFwdWS, HeadUpWS).ToQuat();
+				// Optical visor gimbal stabilization: preserve J_neck_001 yaw tracking while clamping extreme
+				// forward-crouch Dash pitch & cancelling roll so head_ego keeps horizon & targets in view.
+				FRotator StabilizedRot = FRotationMatrix::MakeFromXZ(HeadFwdWS, HeadUpWS).Rotator();
+				StabilizedRot.Pitch = FMath::Clamp(StabilizedRot.Pitch, -18.0, 28.0);
+				StabilizedRot.Roll = 0.0;
+				const FQuat HeadWorldRot = StabilizedRot.Quaternion();
+				const FVector VisorFwdWS = HeadWorldRot.GetForwardVector();
+				const FVector VisorUpWS  = HeadWorldRot.GetUpVector();
 
 				const FVector NeckWorldPos = MeshComp->GetSocketLocation(NeckBoneName);
 				const FVector VisorPos = NeckWorldPos
-					+ HeadFwdWS * (ForwardOffsetH * H)
-					+ HeadUpWS * (UpOffsetH * H);
+					+ VisorFwdWS * (ForwardOffsetH * H)
+					+ VisorUpWS * (UpOffsetH * H);
 				return FTransform(HeadWorldRot, VisorPos, FVector::OneVector);
 			}
 		}
@@ -999,6 +1008,41 @@ FWanzerStatePayload AWanzerCharacter::BuildProtocolState(const FString& ActiveSk
 	Payload.bGrounded = GetCharacterMovement() ? !GetCharacterMovement()->IsFalling() : true;
 	Payload.Stance = GetCurrentStance();
 	Payload.ActiveSkillId = ActiveSkillId;
+
+	// Canonical 10D H-normalized proprioception (PROTOCOL.md §4.3, matches LeRobot observation.state)
+	const float SafeHeightM = FMath::Max(Payload.HeightMeters, 1e-4f);
+	const float DashSpeedCm = FMath::Max(CurrentMetrics.DashSpeedCmPerSec, 1.0f);
+	const FVector VelWorldUeCm = GetVelocity();
+	const FVector VelLocalUeCm = GetActorTransform().InverseTransformVectorNoScale(VelWorldUeCm);
+	// Convert UE local (LH: +X fwd, +Y right) to Protocol local (RH: +X fwd, +Y left)
+	const float VelLocalXNorm = FMath::Clamp(static_cast<float>(VelLocalUeCm.X) / DashSpeedCm, -1.0f, 1.0f);
+	const float VelLocalYNorm = FMath::Clamp(static_cast<float>(-VelLocalUeCm.Y) / DashSpeedCm, -1.0f, 1.0f);
+
+	float AimPitchNorm = 0.0f;
+	float AimYawNorm = 0.0f;
+	if (const USkeletalMeshComponent* MeshComp = GetMesh())
+	{
+		if (const UWanzerAnimInstance* AnimInst = Cast<UWanzerAnimInstance>(MeshComp->GetAnimInstance()))
+		{
+			AimPitchNorm = FMath::Clamp(AnimInst->UpperBodyAimPitchDeg / 45.0f, -1.0f, 1.0f);
+			// UE AimOffset +Yaw = Right; Protocol RH +Yaw = Left
+			AimYawNorm = FMath::Clamp(-AnimInst->UpperBodyAimYawDeg / 45.0f, -1.0f, 1.0f);
+		}
+	}
+
+	const float StanceNorm = FMath::Clamp(static_cast<float>(Payload.Stance) / 7.0f, 0.0f, 1.0f);
+	Payload.Proprioception = {
+		static_cast<float>(Payload.PositionBrainM.X / SafeHeightM),
+		static_cast<float>(Payload.PositionBrainM.Y / SafeHeightM),
+		static_cast<float>(Payload.PositionBrainM.Z / SafeHeightM),
+		static_cast<float>(FMath::Sin(Payload.YawBrainRad)),
+		static_cast<float>(FMath::Cos(Payload.YawBrainRad)),
+		VelLocalXNorm,
+		VelLocalYNorm,
+		StanceNorm,
+		AimPitchNorm,
+		AimYawNorm
+	};
 	return Payload;
 }
 

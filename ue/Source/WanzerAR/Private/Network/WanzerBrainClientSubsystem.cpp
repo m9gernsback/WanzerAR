@@ -260,6 +260,19 @@ void UWanzerBrainClientSubsystem::HandleControlMessage(const FString& MessageStr
 			OnSceneGraphReceived.Broadcast(Graph);
 		}
 	}
+	else if (MsgType == TEXT("vla_action_chunk"))
+	{
+		FWanzerVlaActionChunk Chunk;
+		if (FWanzerProtocolCodec::DeserializeVlaActionChunkEnvelope(MessageStr, Chunk, Error))
+		{
+			LatestVlaActionChunk = Chunk;
+			OnVlaActionChunkReceived.Broadcast(Chunk);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[WanzerBrainClient] Failed to parse vla_action_chunk: %s"), *Error);
+		}
+	}
 	else if (MsgType == TEXT("heartbeat"))
 	{
 		// Activity timestamp already refreshed on receive.
@@ -573,7 +586,14 @@ void UWanzerBrainClientSubsystem::PumpPeriodicTelemetry(float DeltaTime)
 		{
 			ActiveSkillId = SkillCtrl->GetActiveSkillId();
 		}
-		SendWanzerState(Wanzer->BuildProtocolState(ActiveSkillId));
+		FWanzerStatePayload StatePayload = Wanzer->BuildProtocolState(ActiveSkillId);
+		if (const AWanzerPolicyCameraRig* PolicyRig = Cast<AWanzerPolicyCameraRig>(
+			UGameplayStatics::GetActorOfClass(World, AWanzerPolicyCameraRig::StaticClass())))
+		{
+			StatePayload.bHasImageMask = true;
+			StatePayload.ImageMask = PolicyRig->GetImageMask();
+		}
+		SendWanzerState(StatePayload);
 	}
 
 	// 2) Geometric + 3DGS Interactive Prop Scene Graph summary at 1 Hz (or immediately on prop impact/displacement > 0.15*H)

@@ -4,6 +4,7 @@
 #include "AR/WanzerARCameraRig.h"
 #include "AR/WanzerObserverCameraActor.h"
 #include "AR/WanzerPolicyCameraRig.h"
+#include "AR/WanzerVlaDatasetRecorderActor.h"
 #include "Core/WanzerCoordConvert.h"
 #include "Mech/WanzerCharacter.h"
 #include "Mech/WanzerAnimInstance.h"
@@ -522,6 +523,16 @@ void AWanzerARHUD::DrawHUD()
 			{
 				DrawTextureSimple(DepthTex, PipX, PipY, PipW / FMath::Max(static_cast<float>(DepthTex->GetSizeX()), 1.0f));
 			}
+		}
+	}
+
+	// Suppress 3D world DrawDebug* overlays while VLA Dataset Recorder is actively capturing policy frames
+	if (const AWanzerVlaDatasetRecorderActor* Recorder = Cast<AWanzerVlaDatasetRecorderActor>(
+		UGameplayStatics::GetActorOfClass(GetWorld(), AWanzerVlaDatasetRecorderActor::StaticClass())))
+	{
+		if (Recorder->IsRecording())
+		{
+			return;
 		}
 	}
 

@@ -3,44 +3,13 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "AR/WanzerARProvider.h"
+#include "Core/WanzerProtocolTypes.h"
 #include "WanzerPolicyCameraRig.generated.h"
 
 class USceneComponent;
 class USceneCaptureComponent2D;
 class UTextureRenderTarget2D;
 class AWanzerCharacter;
-
-/**
- * OpenPI / SmolVLA compatible boolean camera availability mask (ADR-003 Decision 3).
- * - 3DGS world dual-camera mode: { bExoAr = true, bHeadEgo = true }
- * - Training View Dropout (30%-50%) & G4 live monocular AR Zero-Shot: { bExoAr = true, bHeadEgo = false }
- */
-USTRUCT(BlueprintType)
-struct WANZERAR_API FWanzerPolicyImageMask
-{
-	GENERATED_BODY()
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|VLA")
-	bool bExoAr = true;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WanzerAR|VLA")
-	bool bHeadEgo = true;
-
-	int32 GetActiveCameraCount() const
-	{
-		return (bExoAr ? 1 : 0) + (bHeadEgo ? 1 : 0);
-	}
-
-	bool operator==(const FWanzerPolicyImageMask& Other) const
-	{
-		return bExoAr == Other.bExoAr && bHeadEgo == Other.bHeadEgo;
-	}
-
-	bool operator!=(const FWanzerPolicyImageMask& Other) const
-	{
-		return !(*this == Other);
-	}
-};
 
 /**
  * Safe 3DGS frustum envelope for Domain Randomization of the external policy camera (exo_ar).

@@ -112,9 +112,16 @@ class SceneGraphManager:
         for obj in self._graph.objects:
             aff = ",".join(obj.affordances)
             c = obj.centroid
+            prop_suffix = ""
+            if obj.propState is not None:
+                ps = obj.propState
+                prop_suffix = (
+                    f", propState(deform={ps.deformRatio:.2f}, "
+                    f"destroyed={ps.isDestroyed}, impacts={ps.impactCount}, disp={ps.displacedMeters:.2f}m)"
+                )
             lines.append(
                 f"  - [{obj.somId or obj.id}] {obj.label}: centroid=({c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f})m, "
-                f"topZ={obj.topSurfaceZ:.2f}m, affordances=[{aff}]"
+                f"topZ={obj.topSurfaceZ:.2f}m, affordances=[{aff}]{prop_suffix}"
             )
         for ledge in self._graph.ledges:
             lines.append(

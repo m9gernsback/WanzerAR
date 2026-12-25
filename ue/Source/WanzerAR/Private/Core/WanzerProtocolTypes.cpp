@@ -146,6 +146,76 @@ FString FWanzerProtocolCodec::SkillStatusToString(EWanzerSkillStatus Status)
 	}
 }
 
+float FWanzerVlaActionStep::EncodeWeaponSlot(EWanzerVlaWeaponSlot Slot)
+{
+	const int32 Idx = FMath::Clamp(static_cast<int32>(Slot), 0, 5);
+	return static_cast<float>(Idx) / 5.0f;
+}
+
+EWanzerVlaWeaponSlot FWanzerVlaActionStep::DecodeWeaponSlot(float NormalizedValue)
+{
+	const int32 Idx = FMath::Clamp(FMath::RoundToInt(FMath::Clamp(NormalizedValue, 0.0f, 1.0f) * 5.0f), 0, 5);
+	return static_cast<EWanzerVlaWeaponSlot>(Idx);
+}
+
+TArray<float> FWanzerVlaActionStep::ToArray() const
+{
+	return {
+		FMath::Clamp(MoveVxH, -1.0f, 1.0f),
+		FMath::Clamp(MoveVyH, -1.0f, 1.0f),
+		FMath::Clamp(YawRate, -1.0f, 1.0f),
+		FMath::Clamp(DashWeight, 0.0f, 1.0f),
+		FMath::Clamp(AimPitchNorm, -1.0f, 1.0f),
+		FMath::Clamp(AimYawNorm, -1.0f, 1.0f),
+		FMath::Clamp(FireTrigger, 0.0f, 1.0f),
+		FMath::Clamp(WeaponIdNorm, 0.0f, 1.0f),
+		FMath::Clamp(ClimbMantleTrigger, 0.0f, 1.0f),
+		FMath::Clamp(CoverToggle, 0.0f, 1.0f),
+		FMath::Clamp(DefendShield, 0.0f, 1.0f),
+		FMath::Clamp(StopFlag, 0.0f, 1.0f)
+	};
+}
+
+bool FWanzerVlaActionStep::FromArray(const TArray<float>& Values, FWanzerVlaActionStep& OutStep)
+{
+	if (Values.Num() != WanzerProtocol::VlaActionDim)
+	{
+		return false;
+	}
+	OutStep.MoveVxH = FMath::Clamp(Values[0], -1.0f, 1.0f);
+	OutStep.MoveVyH = FMath::Clamp(Values[1], -1.0f, 1.0f);
+	OutStep.YawRate = FMath::Clamp(Values[2], -1.0f, 1.0f);
+	OutStep.DashWeight = FMath::Clamp(Values[3], 0.0f, 1.0f);
+	OutStep.AimPitchNorm = FMath::Clamp(Values[4], -1.0f, 1.0f);
+	OutStep.AimYawNorm = FMath::Clamp(Values[5], -1.0f, 1.0f);
+	OutStep.FireTrigger = FMath::Clamp(Values[6], 0.0f, 1.0f);
+	OutStep.WeaponIdNorm = FMath::Clamp(Values[7], 0.0f, 1.0f);
+	OutStep.ClimbMantleTrigger = FMath::Clamp(Values[8], 0.0f, 1.0f);
+	OutStep.CoverToggle = FMath::Clamp(Values[9], 0.0f, 1.0f);
+	OutStep.DefendShield = FMath::Clamp(Values[10], 0.0f, 1.0f);
+	OutStep.StopFlag = FMath::Clamp(Values[11], 0.0f, 1.0f);
+	return true;
+}
+
+FString FWanzerProtocolCodec::ControlSpaceToString(EWanzerVlaControlSpace Space)
+{
+	switch (Space)
+	{
+	case EWanzerVlaControlSpace::Wanzer12DHNorm: return WanzerProtocol::ControlSpaceWanzer12D;
+	case EWanzerVlaControlSpace::RootVelAndEE:   return TEXT("root_vel_and_ee");
+	case EWanzerVlaControlSpace::JointTargets:   return TEXT("joint_targets");
+	default:                                     return WanzerProtocol::ControlSpaceWanzer12D;
+	}
+}
+
+bool FWanzerProtocolCodec::ParseControlSpace(const FString& InStr, EWanzerVlaControlSpace& OutSpace)
+{
+	if (InStr == WanzerProtocol::ControlSpaceWanzer12D) { OutSpace = EWanzerVlaControlSpace::Wanzer12DHNorm; return true; }
+	if (InStr == TEXT("root_vel_and_ee"))              { OutSpace = EWanzerVlaControlSpace::RootVelAndEE; return true; }
+	if (InStr == TEXT("joint_targets"))                { OutSpace = EWanzerVlaControlSpace::JointTargets; return true; }
+	return false;
+}
+
 FString FWanzerProtocolCodec::FailureCodeToString(EWanzerFailureCode Code)
 {
 	switch (Code)
@@ -207,6 +277,23 @@ FString FWanzerProtocolCodec::SerializeWanzerStateEnvelope(const FWanzerStatePay
 	{
 		Payload->SetStringField(TEXT("activeSkillId"), State.ActiveSkillId);
 	}
+	if (State.Proprioception.Num() == WanzerProtocol::ProprioceptionDim)
+	{
+		TArray<TSharedPtr<FJsonValue>> PropArr;
+		PropArr.Reserve(WanzerProtocol::ProprioceptionDim);
+		for (float Val : State.Proprioception)
+		{
+			PropArr.Add(MakeShared<FJsonValueNumber>(static_cast<double>(Val)));
+		}
+		Payload->SetArrayField(TEXT("proprioception"), PropArr);
+	}
+	if (State.bHasImageMask)
+	{
+		TSharedRef<FJsonObject> MaskObj = MakeShared<FJsonObject>();
+		MaskObj->SetBoolField(TEXT("exo_ar"), State.ImageMask.bExoAr);
+		MaskObj->SetBoolField(TEXT("head_ego"), State.ImageMask.bHeadEgo);
+		Payload->SetObjectField(TEXT("imageMask"), MaskObj);
+	}
 
 	return ToCompactJson(MakeEnvelope(TEXT("wanzer_state"), MsgId, TimestampMs, Payload));
 }
@@ -239,6 +326,15 @@ FString FWanzerProtocolCodec::SerializeSceneGraphEnvelope(const FWanzerSceneGrap
 		Entry->SetNumberField(TEXT("topSurfaceZ"), Obj.TopSurfaceZBrainM);
 		Entry->SetNumberField(TEXT("confidence"), FMath::Clamp(Obj.Confidence, 0.0f, 1.0f));
 		Entry->SetArrayField(TEXT("affordances"), AffArr);
+		if (Obj.bHasPropState)
+		{
+			TSharedRef<FJsonObject> PropObj = MakeShared<FJsonObject>();
+			PropObj->SetNumberField(TEXT("deformRatio"), FMath::Clamp(Obj.PropState.DeformRatio, 0.0f, 1.0f));
+			PropObj->SetBoolField(TEXT("isDestroyed"), Obj.PropState.bIsDestroyed);
+			PropObj->SetNumberField(TEXT("impactCount"), FMath::Max(Obj.PropState.ImpactCount, 0));
+			PropObj->SetNumberField(TEXT("displacedMeters"), FMath::Max(Obj.PropState.DisplacedMeters, 0.0f));
+			Entry->SetObjectField(TEXT("propState"), PropObj);
+		}
 		ObjectsArr.Add(MakeShared<FJsonValueObject>(Entry));
 	}
 
@@ -316,6 +412,50 @@ FString FWanzerProtocolCodec::SerializeSkillFeedbackEnvelope(const FWanzerSkillF
 	}
 
 	return ToCompactJson(MakeEnvelope(TEXT("skill_feedback"), MsgId, TimestampMs, Payload));
+}
+
+FString FWanzerProtocolCodec::SerializeVlaActionChunkEnvelope(const FWanzerVlaActionChunk& Chunk, const FString& MsgId, int64 TimestampMs)
+{
+	TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("chunkId"), Chunk.ChunkId.IsEmpty() ? TEXT("chunk-0") : Chunk.ChunkId);
+	if (Chunk.CommandId.IsEmpty())
+	{
+		Payload->SetField(TEXT("commandId"), MakeShared<FJsonValueNull>());
+	}
+	else
+	{
+		Payload->SetStringField(TEXT("commandId"), Chunk.CommandId);
+	}
+
+	const int32 StepCount = Chunk.Steps12D.Num() > 0 ? Chunk.Steps12D.Num() : FMath::Max(Chunk.HorizonSteps, 1);
+	Payload->SetNumberField(TEXT("horizonSteps"), StepCount);
+	Payload->SetNumberField(TEXT("rateHz"), FMath::Clamp(Chunk.RateHz, 1.0f, 100.0f));
+	Payload->SetStringField(TEXT("controlSpace"), ControlSpaceToString(Chunk.ControlSpace));
+
+	if (Chunk.bHasImageMask)
+	{
+		TSharedRef<FJsonObject> MaskObj = MakeShared<FJsonObject>();
+		MaskObj->SetBoolField(TEXT("exo_ar"), Chunk.ImageMask.bExoAr);
+		MaskObj->SetBoolField(TEXT("head_ego"), Chunk.ImageMask.bHeadEgo);
+		Payload->SetObjectField(TEXT("imageMask"), MaskObj);
+	}
+
+	TArray<TSharedPtr<FJsonValue>> ActionsArr;
+	ActionsArr.Reserve(Chunk.Steps12D.Num());
+	for (const FWanzerVlaActionStep& Step : Chunk.Steps12D)
+	{
+		const TArray<float> Vec = Step.ToArray();
+		TArray<TSharedPtr<FJsonValue>> Row;
+		Row.Reserve(Vec.Num());
+		for (float V : Vec)
+		{
+			Row.Add(MakeShared<FJsonValueNumber>(static_cast<double>(V)));
+		}
+		ActionsArr.Add(MakeShared<FJsonValueArray>(Row));
+	}
+	Payload->SetArrayField(TEXT("actions"), ActionsArr);
+
+	return ToCompactJson(MakeEnvelope(TEXT("vla_action_chunk"), MsgId, TimestampMs, Payload));
 }
 
 FString FWanzerProtocolCodec::SerializeHeartbeatEnvelope(const FString& MsgId, int64 TimestampMs)
@@ -405,6 +545,21 @@ bool FWanzerProtocolCodec::DeserializeSceneGraphEnvelope(const FString& JsonStr,
 						Entry.Affordances.Add(AffStr);
 					}
 				}
+			}
+			const TSharedPtr<FJsonObject>* PropStatePtr = nullptr;
+			if (Obj->TryGetObjectField(TEXT("propState"), PropStatePtr) && PropStatePtr && PropStatePtr->IsValid())
+			{
+				double DeformD = 0.0, ImpactsD = 0.0, DispD = 0.0;
+				bool bDestroyed = false;
+				(*PropStatePtr)->TryGetNumberField(TEXT("deformRatio"), DeformD);
+				(*PropStatePtr)->TryGetBoolField(TEXT("isDestroyed"), bDestroyed);
+				(*PropStatePtr)->TryGetNumberField(TEXT("impactCount"), ImpactsD);
+				(*PropStatePtr)->TryGetNumberField(TEXT("displacedMeters"), DispD);
+				Entry.bHasPropState = true;
+				Entry.PropState.DeformRatio = FMath::Clamp(static_cast<float>(DeformD), 0.0f, 1.0f);
+				Entry.PropState.bIsDestroyed = bDestroyed;
+				Entry.PropState.ImpactCount = FMath::Max(static_cast<int32>(FMath::RoundToInt(ImpactsD)), 0);
+				Entry.PropState.DisplacedMeters = FMath::Max(static_cast<float>(DispD), 0.0f);
 			}
 			Parsed.Objects.Add(MoveTemp(Entry));
 		}
@@ -501,5 +656,95 @@ bool FWanzerProtocolCodec::DeserializeSkillPlanEnvelope(const FString& JsonStr, 
 	}
 
 	OutPlan = MoveTemp(Parsed);
+	return true;
+}
+
+bool FWanzerProtocolCodec::DeserializeVlaActionChunkEnvelope(const FString& JsonStr, FWanzerVlaActionChunk& OutChunk, FString& OutError)
+{
+	TSharedPtr<FJsonObject> Payload;
+	if (!ParseEnvelopePayload(JsonStr, TEXT("vla_action_chunk"), Payload, OutError))
+	{
+		return false;
+	}
+
+	FWanzerVlaActionChunk Parsed;
+	double HorizonD = 0.0, RateHzD = 0.0;
+	FString ControlSpaceStr;
+	if (!Payload->TryGetStringField(TEXT("chunkId"), Parsed.ChunkId) ||
+		Parsed.ChunkId.IsEmpty() ||
+		!Payload->TryGetNumberField(TEXT("horizonSteps"), HorizonD) ||
+		!Payload->TryGetNumberField(TEXT("rateHz"), RateHzD) ||
+		!Payload->TryGetStringField(TEXT("controlSpace"), ControlSpaceStr) ||
+		!ParseControlSpace(ControlSpaceStr, Parsed.ControlSpace))
+	{
+		OutError = TEXT("Missing or invalid vla_action_chunk metadata fields");
+		return false;
+	}
+
+	Parsed.HorizonSteps = static_cast<int32>(FMath::RoundToInt(HorizonD));
+	Parsed.RateHz = static_cast<float>(RateHzD);
+	if (Parsed.HorizonSteps < 1 || Parsed.HorizonSteps > 64 || Parsed.RateHz <= 0.0f || Parsed.RateHz > 100.0f)
+	{
+		OutError = TEXT("vla_action_chunk horizonSteps or rateHz out of range");
+		return false;
+	}
+
+	Payload->TryGetStringField(TEXT("commandId"), Parsed.CommandId);
+
+	const TSharedPtr<FJsonObject>* MaskPtr = nullptr;
+	if (Payload->TryGetObjectField(TEXT("imageMask"), MaskPtr) && MaskPtr && MaskPtr->IsValid())
+	{
+		bool bExo = true, bHead = true;
+		if ((*MaskPtr)->TryGetBoolField(TEXT("exo_ar"), bExo) &&
+			(*MaskPtr)->TryGetBoolField(TEXT("head_ego"), bHead))
+		{
+			Parsed.bHasImageMask = true;
+			Parsed.ImageMask.bExoAr = bExo;
+			Parsed.ImageMask.bHeadEgo = bHead;
+		}
+	}
+
+	const TArray<TSharedPtr<FJsonValue>>* ActionsArr = nullptr;
+	if (!Payload->TryGetArrayField(TEXT("actions"), ActionsArr) || !ActionsArr || ActionsArr->Num() != Parsed.HorizonSteps)
+	{
+		OutError = TEXT("vla_action_chunk actions length mismatch with horizonSteps");
+		return false;
+	}
+
+	if (Parsed.ControlSpace == EWanzerVlaControlSpace::Wanzer12DHNorm)
+	{
+		Parsed.Steps12D.Reserve(Parsed.HorizonSteps);
+		for (int32 RowIdx = 0; RowIdx < ActionsArr->Num(); ++RowIdx)
+		{
+			const TArray<TSharedPtr<FJsonValue>>* RowArr = nullptr;
+			if (!(*ActionsArr)[RowIdx].IsValid() || !(*ActionsArr)[RowIdx]->TryGetArray(RowArr) ||
+				!RowArr || RowArr->Num() != WanzerProtocol::VlaActionDim)
+			{
+				OutError = FString::Printf(TEXT("vla_action_chunk actions[%d] must have 12 numeric elements"), RowIdx);
+				return false;
+			}
+			TArray<float> Values;
+			Values.Reserve(WanzerProtocol::VlaActionDim);
+			for (const TSharedPtr<FJsonValue>& Val : *RowArr)
+			{
+				double Num = 0.0;
+				if (!Val.IsValid() || !Val->TryGetNumber(Num))
+				{
+					OutError = FString::Printf(TEXT("Non-numeric element in vla_action_chunk actions[%d]"), RowIdx);
+					return false;
+				}
+				Values.Add(static_cast<float>(Num));
+			}
+			FWanzerVlaActionStep Step;
+			if (!FWanzerVlaActionStep::FromArray(Values, Step))
+			{
+				OutError = TEXT("Failed to unpack 12D VLA action step");
+				return false;
+			}
+			Parsed.Steps12D.Add(Step);
+		}
+	}
+
+	OutChunk = MoveTemp(Parsed);
 	return true;
 }

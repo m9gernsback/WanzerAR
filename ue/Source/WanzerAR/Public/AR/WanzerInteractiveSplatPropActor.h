@@ -112,6 +112,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|3DGS")
 	void ResetPropState();
 
+	/** Update episode rest transform (for G3 Domain Randomization) and reset physics/deformation cleanly. */
+	UFUNCTION(BlueprintCallable, Category = "WanzerAR|3DGS")
+	void SetEpisodeRestTransformAndReset(const FTransform& NewRestTransform);
+
 	/** Build Protocol-compliant SceneObject in RH Z-up meters strictly via UWanzerCoordConvert. */
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Protocol")
 	FWanzerSceneObject BuildProtocolSceneObject(int32 SomIndex = 1) const;

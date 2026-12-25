@@ -44,7 +44,7 @@
 - 客户端上报：`platform`（`windows` | `macos` | `ios` | `headless`）、`clientEngine`（`ue5.9`）、`mechId`（默认 `wap002`，即 Zenith HW2）、`arScale`、`capabilities`（`hasLidarDepth`, `hasLocalNneDepth`, `hasNativeVio`, `hasSceneMesh`）。
 - 脑端回复：`sessionId`、`activeDepthBackend`、`activePlannerBackend`、`recommendedKeyframeHz`。
 
-### 2.2 `wanzer_state`（UE → Brain，5–10 Hz）
+### 2.2 `wanzer_state`（UE → Brain，5–20 Hz）
 - `position`: `[x, y, z]`（RH Z-up, m）
 - `yaw`: 偏航角（rad，RH Z-up）
 - `arScale` & `heightMeters`（当前有效身高 `H`）
@@ -52,9 +52,12 @@
 - `stance`: `idle` | `walking` | `dashing` | `climbing` | `in_cover` | `attacking` | `guarding` | `staggered`
 - `activeSkillId`: 当前正在执行的技能 ID
 - `resources`: `{ hp, boost, heat }`
+- `proprioception`（可选，G3 正式化）：长度为 **10** 的 `H`-归一化本体状态向量（与 LeRobot `observation.state` 严格 1:1 对齐，全部在 Protocol RH Z-up 空间）：
+  `[pos_x_h, pos_y_h, pos_z_h, yaw_sin, yaw_cos, vel_local_x_h, vel_local_y_h, stance_norm, aim_pitch_norm, aim_yaw_norm]`
+- `imageMask`（可选，G3 正式化）：`{ "exo_ar": bool, "head_ego": bool }`，上报当前离屏策略相机的有效可见性掩码（用于 View Dropout 与 G4 单目实拍退化）。
 
 ### 2.3 `scene_graph_update`（双向同步）
-- UE 客户端上报从 `UDynamicMeshComponent` / ARKit Mesh 自动提取的支撑平面高度 `floorZ` 与候选可攀爬边缘 `ledges[]`；Brain 补充经开放词汇 Grounding 识别的语义物体 `objects[]`（含 `somId` 视觉编号、`bbox3d`、`topSurfaceZ`、`affordances`）并下发同步给 UE 渲染调试 HUD 与技能瞄准。
+- UE 客户端上报从 `UDynamicMeshComponent` / ARKit Mesh 自动提取的支撑平面高度 `floorZ`、候选可攀爬边缘 `ledges[]` 以及 G1 动态 3DGS 可交互物体（携带可选 `propState: { deformRatio, isDestroyed, impactCount, displacedMeters }` 实时形变/击毁/位移遥测）；Brain 补充经开放词汇 Grounding 识别的语义物体 `objects[]`（含 `somId` 视觉编号、`bbox3d`、`topSurfaceZ`、`affordances`）并下发同步给 UE 渲染调试 HUD 与技能瞄准。
 
 ### 2.4 `user_command`（UE → Brain）
 - `commandId`、`text`（中文/英文自然语言，来自文本框或语音转写）
@@ -90,8 +93,45 @@ UE `UStateTreeComponent` 必须确定性实现以下 8 个正交技能原语：
 
 ---
 
-## 4. 未来扩展槽位：`vla_action_chunk`（M5 预留）
+## 4. 连续动作 VLA 协议：`vla_action_chunk`（G3 / M5 正式契约）
 
-为后续接入连续动作输出型 VLA（如微调后的 `Qwen-VLA` / `GR00T` / `π0.5`）预留，支持 `controlSpace`:
-- `"root_vel_and_ee"`：连续根部速度 + 末端效应器位姿块，直接喂给 UE Control Rig FBIK；
-- `"joint_targets"`：连续关节目标角块，直接驱动 Chaos 物理全身控制（WBC）。
+供端到端连续动作 VLA（如 `SmolVLA`、`GR00T-N1.5`、`π0.5`）以 `10–20 Hz` 向 UE 下发未来 \(K = 1 \sim 64\) 步连续动作块（默认 `K = 8 ~ 16`），由 UE 60 Hz 确定性执行器（Temporal Ensembling + `ABP_Zenith_HW2` 零滑步合成 + 安全边界兜底）平滑消费。
+
+### 4.1 载荷字段
+- `chunkId`（必填）：动作块唯一 ID；
+- `commandId`（可选）：关联的 `user_command.commandId`；
+- `horizonSteps`（必填，`1..64`）：`actions` 数组长度；
+- `rateHz`（必填，`(0, 100]`）：动作步采样率（典型 `10.0` 或 `20.0` Hz）；
+- `controlSpace`（必填）：
+  - `"wanzer_12d_h_norm"`（**G3 首发标准**）：12 维 `H`-归一化连续控制向量，与 `ARScale` 解耦；
+  - `"root_vel_and_ee"`（预留）：连续根部速度 + 末端效应器位姿块；
+  - `"joint_targets"`（预留）：连续关节目标角块（M5+ 全身物理控制 WBC）。
+- `imageMask`（可选）：生成该动作块时使用的策略相机掩码 `{ "exo_ar": bool, "head_ego": bool }`；
+- `actions`（必填）：形状为 `[horizonSteps][12]` 的浮点二维数组。
+
+### 4.2 12 维 `wanzer_12d_h_norm` 动作空间规范（严格 RH Z-up & `H` 归一化）
+
+| 维索引 | 名称 | 取值范围 | 物理语义与 UE 映射 |
+|---|---|---|---|
+| `0` | `move_vx_h` | `[-1, 1]` | 机体局部前向速度（`+X` 前），按当前 `DashSpeed(H)` 归一化 |
+| `1` | `move_vy_h` | `[-1, 1]` | 机体局部侧向速度（RH `+Y` 左），按当前 `DashSpeed(H)` 归一化 |
+| `2` | `yaw_rate` | `[-1, 1]` | 机体偏航角速度（RH `+` 左转/CCW），按最大转向角速度归一化 |
+| `3` | `dash_weight` | `[0, 1]` | 步行（`< 0.5`）↔ 助推滑步 Dash（`>= 0.5`）切换权重 |
+| `4` | `aim_pitch_norm` | `[-1, 1]` | 上身 2D AimOffset 俯仰（`+` 抬头），映射至 `[-45°, +45°]` |
+| `5` | `aim_yaw_norm` | `[-1, 1]` | 上身 2D AimOffset 偏航（RH `+` 向左），映射至 UE `[-45°, +45°]`（取反） |
+| `6` | `fire_trigger` | `[0, 1]` | 开火 / 攻击触发信号（`>= 0.5` 触发攻击） |
+| `7` | `weapon_id_norm` | `[0, 1]` | 离散武器槽位归一化值：`idx / 5.0`（`0:none, 1:gun, 2:shoulder, 3:both, 4:railgun, 5:melee`） |
+| `8` | `climb_mantle_trigger` | `[0, 1]` | 攀爬 / 喷射跃升触发预留位（`>= 0.5` 触发；首版数据填 `0.0`，保障后续增量接入零协议破坏） |
+| `9` | `cover_toggle` | `[0, 1]` | 掩体姿态保持（`>= 0.5`） |
+| `10` | `defend_shield` | `[0, 1]` | 独立左臂举盾防御（`>= 0.5`） |
+| `11` | `stop_flag` | `[0, 1]` | 显式停止 / 任务完成待机保持（`>= 0.5`） |
+
+### 4.3 10 维 `proprioception`（`observation.state`）规范
+
+| 维索引 | 名称 | 取值范围 | 物理语义 |
+|---|---|---|---|
+| `0..2` | `pos_x_h, pos_y_h, pos_z_h` | `R` | Protocol RH Z-up 世界坐标除以当前有效身高 `H`（米） |
+| `3..4` | `yaw_sin, yaw_cos` | `[-1, 1]` | `sin(yaw_brain_rad)`, `cos(yaw_brain_rad)` |
+| `5..6` | `vel_local_x_h, vel_local_y_h` | `[-1, 1]` | 机体局部前向/左向速度（RH）除以 `DashSpeed(H)` |
+| `7` | `stance_norm` | `[0, 1]` | `EWanzerStance` 索引归一化（`idx / 7.0`） |
+| `8..9` | `aim_pitch_norm, aim_yaw_norm` | `[-1, 1]` | 当前上身 AimOffset 俯仰与 RH 偏航归一化（`÷ 45°`） |
