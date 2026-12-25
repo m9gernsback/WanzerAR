@@ -178,10 +178,12 @@ void AWanzerInteractiveSplatPropActor::InitializeNiagaraSplatPipeline()
 
 	SplatDeformNiagara->SetWorldScale3D(FVector::OneVector);
 	SplatDeformNiagara->SetAsset(System);
-	UNiagaraDataInterfaceGaussianSplatReader::SetGaussianSplat(SplatDeformNiagara, TEXT("SplatReader"), PropSplatAsset);
+	UNiagaraDataInterfaceGaussianSplatReader::SetGaussianSplat(SplatDeformNiagara, TEXT("User.SplatReader"), PropSplatAsset);
 
-	// Enable GPU SimStage for a short warmup window so Frame-0 populates Writer from Reader, then sleep (R4).
-	SimStageActiveRemainingSec = 0.12f;
+	// Enable GPU SimStage for a short warmup window (and at least 4 rendered ticks) so Frame-0
+	// populates Writer from Reader even across a PIE startup hitch, then sleep (R4).
+	SimStageActiveRemainingSec = 0.25f;
+	SimStageMinFramesRemaining = 4;
 	PushDeformParametersToNiagara(true);
 	SplatDeformNiagara->Activate(true);
 
@@ -279,6 +281,7 @@ void AWanzerInteractiveSplatPropActor::ApplyPropImpact(const FWanzerPropImpactEv
 		BurstElapsedSec = 0.0f;
 	}
 	SimStageActiveRemainingSec = FMath::Max(SimStageActiveRemainingSec, bTriggerShatter ? 1.45f : 0.28f);
+	SimStageMinFramesRemaining = FMath::Max(SimStageMinFramesRemaining, 3);
 
 	// Secondary Gaussian Splat debris/spark burst via UNiagaraSplatRendererProperties emitter
 	LastDebrisOriginWorldCm = ImpactEvent.HitWorldPosCm;
@@ -338,7 +341,8 @@ void AWanzerInteractiveSplatPropActor::ResetPropState()
 	if (SplatDeformNiagara)
 	{
 		SplatDeformNiagara->SetWorldScale3D(FVector::OneVector);
-		SimStageActiveRemainingSec = 0.12f;
+		SimStageActiveRemainingSec = 0.25f;
+		SimStageMinFramesRemaining = 4;
 		PushDeformParametersToNiagara(true);
 	}
 
@@ -361,9 +365,27 @@ void AWanzerInteractiveSplatPropActor::Tick(float DeltaSeconds)
 		StaticFallbackSplat->SetWorldScale3D(FVector::OneVector);
 	}
 
-	if (SimStageActiveRemainingSec > 0.0f)
+	// If NS_Wanzer_SplatPropDeform finished async compilation after BeginPlay, transition cleanly
+	// from StaticFallbackSplat to the live GPU SplatWriter and re-arm the Frame-0 copy window.
+	if (!bNiagaraWriterActive && SplatDeformNiagara && SplatDeformNiagara->IsActive())
+	{
+		bNiagaraWriterActive = true;
+		if (StaticFallbackSplat)
+		{
+			StaticFallbackSplat->SetVisibility(false);
+		}
+		SimStageActiveRemainingSec = FMath::Max(SimStageActiveRemainingSec, 0.25f);
+		SimStageMinFramesRemaining = FMath::Max(SimStageMinFramesRemaining, 4);
+		PushDeformParametersToNiagara(true);
+	}
+
+	if (SimStageActiveRemainingSec > 0.0f || SimStageMinFramesRemaining > 0)
 	{
 		SimStageActiveRemainingSec = FMath::Max(0.0f, SimStageActiveRemainingSec - DeltaSeconds);
+		if (SimStageMinFramesRemaining > 0)
+		{
+			--SimStageMinFramesRemaining;
+		}
 		if (FlashRemainingSec > 0.0f)
 		{
 			FlashRemainingSec = FMath::Max(0.0f, FlashRemainingSec - DeltaSeconds);
@@ -373,7 +395,7 @@ void AWanzerInteractiveSplatPropActor::Tick(float DeltaSeconds)
 			BurstElapsedSec += DeltaSeconds;
 		}
 
-		const bool bKeepRunning = SimStageActiveRemainingSec > 0.0f;
+		const bool bKeepRunning = (SimStageActiveRemainingSec > 0.0f) || (SimStageMinFramesRemaining > 0);
 		PushDeformParametersToNiagara(bKeepRunning);
 	}
 	else if (bSimStageCurrentlyEnabled)

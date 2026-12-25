@@ -216,6 +216,7 @@ protected:
 	bool bNiagaraWriterActive = false;
 	bool bSimStageCurrentlyEnabled = false;
 	float SimStageActiveRemainingSec = 0.0f;
+	int32 SimStageMinFramesRemaining = 0;
 	float FlashRemainingSec = 0.0f;
 	float FlashDurationSec = 0.16f;
 	FVector LastFlashLocalPosCm = FVector::ZeroVector;

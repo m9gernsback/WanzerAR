@@ -13,6 +13,7 @@
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterFactoryNew.h"
 #include "NiagaraGraph.h"
+#include "NiagaraNodeAssignment.h"
 #include "NiagaraNodeCustomHlsl.h"
 #include "NiagaraNodeOutput.h"
 #include "NiagaraScript.h"
@@ -323,12 +324,15 @@ for (int c = 0; c < 16; ++c)
 		SplatReader.GetSHCoefficient(Idx, c, Coef);
 		if (c == 0)
 		{
-			float3 Srgb = saturate(Coef * SH_C0 + 0.5f);
-			// Charred dark soot tint inside scorch zone
-			Srgb = lerp(Srgb, float3(0.045f, 0.040f, 0.038f), ScorchMask * 0.90f);
-			// Hot orange-white impact flash
-			Srgb = Srgb + float3(2.2f, 1.05f, 0.30f) * FlashMask;
-			Coef = (Srgb - 0.5f) / SH_C0;
+			if (ScorchMask > 0.001f || FlashMask > 0.001f)
+			{
+				float3 Srgb = saturate(Coef * SH_C0 + 0.5f);
+				// Charred dark soot tint inside scorch zone
+				Srgb = lerp(Srgb, float3(0.045f, 0.040f, 0.038f), ScorchMask * 0.90f);
+				// Hot orange-white impact flash
+				Srgb = Srgb + float3(2.2f, 1.05f, 0.30f) * FlashMask;
+				Coef = (Srgb - 0.5f) / SH_C0;
+			}
 		}
 		else
 		{
@@ -670,6 +674,31 @@ UNiagaraSystem* UWanzerSplatNiagaraBuilder::BuildSplatPropDeformSystem(
 			UNiagaraGraph* Graph = Source ? Source->NodeGraph : nullptr;
 			if (Graph)
 			{
+				// Explicitly assign Emitter.SplatWriter in EmitterSpawnScript so Niagara resolves it
+				// as SplatPropDeform.SplatWriter (NOT Internal.*) and FindIterationInterface matches 1:1.
+				if (UNiagaraNodeOutput* EmitSpawnOut = FindOutputNodeLocal(Graph, ENiagaraScriptUsage::EmitterSpawnScript))
+				{
+					const FNiagaraVariable WriterVar(WriterType, TEXT("Emitter.SplatWriter"));
+					if (UNiagaraNodeAssignment* AssignNode = FNiagaraStackGraphUtilities::AddParameterModuleToStack(
+						{ WriterVar }, *EmitSpawnOut, INDEX_NONE, { FString() }))
+					{
+						const FNiagaraParameterHandle AliasedHandle = FNiagaraParameterHandle::CreateAliasedModuleParameterHandle(
+							FNiagaraParameterHandle(TEXT("Module.SplatWriter")), AssignNode);
+						UEdGraphPin& OverridePin = FNiagaraStackGraphUtilities::GetOrCreateStackFunctionInputOverridePin(
+							*AssignNode, AliasedHandle, WriterType, FGuid(), FGuid());
+						UNiagaraDataInterface* OutWriterDI = nullptr;
+						FNiagaraStackGraphUtilities::SetDataInterfaceValueForFunctionInput(
+							OverridePin, UNiagaraDataInterfaceGaussianSplatWriter::StaticClass(), TEXT("SplatWriter"), OutWriterDI);
+						if (UNiagaraDataInterfaceGaussianSplatWriter* WriterDI = Cast<UNiagaraDataInterfaceGaussianSplatWriter>(OutWriterDI))
+						{
+							// Required for r.GaussianSplat.TileRendering=1 in UE 5.9.0
+							WriterDI->bInvertToneCurve = false;
+							WriterDI->SplatScale = 1.0f;
+							WriterDI->OpacityScale = 1.0f;
+						}
+					}
+				}
+
 				if (EmitterStateMod)
 				{
 					if (UNiagaraNodeOutput* EmitUpdateOut = FindOutputNodeLocal(Graph, ENiagaraScriptUsage::EmitterUpdateScript))
@@ -686,7 +715,8 @@ UNiagaraSystem* UWanzerSplatNiagaraBuilder::BuildSplatPropDeformSystem(
 				Stage->DataInterface = FNiagaraVariableDataInterfaceBinding(FNiagaraVariable(WriterType, TEXT("Emitter.SplatWriter")));
 				Stage->EnabledBinding.Setup(
 					FNiagaraVariable(FNiagaraTypeDefinition::GetBoolDef(), TEXT("User.SimStageEnabled")),
-					FNiagaraVariable(FNiagaraTypeDefinition::GetBoolDef(), TEXT("User.SimStageEnabled")));
+					FNiagaraVariable(FNiagaraTypeDefinition::GetBoolDef(), TEXT("User.SimStageEnabled")),
+					ENiagaraRendererSourceDataMode::Emitter);
 				Stage->Script = NewObject<UNiagaraScript>(
 					Stage, MakeUniqueObjectName(Stage, UNiagaraScript::StaticClass(), TEXT("SimulationStage")), RF_Transactional);
 				Stage->Script->SetUsage(ENiagaraScriptUsage::ParticleSimulationStageScript);
@@ -699,7 +729,7 @@ UNiagaraSystem* UWanzerSplatNiagaraBuilder::BuildSplatPropDeformSystem(
 					FNiagaraStackGraphUtilities::AddScriptModuleToStack(ModDeform, *StageOut);
 				}
 
-				// Configure Emitter.SplatWriter default object: bInvertToneCurve=false for UE 5.9 TileRendering=1!
+				// Ensure any SplatWriter DI nodes on the graph also have bInvertToneCurve=false
 				for (UEdGraphNode* Node : Graph->Nodes)
 				{
 					if (UNiagaraNodeInput* InputNode = Cast<UNiagaraNodeInput>(Node))

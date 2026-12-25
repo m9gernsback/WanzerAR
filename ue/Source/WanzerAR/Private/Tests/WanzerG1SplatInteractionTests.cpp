@@ -8,6 +8,8 @@
 #include "NiagaraDataInterfaceGaussianSplatReader.h"
 #include "NiagaraDataInterfaceGaussianSplatWriter.h"
 #include "NiagaraEmitter.h"
+#include "NiagaraScriptRuntimeData.h"
+#include "NiagaraSimStageData.h"
 #include "NiagaraSimulationStageBase.h"
 #include "NiagaraSplatRendererProperties.h"
 #include "NiagaraSystem.h"
@@ -99,6 +101,11 @@ bool FWanzerG1SplatNiagaraSystemAssetTest::RunTest(const FString& Parameters)
 		Sys->GetSystemSpawnScript() && Sys->GetSystemSpawnScript()->GetLastCompileStatus() != ENiagaraScriptCompileStatus::NCS_Error);
 	TestTrue(TEXT("NS_Wanzer_SplatPropDeform SystemUpdateScript compiled without error"),
 		Sys->GetSystemUpdateScript() && Sys->GetSystemUpdateScript()->GetLastCompileStatus() != ENiagaraScriptCompileStatus::NCS_Error);
+
+	bool bMatchedIterationWriterDI = false;
+	bool bMatchedUserReaderBinding = false;
+	bool bMatchedEnabledBinding = false;
+
 	for (const FNiagaraEmitterHandle& Handle : Sys->GetEmitterHandles())
 	{
 		if (const FVersionedNiagaraEmitterData* Data = Handle.GetEmitterData())
@@ -110,9 +117,55 @@ bool FWanzerG1SplatNiagaraSystemAssetTest::RunTest(const FString& Parameters)
 				TestTrue(
 					FString::Printf(TEXT("Emitter %s GPUComputeScript compiled without error"), *Handle.GetName().ToString()),
 					GpuScript->GetLastCompileStatus() != ENiagaraScriptCompileStatus::NCS_Error);
+
+				// Regression guard: ensure Emitter.SplatWriter resolves as a non-internal parameter whose
+				// ParameterStoreVariable name equals SimStageMetaData.IterationDataInterface so
+				// FNiagaraComputeExecutionContext::FindIterationInterface succeeds at runtime!
+				if (Handle.GetName() == TEXT("SplatPropDeform"))
+				{
+					FName ExpectedIterationDIName = NAME_None;
+					if (const FNiagaraSimStageExecutionDataPtr ExecData = Data->GetSimStageExcecutionData())
+					{
+						for (const FSimulationStageMetaData& Meta : ExecData->SimStageMetaData)
+						{
+							if (Meta.IterationSourceType == ENiagaraIterationSource::DataInterface)
+							{
+								ExpectedIterationDIName = Meta.IterationDataInterface;
+								if (Meta.EnabledBinding == TEXT("User.SimStageEnabled"))
+								{
+									bMatchedEnabledBinding = true;
+								}
+							}
+						}
+					}
+
+					if (TSharedPtr<const FNiagaraScriptRuntimeData> RuntimeData = Sys->GetScriptRuntimeData(&Handle, *GpuScript))
+					{
+						const TConstArrayView<FNiagaraScriptResolvedDataInterfaceInfo> ResolvedDIs = RuntimeData->GetResolvedDataInterfaces();
+						for (const FNiagaraScriptResolvedDataInterfaceInfo& Info : ResolvedDIs)
+						{
+							if (const UNiagaraDataInterfaceGaussianSplatWriter* WriterDI = Cast<UNiagaraDataInterfaceGaussianSplatWriter>(Info.ResolvedDataInterface))
+							{
+								bWriterInvertToneOff &= !WriterDI->bInvertToneCurve;
+								if (!Info.bIsInternal && !ExpectedIterationDIName.IsNone() &&
+									Info.ParameterStoreVariable.GetName() == ExpectedIterationDIName)
+								{
+									bMatchedIterationWriterDI = true;
+								}
+							}
+						}
+						bMatchedUserReaderBinding = RuntimeData->GetResolvedUserDataInterfaceBindings().Num() > 0;
+					}
+				}
 			}
 		}
 	}
+
+	TestTrue(TEXT("SimStage IterationDataInterface matches non-internal resolved Emitter.SplatWriter DI"), bMatchedIterationWriterDI);
+	TestTrue(TEXT("SimStage EnabledBinding resolves to User.SimStageEnabled"), bMatchedEnabledBinding);
+	TestTrue(TEXT("GPUComputeScript binds User.SplatReader via ResolvedUserDataInterfaceBindings"), bMatchedUserReaderBinding);
+	TestTrue(TEXT("Resolved SplatWriter DI keeps bInvertToneCurve=false for TileRendering=1"), bWriterInvertToneOff);
+
 	if (FApp::CanEverRender())
 	{
 		TestTrue(TEXT("NS_Wanzer_SplatPropDeform is ready to run on GPU RHI"), Sys->IsReadyToRun());
