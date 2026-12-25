@@ -21,6 +21,8 @@ class ParsedKeyframe:
     camera_roll_rad: float
     rgb_jpeg: bytes
     depth_mm: list[int] = field(default_factory=list)
+    head_rgb_jpeg: bytes | None = None
+    image_mask: dict[str, bool] = field(default_factory=lambda: {"exo_ar": True, "head_ego": False})
 
     @property
     def has_depth(self) -> bool:
@@ -64,6 +66,7 @@ def parse_binary_keyframe(raw: bytes) -> ParsedKeyframe:
     header = json.loads(raw[4 : 4 + header_len].decode("utf-8"))
     rgb_len = int(header.get("rgbBytes", len(raw) - 4 - header_len))
     depth_len = int(header.get("depthBytes", 0))
+    head_rgb_len = int(header.get("headRgbBytes", 0))
 
     rgb_start = 4 + header_len
     rgb_end = rgb_start + rgb_len
@@ -72,9 +75,23 @@ def parse_binary_keyframe(raw: bytes) -> ParsedKeyframe:
     rgb_jpeg = raw[rgb_start:rgb_end]
 
     depth_mm: list[int] = []
-    if depth_len > 0 and rgb_end + depth_len <= len(raw):
+    depth_end = rgb_end + depth_len
+    if depth_len > 0 and depth_end <= len(raw):
         count = depth_len // 2
         depth_mm = list(struct.unpack_from(f"<{count}H", raw, rgb_end))
+
+    head_rgb_jpeg: bytes | None = None
+    if head_rgb_len > 0 and depth_end + head_rgb_len <= len(raw):
+        head_rgb_jpeg = raw[depth_end : depth_end + head_rgb_len]
+
+    raw_mask = header.get("imageMask")
+    if isinstance(raw_mask, dict):
+        image_mask = {
+            "exo_ar": bool(raw_mask.get("exo_ar", True)),
+            "head_ego": bool(raw_mask.get("head_ego", head_rgb_jpeg is not None)),
+        }
+    else:
+        image_mask = {"exo_ar": True, "head_ego": head_rgb_jpeg is not None}
 
     intr = header.get("intrinsics", [520.0, 520.0, 320.0, 180.0])
     pose = header.get("cameraPoseWorld", {})
@@ -92,6 +109,8 @@ def parse_binary_keyframe(raw: bytes) -> ParsedKeyframe:
         camera_roll_rad=float(pose.get("rollRad", 0.0)),
         rgb_jpeg=rgb_jpeg,
         depth_mm=depth_mm,
+        head_rgb_jpeg=head_rgb_jpeg,
+        image_mask=image_mask,
     )
 
 

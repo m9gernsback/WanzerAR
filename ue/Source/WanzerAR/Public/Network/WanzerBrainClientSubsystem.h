@@ -75,8 +75,8 @@ public:
 	bool SendSkillFeedback(const FWanzerSkillFeedback& Feedback);
 
 	/**
-	 * Pack and upload an RGB + optional Depth binary keyframe packet over /ws/stream/{session_id}.
-	 * Packet layout: [uint32_le HeaderJsonLen][UTF-8 JSON Header][JPEG RGB bytes][optional uint16_le mm depth].
+	 * Pack and upload an RGB + optional Depth + optional head_ego RGB binary keyframe packet over /ws/stream/{session_id}.
+	 * Packet layout: [uint32_le HeaderJsonLen][UTF-8 JSON Header][exo_ar JPEG][optional uint16_le mm depth][optional head_ego JPEG].
 	 */
 	bool SendBinaryKeyframe(
 		const TArray<uint8>& JpegRgbBytes,
@@ -84,7 +84,9 @@ public:
 		int32 Height,
 		const FWanzerCameraIntrinsics& Intrinsics,
 		const FTransform& CameraWorldTransformUeCm,
-		const TArray<uint16>& OptionalDepthMm);
+		const TArray<uint16>& OptionalDepthMm,
+		const TArray<uint8>* OptionalHeadEgoJpegBytes = nullptr,
+		const FWanzerPolicyImageMask* OptionalImageMask = nullptr);
 
 	/** Pure packet builder exposed for L1 unit testing. */
 	static TArray<uint8> BuildBinaryKeyframePacket(
@@ -95,7 +97,9 @@ public:
 		const FWanzerCameraIntrinsics& Intrinsics,
 		const FTransform& CameraWorldTransformUeCm,
 		const TArray<uint8>& JpegRgbBytes,
-		const TArray<uint16>& OptionalDepthMm);
+		const TArray<uint16>& OptionalDepthMm,
+		const TArray<uint8>* OptionalHeadEgoJpegBytes = nullptr,
+		const FWanzerPolicyImageMask* OptionalImageMask = nullptr);
 
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|Brain")
 	EWanzerBrainConnectionState GetConnectionState() const { return ConnectionState; }

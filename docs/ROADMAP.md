@@ -90,5 +90,5 @@
   - [x] **Step 1 — 协议与双端类型正式化**（`wanzer_12d_h_norm` 12D `vla_action_chunk`、10D `proprioception`、`PolicyImageMask`、`SceneObject.propState` + UE/Python 编解码与双端单测 `12/12 + 20/20`）
   - [x] **Step 2 — UE 60 Hz 连续动作执行器（Temporal Ensembling）与 10D/12D Oracle 真值采样器**（`UWanzerVlaActionExecutor` + `WanzerAR.G3.VlaActionExecutorAndOracleSampler`）
   - [x] **Step 3 — 3DGS 多任务随机化（自动 Reset + Oracle Rollout）与 LeRobot v2+ 双路视频流采数管线**（`AWanzerVlaDatasetRecorderActor` + `tools/export_lerobot_dataset.py` + 真实 DX12 5/5 冒烟批采 `0.0 ms` 同步偏差）
-  - [ ] **Step 4 — RTX 5080 单卡微调 `SmolVLA (450M)` + `brain/` `VLAActionExpertBackend` 实时闭环与三组评测**
+  - [x] **Step 4 — RTX 5080 单卡微调 `SmolVLA (450M)` + `brain/` `VLAActionExpertBackend` 实时闭环与三组评测**（`tools/train_smolvla.py` + `tools/eval_vla_closed_loop.py` + `brain/src/wanzer_brain/vla/` + UE 双路二进制流；RTX 5080 实测 `3,174 MB` 显存、`221 ms/chunk`、Seen/Unseen/单目 Dropout L1 `0.0667/0.1213/0.1290`）
 - [ ] **G4 — Real-Camera Zero-Shot 迁移评测、打包运行时加载与 iOS 验证**：通过 `image_mask` 关闭 `head_ego`、仅喂 `exo_ar` 将 G3 模型切回 M1/M4 实时摄像头进行 Real-to-Sim-to-Real 迁移对比与 DAgger 纠偏；落地 `RegisterExternalProxySource` 运行时 `.ply` 加载与 iOS Mobile Deferred（`≤ 350k splats`）60 FPS 压测

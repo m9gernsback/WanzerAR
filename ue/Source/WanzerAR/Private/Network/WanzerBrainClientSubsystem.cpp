@@ -359,7 +359,9 @@ TArray<uint8> UWanzerBrainClientSubsystem::BuildBinaryKeyframePacket(
 	const FWanzerCameraIntrinsics& Intrinsics,
 	const FTransform& CameraWorldTransformUeCm,
 	const TArray<uint8>& JpegRgbBytes,
-	const TArray<uint16>& OptionalDepthMm)
+	const TArray<uint16>& OptionalDepthMm,
+	const TArray<uint8>* OptionalHeadEgoJpegBytes,
+	const FWanzerPolicyImageMask* OptionalImageMask)
 {
 	const FVector CamPosBrainM = UWanzerCoordConvert::UEPositionToBrainMeters(CameraWorldTransformUeCm.GetLocation());
 	const double CamYawBrainRad = UWanzerCoordConvert::UEYawDegToBrainRad(CameraWorldTransformUeCm.Rotator().Yaw);
@@ -391,9 +393,20 @@ TArray<uint8> UWanzerBrainClientSubsystem::BuildBinaryKeyframePacket(
 	Header->SetObjectField(TEXT("cameraPoseWorld"), PoseObj);
 
 	const bool bHasDepth = OptionalDepthMm.Num() > 0;
+	const int32 HeadBytesCount = (OptionalHeadEgoJpegBytes && OptionalHeadEgoJpegBytes->Num() > 0)
+		? OptionalHeadEgoJpegBytes->Num()
+		: 0;
 	Header->SetBoolField(TEXT("hasDepth"), bHasDepth);
 	Header->SetNumberField(TEXT("rgbBytes"), JpegRgbBytes.Num());
 	Header->SetNumberField(TEXT("depthBytes"), OptionalDepthMm.Num() * sizeof(uint16));
+	if (HeadBytesCount > 0 || OptionalImageMask != nullptr)
+	{
+		Header->SetNumberField(TEXT("headRgbBytes"), HeadBytesCount);
+		TSharedRef<FJsonObject> MaskObj = MakeShared<FJsonObject>();
+		MaskObj->SetBoolField(TEXT("exo_ar"), OptionalImageMask ? OptionalImageMask->bExoAr : (JpegRgbBytes.Num() > 0));
+		MaskObj->SetBoolField(TEXT("head_ego"), OptionalImageMask ? OptionalImageMask->bHeadEgo : (HeadBytesCount > 0));
+		Header->SetObjectField(TEXT("imageMask"), MaskObj);
+	}
 
 	FString HeaderStr;
 	const TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer =
@@ -405,7 +418,7 @@ TArray<uint8> UWanzerBrainClientSubsystem::BuildBinaryKeyframePacket(
 	const int32 DepthByteCount = OptionalDepthMm.Num() * sizeof(uint16);
 
 	TArray<uint8> Packet;
-	Packet.Reserve(4 + static_cast<int32>(HeaderLen) + JpegRgbBytes.Num() + DepthByteCount);
+	Packet.Reserve(4 + static_cast<int32>(HeaderLen) + JpegRgbBytes.Num() + DepthByteCount + HeadBytesCount);
 
 	// 4-byte little-endian header length prefix
 	Packet.Add(static_cast<uint8>(HeaderLen & 0xFF));
@@ -419,6 +432,10 @@ TArray<uint8> UWanzerBrainClientSubsystem::BuildBinaryKeyframePacket(
 	{
 		Packet.Append(reinterpret_cast<const uint8*>(OptionalDepthMm.GetData()), DepthByteCount);
 	}
+	if (HeadBytesCount > 0)
+	{
+		Packet.Append(*OptionalHeadEgoJpegBytes);
+	}
 	return Packet;
 }
 
@@ -428,7 +445,9 @@ bool UWanzerBrainClientSubsystem::SendBinaryKeyframe(
 	int32 Height,
 	const FWanzerCameraIntrinsics& Intrinsics,
 	const FTransform& CameraWorldTransformUeCm,
-	const TArray<uint16>& OptionalDepthMm)
+	const TArray<uint16>& OptionalDepthMm,
+	const TArray<uint8>* OptionalHeadEgoJpegBytes,
+	const FWanzerPolicyImageMask* OptionalImageMask)
 {
 	if (!StreamSocket.IsValid() || !StreamSocket->IsConnected())
 	{
@@ -437,7 +456,8 @@ bool UWanzerBrainClientSubsystem::SendBinaryKeyframe(
 
 	const FString FrameId = FString::Printf(TEXT("kf-%d"), ++KeyframeCounter);
 	const TArray<uint8> Packet = BuildBinaryKeyframePacket(
-		FrameId, GetUnixTimeMs(), Width, Height, Intrinsics, CameraWorldTransformUeCm, JpegRgbBytes, OptionalDepthMm);
+		FrameId, GetUnixTimeMs(), Width, Height, Intrinsics, CameraWorldTransformUeCm,
+		JpegRgbBytes, OptionalDepthMm, OptionalHeadEgoJpegBytes, OptionalImageMask);
 	StreamSocket->Send(Packet.GetData(), Packet.Num(), true);
 	return true;
 }
@@ -472,17 +492,22 @@ void UWanzerBrainClientSubsystem::TryCaptureAndSendKeyframe()
 	{
 		FWanzerPolicyObservationFrame ObsFrame;
 		PolicyRig->CapturePolicyObservationNow(ObsFrame);
-		TArray<uint8> PolicyJpeg;
-		if (PolicyRig->EncodePolicyCameraJpeg(false, PolicyJpeg, 80))
+		TArray<uint8> ExoJpeg;
+		TArray<uint8> HeadJpeg;
+		if (PolicyRig->EncodePolicyCameraJpeg(false, ExoJpeg, 82))
 		{
+			PolicyRig->EncodePolicyCameraJpeg(true, HeadJpeg, 82);
 			TArray<uint16> EmptyDepth;
+			const FWanzerPolicyImageMask Mask = PolicyRig->GetImageMask();
 			SendBinaryKeyframe(
-				PolicyJpeg,
+				ExoJpeg,
 				ObsFrame.ExoAr.Width,
 				ObsFrame.ExoAr.Height,
 				ObsFrame.ExoAr.Intrinsics,
 				ObsFrame.ExoAr.WorldTransformUeCm,
-				EmptyDepth);
+				EmptyDepth,
+				&HeadJpeg,
+				&Mask);
 			return;
 		}
 	}
@@ -576,9 +601,10 @@ void UWanzerBrainClientSubsystem::PumpPeriodicTelemetry(float DeltaTime)
 	const AWanzerSceneMeshActor* SceneActor = Cast<AWanzerSceneMeshActor>(
 		UGameplayStatics::GetActorOfClass(World, AWanzerSceneMeshActor::StaticClass()));
 
-	// 1) Wanzer proprioception at 5 Hz
+	// 1) Wanzer proprioception (5 Hz in Skill mode; up to 20 Hz when Brain requests high-rate VLA streaming)
+	const float StateTargetHz = FMath::Clamp(LastSessionAck.RecommendedKeyframeHz, 5.0f, 20.0f);
 	StateUploadAccumSec += DeltaTime;
-	if (Wanzer && StateUploadAccumSec >= 0.2f)
+	if (Wanzer && StateUploadAccumSec >= (1.0f / StateTargetHz))
 	{
 		StateUploadAccumSec = 0.0f;
 		FString ActiveSkillId;
@@ -685,8 +711,8 @@ void UWanzerBrainClientSubsystem::PumpPeriodicTelemetry(float DeltaTime)
 		SendSceneGraphUpdate(Graph);
 	}
 
-	// 3) Keyframe stream at recommendedKeyframeHz (default 2 Hz)
-	const float TargetHz = FMath::Clamp(LastSessionAck.RecommendedKeyframeHz, 0.5f, 5.0f);
+	// 3) Keyframe / dual-camera policy stream at recommendedKeyframeHz (2 Hz VLM, 10-20 Hz VLA)
+	const float TargetHz = FMath::Clamp(LastSessionAck.RecommendedKeyframeHz, 0.5f, 20.0f);
 	KeyframeUploadAccumSec += DeltaTime;
 	if (bForceImmediateKeyframe || KeyframeUploadAccumSec >= (1.0f / TargetHz))
 	{
