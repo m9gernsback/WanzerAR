@@ -37,6 +37,7 @@ class SmolVLAActionExpert(VLAActionExpertBackend):
         horizon_steps: int = 10,
         chunk_refresh_hz: float = 4.0,
         image_size: int = 224,
+        run_warmup: bool = True,
     ) -> None:
         import torch
         from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
@@ -74,6 +75,24 @@ class SmolVLAActionExpert(VLAActionExpertBackend):
             self.tokenizer = self.tokenizer.tokenizer
 
         self._infer_lock = asyncio.Lock()
+        if run_warmup:
+            self.warmup()
+
+    def warmup(self) -> float:
+        """Run one dummy forward pass at startup so CUDA kernels compile before the first live UE command."""
+        from wanzer_brain.protocol import PolicyImageMask
+
+        dummy_ctx = VLAContext(
+            session_id="warmup",
+            command_id="warmup",
+            instruction="attack jukebox",
+            exo_ar_jpeg=None,
+            head_ego_jpeg=None,
+            image_mask=PolicyImageMask(exo_ar=False, head_ego=False),
+            proprioception_10d=[0.0] * PROPRIOCEPTION_DIM,
+        )
+        self._predict_sync(dummy_ctx)
+        return self.last_latency_ms
 
     def _decode_jpeg_to_tensor(self, jpeg_bytes: bytes | None, active: bool) -> Any:
         import numpy as np

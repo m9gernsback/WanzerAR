@@ -262,18 +262,21 @@ def evaluate_action_l1(
     tokenizer: Any,
     max_len: int,
     device: torch.device,
-    max_batches: int = 8,
+    max_batches: int = 16,
 ) -> float:
+    """Evaluate unnormalized 12D Action L1 uniformly strided across all validation episodes."""
     policy.eval()
-    loader = DataLoader(dataset, batch_size=8, shuffle=False)
+    max_samples = max(1, max_batches * 8)
+    stride = max(1, len(dataset) // max_samples)
+    eval_indices = list(range(0, len(dataset), stride))[:max_samples]
+    subset = torch.utils.data.Subset(dataset, eval_indices)
+    loader = DataLoader(subset, batch_size=8, shuffle=False)
     total_l1 = 0.0
     total_elems = 0
     action_std = dataset.action_std.to(device)
     action_mean = dataset.action_mean.to(device)
 
-    for bidx, raw_batch in enumerate(loader):
-        if bidx >= max_batches:
-            break
+    for raw_batch in loader:
         batch = _attach_language_tokens(raw_batch, tokenizer, max_len, device)
         with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
             pred_norm = policy.predict_action_chunk(batch)  # (B, K, 12)
@@ -286,6 +289,12 @@ def evaluate_action_l1(
 
     policy.train()
     return total_l1 / max(total_elems, 1)
+
+
+def _save_checkpoint(policy: Any, norm_stats: dict[str, list[float]], target_dir: Path) -> None:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    policy.save_pretrained(str(target_dir))
+    (target_dir / "wanzer_norm_stats.json").write_text(json.dumps(norm_stats, indent=2), encoding="utf-8")
 
 
 def main() -> None:
@@ -301,6 +310,13 @@ def main() -> None:
     parser.add_argument("--head-dropout-prob", type=float, default=0.40, help="View Dropout probability for head_ego.")
     parser.add_argument("--seed", type=int, default=20261225)
     parser.add_argument("--log-every", type=int, default=25)
+    parser.add_argument(
+        "--eval-every",
+        type=int,
+        default=500,
+        help="Run dual+mono validation and save best/ checkpoint every N steps (0 = final eval only).",
+    )
+    parser.add_argument("--eval-batches", type=int, default=16, help="Validation batches (batch=8) per eval pass.")
     args = parser.parse_args()
 
     random.seed(args.seed)
@@ -313,7 +329,7 @@ def main() -> None:
     all_ep_ids = list(range(total_eps))
     # Hold out 15% (at least 1 ep if >= 4 eps) for validation
     if total_eps >= 4:
-        val_count = max(1, int(round(total_eps * 0.15)))
+        val_count = max(1, round(total_eps * 0.15))
         train_eps = all_ep_ids[:-val_count]
         val_eps = all_ep_ids[-val_count:]
     else:
@@ -382,6 +398,11 @@ def main() -> None:
     t_start = time.perf_counter()
     running_loss = 0.0
     loss_history: list[float] = []
+    eval_history: list[dict[str, Any]] = []
+    best_score = float("inf")
+    best_step = 0
+    best_val_dual = float("inf")
+    best_val_mono = float("inf")
 
     for step in range(1, args.steps + 1):
         try:
@@ -410,17 +431,44 @@ def main() -> None:
             vram_mb = (torch.cuda.max_memory_allocated(device) / (1024 * 1024)) if device.type == "cuda" else 0.0
             print(
                 f"[step {step:5d}/{args.steps}] loss={avg_loss:.4f} lr={scheduler.get_last_lr()[0]:.2e} "
-                f"speed={step/max(elapsed,1e-3):.2f} it/s peak_vram={vram_mb:.0f} MB"
+                f"speed={step/max(elapsed,1e-3):.2f} it/s peak_vram={vram_mb:.0f} MB",
+                flush=True,
             )
 
-    val_l1_dual = evaluate_action_l1(policy, val_dual_ds, tokenizer, max_lang_len, device)
-    val_l1_mono = evaluate_action_l1(policy, val_mono_ds, tokenizer, max_lang_len, device)
+        should_eval = (args.eval_every > 0 and step % args.eval_every == 0) or step == args.steps
+        if should_eval:
+            val_dual = evaluate_action_l1(
+                policy, val_dual_ds, tokenizer, max_lang_len, device, max_batches=args.eval_batches
+            )
+            val_mono = evaluate_action_l1(
+                policy, val_mono_ds, tokenizer, max_lang_len, device, max_batches=args.eval_batches
+            )
+            combined = 0.5 * (val_dual + val_mono)
+            eval_history.append(
+                {
+                    "step": step,
+                    "val_action_l1_dual_cam": round(val_dual, 5),
+                    "val_action_l1_mono_exo_only": round(val_mono, 5),
+                    "val_action_l1_combined": round(combined, 5),
+                }
+            )
+            improved = combined < best_score
+            if improved:
+                best_score = combined
+                best_step = step
+                best_val_dual = val_dual
+                best_val_mono = val_mono
+                _save_checkpoint(policy, train_ds.norm_stats, args.output_dir / "best")
+            print(
+                f"[eval step {step:5d}] val_l1_dual={val_dual:.5f} val_l1_mono={val_mono:.5f} "
+                f"combined={combined:.5f}{' *BEST*' if improved else ''}",
+                flush=True,
+            )
 
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    policy.save_pretrained(str(args.output_dir))
-    (args.output_dir / "wanzer_norm_stats.json").write_text(
-        json.dumps(train_ds.norm_stats, indent=2), encoding="utf-8"
-    )
+    val_l1_dual = eval_history[-1]["val_action_l1_dual_cam"]
+    val_l1_mono = eval_history[-1]["val_action_l1_mono_exo_only"]
+
+    _save_checkpoint(policy, train_ds.norm_stats, args.output_dir)
 
     elapsed_total = time.perf_counter() - t_start
     peak_vram_mb = (torch.cuda.max_memory_allocated(device) / (1024 * 1024)) if device.type == "cuda" else 0.0
@@ -433,16 +481,22 @@ def main() -> None:
         "head_dropout_prob": args.head_dropout_prob,
         "train_episodes": len(train_eps),
         "val_episodes": len(val_eps),
+        "train_frames": len(train_ds),
+        "val_frames": len(val_dual_ds),
         "initial_loss": loss_history[0] if loss_history else 0.0,
         "final_loss": loss_history[-1] if loss_history else 0.0,
-        "val_action_l1_dual_cam": round(val_l1_dual, 5),
-        "val_action_l1_mono_exo_only": round(val_l1_mono, 5),
+        "val_action_l1_dual_cam": val_l1_dual,
+        "val_action_l1_mono_exo_only": val_l1_mono,
+        "best_step": best_step,
+        "best_val_action_l1_dual_cam": round(best_val_dual, 5),
+        "best_val_action_l1_mono_exo_only": round(best_val_mono, 5),
+        "eval_history": eval_history,
         "elapsed_sec": round(elapsed_total, 2),
         "peak_vram_mb": round(peak_vram_mb, 1),
     }
     (args.output_dir / "train_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print("=== TRAIN SUMMARY ===")
-    print(json.dumps(summary, indent=2))
+    print("=== TRAIN SUMMARY ===", flush=True)
+    print(json.dumps(summary, indent=2), flush=True)
 
 
 if __name__ == "__main__":

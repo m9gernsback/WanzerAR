@@ -5,10 +5,21 @@ Supports both:
 - System 1.5 Continuous VLA mode (`WANZER_CONTROL_MODE=vla` or `WANZER_VLA_CHECKPOINT=...`):
   streams 10-20 Hz 12D H-normalized `vla_action_chunk` payloads driven by dual-camera
   (`exo_ar` + `head_ego` + `imageMask`) observations & 10D proprioception.
+
+Concurrency guarantees:
+- Control channel heartbeats and state telemetry are NEVER blocked by GPU VLA inference.
+- Binary keyframe ingestion (`ws_stream`) is non-blocking and always overwrites with the
+  freshest frame so stale frames never pile up during GPU inference.
+- Per-session WebSocket writes are serialized via `control_ws_lock`, and disconnect cleanup
+  verifies `sess.control_ws is websocket` so a closing old socket can never clobber a
+  freshly reconnected session with the same `session_id`.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import logging
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -40,6 +51,8 @@ from wanzer_brain.vla import (
     create_vla_backend_from_env,
 )
 
+logger = logging.getLogger("uvicorn.error")
+
 MAX_AUTO_REPLANS_PER_COMMAND = 3
 
 
@@ -56,11 +69,15 @@ class SessionState:
         default_factory=lambda: PolicyImageMask(exo_ar=True, head_ego=False)
     )
     latest_keyframe: ParsedKeyframe | None = None
+    latest_frame_seq: int = 0
     active_command: UserCommandPayload | None = None
     active_plan: SkillPlanPayload | None = None
     replan_attempts: int = 0
     control_ws: WebSocket | None = None
+    control_ws_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     vla_streaming_active: bool = False
+    vla_task: asyncio.Task[None] | None = None
+    vla_wakeup_event: asyncio.Event = field(default_factory=asyncio.Event)
     last_vla_chunk_sent_sec: float = 0.0
     vla_chunks_emitted: int = 0
 
@@ -101,25 +118,114 @@ def _build_vla_context(sess: SessionState, cmd: UserCommandPayload) -> VLAContex
     )
 
 
-async def _emit_vla_chunk_if_connected(
+async def _send_control_json(sess: SessionState, target_ws: WebSocket, data: dict) -> bool:
+    """Serialize writes onto a specific control WebSocket and fail gracefully if closed."""
+    async with sess.control_ws_lock:
+        if sess.control_ws is not target_ws:
+            return False
+        try:
+            await target_ws.send_json(data)
+            return True
+        except (WebSocketDisconnect, RuntimeError):
+            return False
+
+
+async def _cancel_vla_task(sess: SessionState) -> None:
+    sess.vla_streaming_active = False
+    task = sess.vla_task
+    sess.vla_task = None
+    if task is not None and not task.done():
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+async def _run_vla_stream_loop(
     sess: SessionState,
+    target_ws: WebSocket,
     vla_backend: VLAActionExpertBackend,
     cmd: UserCommandPayload,
 ) -> None:
-    if sess.control_ws is None:
-        return
-    ctx = _build_vla_context(sess, cmd)
-    chunk = await vla_backend.predict_chunk(ctx)
-    sess.last_vla_chunk_sent_sec = time.monotonic()
-    sess.vla_chunks_emitted += 1
-    await sess.control_ws.send_json(make_envelope("vla_action_chunk", chunk.model_dump(mode="json")))
+    """Background continuous VLA inference loop isolated from ws_session heartbeats and ws_stream reads."""
+    min_interval = 1.0 / max(vla_backend.chunk_refresh_hz, 0.5)
+    local_chunks = 0
+    logger.info("[VLA] Starting command=%s session=%s text=%r", cmd.commandId, sess.session_id, cmd.text)
 
-    # Stop continuous chunk streaming if policy emits an explicit stop chunk
-    if chunk.actions:
-        half = max(1, len(chunk.actions) // 2)
-        mean_stop = sum(step[11] for step in chunk.actions[:half] if len(step) >= 12) / float(half)
-        if mean_stop >= 0.75:
-            sess.vla_streaming_active = False
+    try:
+        while sess.vla_streaming_active and sess.control_ws is target_ws and sess.active_command is cmd:
+            if local_chunks > 0:
+                # Wait for either a fresh camera frame or the next cadence slot
+                elapsed = time.monotonic() - sess.last_vla_chunk_sent_sec
+                wait_s = max(0.0, min_interval - elapsed)
+                if wait_s > 0.0:
+                    await asyncio.sleep(wait_s)
+                if not sess.vla_streaming_active or sess.control_ws is not target_ws:
+                    break
+                # Wait briefly for a fresh frame if none arrived yet, while still keeping chunks alive
+                sess.vla_wakeup_event.clear()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(sess.vla_wakeup_event.wait(), timeout=min_interval)
+
+            if not sess.vla_streaming_active or sess.control_ws is not target_ws or sess.active_command is not cmd:
+                break
+
+            t0 = time.perf_counter()
+            ctx = _build_vla_context(sess, cmd)
+            chunk = await vla_backend.predict_chunk(ctx)
+            infer_ms = (time.perf_counter() - t0) * 1000.0
+
+            if not sess.vla_streaming_active or sess.control_ws is not target_ws or sess.active_command is not cmd:
+                break
+
+            sent = await _send_control_json(
+                sess,
+                target_ws,
+                make_envelope("vla_action_chunk", chunk.model_dump(mode="json")),
+            )
+            if not sent:
+                logger.info("[VLA] Control socket closed; stopping stream for session=%s", sess.session_id)
+                break
+
+            sess.last_vla_chunk_sent_sec = time.monotonic()
+            sess.vla_chunks_emitted += 1
+            local_chunks += 1
+
+            mean_stop = 0.0
+            if chunk.actions:
+                half = max(1, len(chunk.actions) // 2)
+                mean_stop = sum(step[11] for step in chunk.actions[:half] if len(step) >= 12) / float(half)
+
+            if local_chunks == 1 or local_chunks % 10 == 0 or mean_stop >= 0.75:
+                first = chunk.actions[0] if chunk.actions else [0.0] * 12
+                logger.info(
+                    "[VLA] session=%s cmd=%s chunk#%d infer=%.1fms vx=%.2f vy=%.2f yaw=%.2f fire=%.2f stop=%.2f mask=(%d,%d)",
+                    sess.session_id,
+                    cmd.commandId,
+                    local_chunks,
+                    infer_ms,
+                    first[0],
+                    first[1],
+                    first[2],
+                    first[6],
+                    mean_stop,
+                    int(ctx.image_mask.exo_ar),
+                    int(ctx.image_mask.head_ego),
+                )
+
+            if mean_stop >= 0.75:
+                sess.vla_streaming_active = False
+                logger.info(
+                    "[VLA] Policy emitted stop_flag=%.2f; completed cmd=%s after %d chunks",
+                    mean_stop,
+                    cmd.commandId,
+                    local_chunks,
+                )
+                break
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("[VLA] Unhandled error in VLA stream loop for session=%s", sess.session_id)
+        sess.vla_streaming_active = False
 
 
 def create_app(
@@ -148,6 +254,9 @@ def create_app(
     async def ws_session(websocket: WebSocket, session_id: str) -> None:
         await websocket.accept()
         sess = sessions.setdefault(session_id, SessionState(session_id=session_id))
+        if sess.control_ws is not None and sess.control_ws is not websocket:
+            logger.info("[Brain] Replacing existing control socket for session=%s", session_id)
+            await _cancel_vla_task(sess)
         sess.control_ws = websocket
         try:
             while True:
@@ -169,7 +278,7 @@ def create_app(
                         activePlannerBackend=active_vla.name if active_vla is not None else active_planner.name,
                         recommendedKeyframeHz=active_vla.rate_hz if active_vla is not None else 2.0,
                     )
-                    await websocket.send_json(make_envelope("session_ack", ack.model_dump()))
+                    await _send_control_json(sess, websocket, make_envelope("session_ack", ack.model_dump()))
 
                 elif env.type == "wanzer_state":
                     sess.state = WanzerStatePayload.model_validate(env.payload)
@@ -180,16 +289,22 @@ def create_app(
                     incoming = SceneGraphPayload.model_validate(env.payload)
                     enriched = sess.scene_mgr.update_from_client_geometry(incoming)
                     # Echo Set-of-Mark enriched SceneGraph back to UE HUD for 3D SoM overlay
-                    await websocket.send_json(make_envelope("scene_graph_update", enriched.model_dump()))
+                    await _send_control_json(
+                        sess, websocket, make_envelope("scene_graph_update", enriched.model_dump())
+                    )
 
                 elif env.type == "user_command":
                     cmd = UserCommandPayload.model_validate(env.payload)
                     sess.active_command = cmd
                     sess.replan_attempts = 0
                     if active_vla is not None:
+                        await _cancel_vla_task(sess)
                         active_vla.reset_session(session_id)
                         sess.vla_streaming_active = True
-                        await _emit_vla_chunk_if_connected(sess, active_vla, cmd)
+                        sess.vla_wakeup_event.set()
+                        sess.vla_task = asyncio.create_task(
+                            _run_vla_stream_loop(sess, websocket, active_vla, cmd)
+                        )
                     else:
                         ctx = PlannerContext(
                             session_id=session_id,
@@ -201,7 +316,9 @@ def create_app(
                         )
                         plan = await active_planner.plan(cmd, ctx)
                         sess.active_plan = plan
-                        await websocket.send_json(make_envelope("skill_plan", plan.model_dump()))
+                        await _send_control_json(
+                            sess, websocket, make_envelope("skill_plan", plan.model_dump())
+                        )
 
                 elif env.type == "skill_feedback":
                     fb = SkillFeedbackPayload.model_validate(env.payload)
@@ -226,15 +343,25 @@ def create_app(
                             )
                             replan = await active_planner.plan(sess.active_command, ctx)
                             sess.active_plan = replan
-                            await websocket.send_json(make_envelope("skill_plan", replan.model_dump()))
+                            await _send_control_json(
+                                sess, websocket, make_envelope("skill_plan", replan.model_dump())
+                            )
 
                 elif env.type == "heartbeat":
-                    await websocket.send_json(make_envelope("heartbeat", {"ok": True}))
+                    await _send_control_json(sess, websocket, make_envelope("heartbeat", {"ok": True}))
 
         except WebSocketDisconnect:
-            sess.control_ws = None
-            sess.vla_streaming_active = False
-            sessions.pop(session_id, None)
+            pass
+        finally:
+            # Only clean up if this socket is still the active owner of session_id
+            if sess.control_ws is websocket:
+                await _cancel_vla_task(sess)
+                sess.control_ws = None
+                if sessions.get(session_id) is sess:
+                    sessions.pop(session_id, None)
+                logger.info("[Brain] Control session closed cleanly: %s", session_id)
+            else:
+                logger.info("[Brain] Stale control socket closed for session=%s (new socket preserved)", session_id)
 
     @app.websocket("/ws/stream/{session_id}")
     async def ws_stream(websocket: WebSocket, session_id: str) -> None:
@@ -255,16 +382,9 @@ def create_app(
                 except ValueError:
                     sess.latest_rgb_jpeg = frame_bytes
 
-                # In continuous VLA mode, push overlapping action chunks as fresh camera frames arrive
-                if (
-                    active_vla is not None
-                    and sess.vla_streaming_active
-                    and sess.active_command is not None
-                    and sess.control_ws is not None
-                ):
-                    min_interval = 1.0 / max(active_vla.chunk_refresh_hz, 0.5)
-                    if (time.monotonic() - sess.last_vla_chunk_sent_sec) >= min_interval:
-                        await _emit_vla_chunk_if_connected(sess, active_vla, sess.active_command)
+                sess.latest_frame_seq += 1
+                if sess.vla_streaming_active:
+                    sess.vla_wakeup_event.set()
         except WebSocketDisconnect:
             pass
 

@@ -137,6 +137,70 @@ def test_websocket_vla_closed_loop_streaming_and_stop() -> None:
         ws_ctrl.send_json(
             make_envelope("user_command", {"commandId": "cmd-vla-stop", "text": "停止"})
         )
-        stop_env = ws_ctrl.receive_json()
+        # Drain any in-flight chunk from the previous command until stop chunk arrives
+        stop_env = None
+        for _ in range(5):
+            msg = ws_ctrl.receive_json()
+            if msg["type"] == "vla_action_chunk" and msg["payload"]["actions"][0][11] == 1.0:
+                stop_env = msg
+                break
+        assert stop_env is not None
         jsonschema.validate(instance=stop_env, schema=schema)
         assert stop_env["payload"]["actions"][0][11] == 1.0
+
+
+def test_websocket_same_session_reconnect_does_not_clobber_new_socket() -> None:
+    """Closing an old control socket must never clear a newly connected socket sharing the same session_id."""
+    vla = MockVLAActionExpert(horizon_steps=6, rate_hz=10.0)
+    app = create_app(vla_backend=vla)
+    client = TestClient(app)
+
+    # Exact UE reconnect order: open old -> open new with same session_id -> close old -> use new
+    ws_old_cm = client.websocket_connect("/ws/session/ue-reconnect-order")
+    ws_old = ws_old_cm.__enter__()
+    ws_old.send_json(make_envelope("heartbeat", {}))
+    assert ws_old.receive_json()["type"] == "heartbeat"
+
+    with client.websocket_connect("/ws/session/ue-reconnect-order") as ws_new:
+        # Old socket disconnects AFTER new socket has already connected
+        ws_old_cm.__exit__(None, None, None)
+
+        # New socket must remain alive and able to run VLA commands + heartbeats
+        ws_new.send_json(make_envelope("heartbeat", {}))
+        assert ws_new.receive_json()["type"] == "heartbeat"
+
+        ws_new.send_json(
+            make_envelope("user_command", {"commandId": "cmd-after-reconn", "text": "攻击点唱机"})
+        )
+        msg = ws_new.receive_json()
+        assert msg["type"] == "vla_action_chunk"
+        assert msg["payload"]["controlSpace"] == "wanzer_12d_h_norm"
+
+
+def test_websocket_heartbeat_never_blocked_by_vla_inference() -> None:
+    """Control channel heartbeats must reply immediately even while a slow VLA GPU chunk is running."""
+    import asyncio
+    import time
+
+    class _SlowVLA(MockVLAActionExpert):
+        async def predict_chunk(self, ctx):  # type: ignore[override]
+            await asyncio.sleep(0.35)
+            return await super().predict_chunk(ctx)
+
+    app = create_app(vla_backend=_SlowVLA(horizon_steps=6, rate_hz=10.0))
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/session/vla-hb-test") as ws_ctrl:
+        ws_ctrl.send_json(
+            make_envelope("user_command", {"commandId": "cmd-slow", "text": "攻击点唱机"})
+        )
+        t0 = time.perf_counter()
+        ws_ctrl.send_json(make_envelope("heartbeat", {}))
+        reply = ws_ctrl.receive_json()
+        hb_elapsed = time.perf_counter() - t0
+        assert reply["type"] == "heartbeat"
+        assert hb_elapsed < 0.25, f"Heartbeat was blocked by VLA inference ({hb_elapsed:.3f}s)"
+
+        # Next message should be the completed VLA chunk
+        chunk_msg = ws_ctrl.receive_json()
+        assert chunk_msg["type"] == "vla_action_chunk"

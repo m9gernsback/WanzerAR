@@ -162,6 +162,8 @@ protected:
 	FWanzerVlaActionChunk LatestVlaActionChunk;
 	FString LastReasoningSummary;
 	FString LastCommandText;
+	bool bHasPendingCommand = false;
+	FWanzerUserCommand PendingCommand;
 
 	double LastHeartbeatSentSec = 0.0;
 	double LastServerActivitySec = 0.0;

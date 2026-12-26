@@ -232,8 +232,24 @@ void UWanzerBrainClientSubsystem::HandleControlMessage(const FString& MessageStr
 		{
 			LastSessionAck = Ack;
 			bSessionHandshakeAcked = true;
+			LastReasoningSummary = FString::Printf(
+				TEXT("Brain 已连接 [%s] (%.0f Hz)，等待指令。"),
+				*Ack.ActivePlannerBackend,
+				Ack.RecommendedKeyframeHz);
 			UE_LOG(LogTemp, Log, TEXT("[WanzerBrainClient] Handshake ACK: planner=%s depth=%s kfHz=%.1f"),
 				*Ack.ActivePlannerBackend, *Ack.ActiveDepthBackend, Ack.RecommendedKeyframeHz);
+
+			// Flush any command queued while the WebSocket was finishing its handshake
+			if (bHasPendingCommand && ControlSocket.IsValid() && ControlSocket->IsConnected())
+			{
+				bHasPendingCommand = false;
+				bForceImmediateKeyframe = true;
+				TryCaptureAndSendKeyframe();
+				const FString Json = FWanzerProtocolCodec::SerializeUserCommandEnvelope(
+					PendingCommand, MakeUuid(), GetUnixTimeMs());
+				ControlSocket->Send(Json);
+				LastReasoningSummary = FString::Printf(TEXT("已派发指令至 Brain: %s"), *PendingCommand.Text);
+			}
 		}
 	}
 	else if (MsgType == TEXT("skill_plan"))
@@ -266,6 +282,18 @@ void UWanzerBrainClientSubsystem::HandleControlMessage(const FString& MessageStr
 		if (FWanzerProtocolCodec::DeserializeVlaActionChunkEnvelope(MessageStr, Chunk, Error))
 		{
 			LatestVlaActionChunk = Chunk;
+			if (Chunk.Actions.Num() > 0)
+			{
+				const FWanzerVlaActionStep& S0 = Chunk.Actions[0];
+				LastReasoningSummary = FString::Printf(
+					TEXT("VLA [%s] vx=%.2f vy=%.2f yaw=%.2f fire=%.1f stop=%.2f"),
+					*LastSessionAck.ActivePlannerBackend,
+					S0.MoveVxH,
+					S0.MoveVyH,
+					S0.YawRate,
+					S0.FireTrigger,
+					S0.StopFlag);
+			}
 			OnVlaActionChunkReceived.Broadcast(Chunk);
 		}
 		else
@@ -295,16 +323,6 @@ FString UWanzerBrainClientSubsystem::SendUserCommand(
 	LastCommandText = Trimmed;
 	const FString CommandId = FString::Printf(TEXT("cmd-%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits).Left(8));
 
-	if (!ControlSocket.IsValid() || !ControlSocket->IsConnected())
-	{
-		LastReasoningSummary = TEXT("Brain 未连接，请启动 brain 服务或按 B 重连。");
-		return CommandId;
-	}
-
-	// Upload a fresh keyframe immediately before dispatching the user command so VLM sees the exact scene
-	bForceImmediateKeyframe = true;
-	TryCaptureAndSendKeyframe();
-
 	FWanzerUserCommand Cmd;
 	Cmd.CommandId = CommandId;
 	Cmd.Text = Trimmed;
@@ -316,8 +334,28 @@ FString UWanzerBrainClientSubsystem::SendUserCommand(
 	}
 	Cmd.Priority = Priority;
 
+	if (!ControlSocket.IsValid() || !ControlSocket->IsConnected())
+	{
+		if (ConnectionState == EWanzerBrainConnectionState::Connecting
+			|| ConnectionState == EWanzerBrainConnectionState::Reconnecting)
+		{
+			PendingCommand = Cmd;
+			bHasPendingCommand = true;
+			LastReasoningSummary = FString::Printf(TEXT("正在连接 Brain，握手完成后将自动执行: %s"), *Trimmed);
+			return CommandId;
+		}
+		LastReasoningSummary = TEXT("Brain 未连接，请启动 brain 服务或按 B 重连。");
+		return CommandId;
+	}
+
+	bHasPendingCommand = false;
+	// Upload a fresh keyframe immediately before dispatching the user command so VLM/VLA sees the exact scene
+	bForceImmediateKeyframe = true;
+	TryCaptureAndSendKeyframe();
+
 	const FString Json = FWanzerProtocolCodec::SerializeUserCommandEnvelope(Cmd, MakeUuid(), GetUnixTimeMs());
 	ControlSocket->Send(Json);
+	LastReasoningSummary = FString::Printf(TEXT("已发送给 Brain [%s]: %s"), *LastSessionAck.ActivePlannerBackend, *Trimmed);
 	return CommandId;
 }
 
