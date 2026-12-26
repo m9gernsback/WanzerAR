@@ -120,7 +120,7 @@ def build_wanzer_master_material():
     - Matte desert-khaki painted armor panels with crisp panel-line AO
     - Satin dark gunmetal joints & bronze shoulder cylinders via _smal (R=Smoothness, G=Metallic)
     - Crisp glowing white/amber optics & headlights via _e
-    - Uses project-owned neutral fallback textures so git-tracked /Game/Materials has zero dependency on gitignored assets.
+    - Uses project-owned neutral fallback textures so /Game/Materials stays usable even before Imported assets are pulled.
     - Compatible with both Desktop DX12/Metal and iOS Mobile Deferred.
     """
     default_white = ensure_default_mask_texture(

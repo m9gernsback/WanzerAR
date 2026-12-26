@@ -19,8 +19,11 @@ ue/*.xcodeproj/
 *.pdb
 *.obj
 
-# Intermediate / raw LEFT ALIVE source exports (UE imported .uasset files under
-# ue/Content/Wanzer/Imported/ are intentionally committed in this private repo)
+# Intermediate / raw LEFT ALIVE source exports.
+# This private repo tracks imported UE .uasset files via Git LFS:
+#   ue/Content/Wanzer/Imported/
+#   ue/Content/AI/Models/
+#   ue/Content/3DGS/Local/
 *.glb
 *.gltf
 *.fbx
@@ -34,9 +37,10 @@ ue/*.xcodeproj/
 assets/manifest.json
 assets/local/
 
-# AI model weights & NNE runtime models (ONNX / TRT / CoreML / GGUF)
-models/
-weights/
+# Raw AI model weights (ONNX / TRT / CoreML / GGUF).
+# Imported UNNEModelData .uasset files under ue/Content/AI/Models/ are committed via Git LFS.
+/models/
+/weights/
 *.safetensors
 *.onnx
 *.onnx.data
@@ -47,16 +51,15 @@ weights/
 *.gguf
 *.mlpackage
 *.mlmodelc
-ue/Content/AI/Models/
 
-# Recorded AR / video eval datasets
-datasets/
-recordings/
+# Recorded AR / video eval datasets and raw 3DGS source clouds.
+# Imported UGaussianSplat .uasset files under ue/Content/3DGS/Local/ are committed via Git LFS.
+/datasets/
+/recordings/
 *.mp4
 *.mov
 *.mkv
 *.ply
-ue/Content/3DGS/Local/
 
 # Python (brain/)
 __pycache__/
@@ -81,4 +84,4 @@ Thumbs.db
 
 # Logs
 *.log
-logs/
+/logs/

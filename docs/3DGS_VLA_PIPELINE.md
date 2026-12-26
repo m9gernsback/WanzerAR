@@ -94,7 +94,7 @@ assets/local/scenes/<scene_id>/
    - **Zenith 投阴影到 3DGS**：放置 **`AfterDOF` 半透明 Shadow Catcher**（Multiplicative 混合、禁用 Depth Write、开启 Depth Test 读取 3DGS 写入的深度），将 Zenith 的软阴影与脚底接触 AO 叠乘到已完成绘制的 3DGS `SceneColor` 表面；
    - **战斗 VFX 阶段约束**：弹道、爆炸火花、枪口焰等半透明 Niagara 特效统一放在 `AfterDOF`，即可自然被 3DGS 物体深度遮挡。
 5. **运行时加载策略**：
-   - **Editor 研发与离线评测**：通过 `tools/` Python 脚本导入 `.ply` 为 `UGaussianSplat` `.uasset`（存于本地未追踪目录）；
+   - **Editor 研发与离线评测**：通过 `tools/` Python 脚本导入 `.ply` 为 `UGaussianSplat` `.uasset`（`ue/Content/3DGS/Local/`，私有仓经 Git LFS 入库；原始 `.ply` 仍留在 `assets/local/`）；
    - **Packaged App 运行时热加载**：因 `UGaussianSplat::SetData` 受 `#if WITH_EDITORONLY_DATA` 限制，后续实现 `FWanzerRuntimeSplatLoader` 直接通过 `GaussianSplat::RegisterExternalProxySource`（`GaussianSplatViewExtension.cpp:408`）上传 `FRDGPooledBuffer` 渲染。
 
 ### Stage 4：Wanzer 对 3DGS 场景的实时物理与 Niagara 交互反馈
@@ -180,8 +180,9 @@ assets/local/scenes/<scene_id>/
 
 该专项作为 `WanzerAR` 的 **G-Track（3DGS + VLA 演进线）**，采取 **“先用现成精品 3DGS 场景跑通 UE 5.9 混合渲染与 Niagara 交互（G0–G1），再补齐自拍视频重建管线（G2），最后推进端到端 VLA 数据飞轮与实拍迁移（G3–G4）”** 的敏捷顺序，不阻塞 M3 攀爬与 M4 iOS 真机主线。
 
-### 4.1 G0/G1 首发基准测试资产（本地未追踪）
-- **资产路径**：`assets/local/3dgs/Back to the future cafe.zip`（`scene.ply`，已在 `.gitignore` 中忽略）
+### 4.1 G0/G1 首发基准测试资产
+- **原始资产路径**：`assets/local/3dgs/Back to the future cafe.zip`（`scene.ply`，已在 `.gitignore` 中忽略）
+- **UE 导入资产**：`ue/Content/3DGS/Local/*.uasset`（私有仓经 Git LFS 入库，供跨机器 Cook / 打包）
 - **来源与许可**：`Back to the future cafe` by Agustin Latienda（[superspl.at/scene/b49c8638](https://superspl.at/scene/b49c8638)，**CC-BY 4.0**，允许研发与商用展示，公开演示需保留原作者署名）
 - **实测规格**：标准非压缩二进制 `PLY`（UE 5.9 `UGaussianSplatFactory` 原生直读），**`997,391` splats**（贴合 Desktop `≤ 1.0M` 预算上限），完整 **3 阶 SH**（`f_dc_0..2` + `f_rest_0..44`），中位高斯尺度约 `7.8 mm`（室内米制尺度，适配 Zenith `room` 比例或吧台 `tabletop` 比例测试）。
 
@@ -219,4 +220,4 @@ assets/local/scenes/<scene_id>/
 - **首发机体锁定**：G0–G4 唯一聚焦 **Zenith HW2（`wap002`）**，所有受击半径、冲量、速度动作空间严格基于 `H` 归一化。
 - **坐标系红线**：3DGS 点云、代理碰撞网格、VLA 观测与动作块在协议/Python 侧一律 **RH Z-up 米制**，UE 边界唯一通过 `FWanzerCoordConvert` 转换。
 - **架构边界红线**：UE 客户端不直连任何大模型推理 SDK；VLA 推理与训练完全托管在 `brain/` 与 `tools/`，经 WebSocket 异步通信，严禁阻塞 GameThread。
-- **仓库体积与版权红线**：`.ply`、重建中间帧、LeRobot `.parquet`/`.mp4` 数据集与 VLA 权重严禁提交 Git（已在 `.gitignore` 中配置保护）。
+- **仓库体积与版权红线**：`.ply`、重建中间帧、LeRobot `.parquet`/`.mp4` 数据集与 VLA 权重严禁提交 Git（已在 `.gitignore` 中配置保护）。导入后的 `UGaussianSplat` `.uasset` 位于 `ue/Content/3DGS/Local/`，经 Git LFS 入库。

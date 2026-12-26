@@ -2,7 +2,7 @@
 """UE 5.9 Editor Python script: import Zenith HW2 (wap002) FBX, textures, and animations
 into a cleanly organized Content folder layout.
 
-Organized layout under /Game/Wanzer/Imported/Zenith_wap002 (gitignored):
+Organized layout under /Game/Wanzer/Imported/Zenith_wap002 (private repo, Git LFS):
     Meshes/      SK_Zenith_HW2, SK_Zenith_HW2_Skeleton, SK_Zenith_HW2_PhysicsAsset
     Textures/    All 37 textures (part_001..008 _a, _n, _oc, _smal, _e)
     Materials/   MI_Zenith_Part01..08 (inheriting /Game/Materials/M_Wanzer_Master)

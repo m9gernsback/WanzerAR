@@ -49,7 +49,7 @@
 
 ## 资产复用与版权边界
 
-本项目**不提交**任何受版权保护的游戏原始文件或导出模型/贴图/`.uasset` 资产。模型源资产通过本地清单挂载自 `E:\Games\LeftAlive\LeftAlive-Remake`（Blender 源文件优先，导出无损 FBX/USD 进入 UE 5.9，避免 Web 量化损失）：
+本仓库为 **Private**。原始游戏文件、Blender/FBX/PLY 中间导出、原始 ONNX/权重与本地清单（`assets/manifest.json`）不入库；已导入 UE 的 `.uasset`（`ue/Content/Wanzer/Imported/`、`ue/Content/AI/Models/`、`ue/Content/3DGS/Local/`）通过 **Git LFS** 提交，便于 macOS / iOS 打包机直接 `git pull`。克隆后请执行 `git lfs install` 与 `git lfs pull`。模型源资产通过本地清单挂载自 `E:\Games\LeftAlive\LeftAlive-Remake`（Blender 源文件优先，导出无损 FBX/USD 进入 UE 5.9，避免 Web 量化损失）：
 
 | 机体名 | 资产 ID | 骨骼数 | 动画数 | 源工程 | 项目角色 |
 |---|---|---:|---:|---|---|
@@ -98,6 +98,6 @@ WanzerAR/
 ├── ue/                               # [M0+] Unreal Engine 5.9 工程 (WanzerAR.uproject)
 │   ├── Config/                       #   Win/Mac/iOS 分平台配置（含 iOS Mobile Deferred Profile）
 │   ├── Source/WanzerAR/              #   C++ 核心模块（AR/NNE 深度、CoordConvert、WS Client、Skill/IK）
-│   └── Content/                      #   UE 蓝图/ControlRig/StateTree/材质/Niagara（Imported/ gitignored）
+│   └── Content/                      #   UE 资产（Imported / AI Models / 3DGS Local 的 .uasset 经 Git LFS 入库）
 └── brain/                            # [M1+] Python 具身大脑服务（3D Grounding + VLM/VLA Planner + Eval）
 ```

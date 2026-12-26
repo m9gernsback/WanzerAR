@@ -60,7 +60,7 @@ Zenith HW2 原生高度 `H_native = 930 cm (9.3 m)`。在 AR 场景中只允许�
   - M5 预留：`LearningAgents`
 
 ### 2.2 Zenith 资产无损导入规范（版权隔离）
-- **零版权入库**：`ue/Content/Wanzer/Imported/` 与 `assets/local/` 均在 `.gitignore` 中，仓库仅提交导入自动化脚本（`tools/`）与主材质/AnimBP/ControlRig 逻辑资产。
+- **私有仓资产边界**：原始导出与中间文件（`assets/local/`、`.fbx`、`.ply`、`.onnx`、`assets/manifest.json`）不入库；已导入 UE 的 `.uasset`（`ue/Content/Wanzer/Imported/`、`ue/Content/AI/Models/`、`ue/Content/3DGS/Local/`）通过 Git LFS 提交，与 `.gitignore` / `AGENTS.md` 保持一致。
 - **Blender → FBX/USD 导出规范**：
   1. 从 `LeftAlive-Remake/blender/Wap02_animated.blend` 通过 `tools/export_zenith_ue.py` 调用 Blender 5.1 后台导出；
   2. 导出前自动检查 `bpy.data.images` 不含 `0x0` 缺失贴图，并剔除 `BoneViz` / `skeleton_wire` / 临时灯光相机；

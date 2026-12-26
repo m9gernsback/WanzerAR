@@ -8,7 +8,7 @@
 - [x] 新建仓库 `E:\GitHub\WanzerAR`，沉淀 UE 5.9 架构方案、工程规范、协议 Schema 与 ADR
 - [x] 核实本地 UE 5.9.0 源码引擎与关键插件（`AppleARKit`、`NNE`、`ControlRig`、`MotionWarping`、`StateTree`、`GeometryScripting`）全部就绪
 - [x] 创建 `ue/WanzerAR.uproject`（绑定本地 UE 5.9 GUID）与 `Source/WanzerAR` C++ 模块骨架，Day-1 配置好 Desktop 与 iOS Mobile Deferred 双 Profile
-- [x] 编写 `tools/export_zenith_ue.py` & `tools/import_zenith_ue.py`：从 `LeftAlive-Remake/blender/Wap02_animated.blend` 自动化导出无损 FBX + 37 张贴图，导入 UE 5.9 生成 Zenith `SK_Zenith_HW2`、`SK_Zenith_HW2_Skeleton`、`PhysicsAsset` 与全部 110 段 `AnimSequence`（共 133 `.uasset`，本地 gitignored 零版权入库）
+- [x] 编写 `tools/export_zenith_ue.py` & `tools/import_zenith_ue.py`：从 `LeftAlive-Remake/blender/Wap02_animated.blend` 自动化导出无损 FBX + 37 张贴图，导入 UE 5.9 生成 Zenith `SK_Zenith_HW2`、`SK_Zenith_HW2_Skeleton`、`PhysicsAsset` 与全部 110 段 `AnimSequence`（共 133 `.uasset`，私有仓经 Git LFS 入库）
 - [x] 实现并单测 `UWanzerCoordConvert`（UE LH Z-up cm ↔ Protocol RH Z-up m）、`UWanzerScaleConfig`（`H` 尺度归一化）与 `FWanzerProtocolCodec`（UE Automation Test 3/3 全绿）
 - [x] 建立 `brain/` Python 工程骨架（FastAPI WebSocket Server + Pydantic v2 Schema 校验 + MockPlanner + `pytest` 5/5 全绿）
 
