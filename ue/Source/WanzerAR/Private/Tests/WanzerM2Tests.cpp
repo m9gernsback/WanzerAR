@@ -1,4 +1,6 @@
 #include "Misc/AutomationTest.h"
+
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 #include "Tests/AutomationCommon.h"
 #include "Animation/AnimComposite.h"
 #include "Animation/AnimMontage.h"
@@ -774,3 +776,5 @@ bool FWanzerM2CharacterTurnPivotTest::RunTest(const FString& Parameters)
 	WorldWrapper.DestroyTestWorld(false);
 	return true;
 }
+
+#endif // WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS

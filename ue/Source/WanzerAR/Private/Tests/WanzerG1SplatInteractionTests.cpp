@@ -1,4 +1,6 @@
 #include "Misc/AutomationTest.h"
+
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 #include "Tests/AutomationCommon.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -312,3 +314,5 @@ bool FWanzerG1InteractivePropDestructionLoopTest::RunTest(const FString& Paramet
 	WorldWrapper.DestroyTestWorld(false);
 	return true;
 }
+
+#endif // WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS

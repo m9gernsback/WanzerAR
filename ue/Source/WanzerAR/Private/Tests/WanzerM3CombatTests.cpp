@@ -1,4 +1,6 @@
 #include "Misc/AutomationTest.h"
+
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 #include "Tests/AutomationCommon.h"
 #include "Animation/AimOffsetBlendSpace.h"
 #include "Animation/AnimMontage.h"
@@ -859,3 +861,5 @@ bool FWanzerM3PhysicsInteractionAndDamageTest::RunTest(const FString& Parameters
 	WorldWrapper.DestroyTestWorld(false);
 	return true;
 }
+
+#endif // WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS

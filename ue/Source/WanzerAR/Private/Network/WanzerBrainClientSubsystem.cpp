@@ -282,9 +282,9 @@ void UWanzerBrainClientSubsystem::HandleControlMessage(const FString& MessageStr
 		if (FWanzerProtocolCodec::DeserializeVlaActionChunkEnvelope(MessageStr, Chunk, Error))
 		{
 			LatestVlaActionChunk = Chunk;
-			if (Chunk.Actions.Num() > 0)
+			if (Chunk.Steps12D.Num() > 0)
 			{
-				const FWanzerVlaActionStep& S0 = Chunk.Actions[0];
+				const FWanzerVlaActionStep& S0 = Chunk.Steps12D[0];
 				LastReasoningSummary = FString::Printf(
 					TEXT("VLA [%s] vx=%.2f vy=%.2f yaw=%.2f fire=%.1f stop=%.2f"),
 					*LastSessionAck.ActivePlannerBackend,
