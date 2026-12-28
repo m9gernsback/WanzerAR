@@ -12,13 +12,34 @@
 
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
+#include "InputAction.h"
 #include "InputMappingContext.h"
+#include "InputKeyEventArgs.h"
 #include "Camera/CameraActor.h"
+#include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
+#include "Engine/World.h"
 #include "EngineUtils.h"
+#include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/Paths.h"
+#include "Widgets/SViewport.h"
+
+static TAutoConsoleVariable<int32> CVarWanzerForceTouchControls(
+	TEXT("wanzer.ForceTouchControls"),
+	0,
+	TEXT("Force iOS-style touch overlay and scene gestures on desktop PIE."),
+	ECVF_Default);
+
+namespace WanzerTouch
+{
+	constexpr float TapSlopDp = 18.0f;
+	constexpr float LongPressSec = 0.45f;
+	constexpr float LookPixelsToInputScale = 0.12f;
+	constexpr float PinchPixelsToWheelScale = 0.03f;
+}
 
 AWanzerARPlayerController::AWanzerARPlayerController()
 {
@@ -76,6 +97,14 @@ void AWanzerARPlayerController::RegisterInputMappingContexts()
 	{
 		InputSubsystem->AddMappingContext(InputConfig->ARDebugMappingContext, InputConfig->ARDebugMappingPriority);
 	}
+	if (ShouldUseTouchControls())
+	{
+		if (InputConfig->TouchMappingContext)
+		{
+			InputSubsystem->AddMappingContext(InputConfig->TouchMappingContext, InputConfig->TouchMappingPriority);
+		}
+		bTouchControlsMounted = true;
+	}
 }
 
 void AWanzerARPlayerController::SetARDebugInputEnabled(bool bEnabled)
@@ -99,6 +128,10 @@ void AWanzerARPlayerController::SetARDebugInputEnabled(bool bEnabled)
 			}
 		}
 	}
+	if (AWanzerARHUD* ArHud = Cast<AWanzerARHUD>(GetHUD()))
+	{
+		ArHud->RefreshTouchOverlay();
+	}
 }
 
 void AWanzerARPlayerController::BeginPlay()
@@ -110,8 +143,12 @@ void AWanzerARPlayerController::BeginPlay()
 	InputMode.SetHideCursorDuringCapture(false);
 	SetInputMode(InputMode);
 
+	// Scene navigation is tap-to-move; keep the engine virtual joysticks off.
+	ActivateTouchInterface(nullptr);
+
 	RegisterInputMappingContexts();
 	EnsureDecoupledCamerasInitialized();
+	EnsureTouchControls();
 }
 
 void AWanzerARPlayerController::EnsureDecoupledCamerasInitialized()
@@ -235,19 +272,41 @@ void AWanzerARPlayerController::PlayerTick(float DeltaTime)
 {
 	Super::PlayerTick(DeltaTime);
 
+	if (ShouldUseTouchControls())
+	{
+		EnsureTouchControls();
+		if (bSimulatedTouchDown)
+		{
+			float MouseX = 0.0f;
+			float MouseY = 0.0f;
+			if (GetMousePosition(MouseX, MouseY))
+			{
+				HandleTouchPointer(ETouchType::Moved, FVector2D(MouseX, MouseY), 0);
+			}
+		}
+		if (bSceneTouchActive && !bSceneTouchDragged && !bSceneLongPressFired && !IsObserverLookMode())
+		{
+			const float NowSec = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+			if ((NowSec - SceneTouchStartTimeSec) >= WanzerTouch::LongPressSec)
+			{
+				FinishSceneGesture(true);
+			}
+		}
+	}
+
 	if (bCursorAimTrackingEnabled)
 	{
 		if (AWanzerCharacter* Wanzer = FindActiveWanzer())
 		{
 			FHitResult Hit;
-			if (GetHitResultUnderCursor(ECC_Visibility, true, Hit) && Hit.bBlockingHit)
+			if (GetPointerHitResult(Hit) && Hit.bBlockingHit)
 			{
 				Wanzer->SetAimTargetWorldLocation(Hit.ImpactPoint);
 			}
 			else
 			{
 				FVector WorldOrigin, WorldDir;
-				if (DeprojectMousePositionToWorld(WorldOrigin, WorldDir))
+				if (DeprojectPointerToWorld(WorldOrigin, WorldDir))
 				{
 					const float FallbackDist = FMath::Max(Wanzer->GetNormalizedMetrics().EffectiveHeightCm * 5.0f, 100.0f);
 					Wanzer->SetAimTargetWorldLocation(WorldOrigin + WorldDir * FallbackDist);
@@ -400,6 +459,10 @@ void AWanzerARPlayerController::SetObserverCameraMode(EWanzerObserverCameraMode 
 
 	ObserverCam->SetObserverMode(NewMode);
 	UpdateObserverInputMappingContext(NewMode);
+	if (AWanzerARHUD* ArHud = Cast<AWanzerARHUD>(GetHUD()))
+	{
+		ArHud->RefreshTouchOverlay();
+	}
 
 	// In FixedAR with a live AWanzerARCameraRig, keep ViewTarget on CamRig so M_AR_DepthOcclusion PostProcess runs.
 	// In all other modes (or 3DGS maps without CamRig), switch ViewTarget cleanly to ObserverCam.
@@ -534,7 +597,7 @@ void AWanzerARPlayerController::ShowToast(const FString& Message) const
 void AWanzerARPlayerController::CommandMoveToCursor(bool bKeepFacingOrigin)
 {
 	FHitResult Hit;
-	if (!GetHitResultUnderCursor(ECC_Visibility, true, Hit) || !Hit.bBlockingHit)
+	if (!GetPointerHitResult(Hit) || !Hit.bBlockingHit)
 	{
 		return;
 	}
@@ -738,11 +801,19 @@ void AWanzerARPlayerController::SendBrainDemoCommand(const FString& CommandText)
 
 void AWanzerARPlayerController::OnClickNavigate(const FInputActionValue&)
 {
+	if (ShouldUseTouchControls())
+	{
+		return;
+	}
 	CommandMoveToCursor(false);
 }
 
 void AWanzerARPlayerController::OnRightClickFaceLockNavigate(const FInputActionValue&)
 {
+	if (ShouldUseTouchControls())
+	{
+		return;
+	}
 	CommandMoveToCursor(true);
 }
 
@@ -843,14 +914,14 @@ void AWanzerARPlayerController::OnFireWeapon(const FInputActionValue&)
 
 	FVector TargetPt = Wanzer->GetAimOriginWorldLocation() + Wanzer->GetActorForwardVector() * (Wanzer->GetNormalizedMetrics().EffectiveHeightCm * 4.0f);
 	FHitResult Hit;
-	if (GetHitResultUnderCursor(ECC_Visibility, true, Hit) && Hit.bBlockingHit)
+	if (GetPointerHitResult(Hit) && Hit.bBlockingHit)
 	{
 		TargetPt = Hit.ImpactPoint;
 	}
 	else
 	{
 		FVector WorldOrigin, WorldDir;
-		if (DeprojectMousePositionToWorld(WorldOrigin, WorldDir))
+		if (DeprojectPointerToWorld(WorldOrigin, WorldDir))
 		{
 			TargetPt = WorldOrigin + WorldDir * FMath::Max(Wanzer->GetNormalizedMetrics().EffectiveHeightCm * 5.0f, 120.0f);
 		}
@@ -1166,4 +1237,413 @@ void AWanzerARPlayerController::OnObserverZoom(const FInputActionValue& Value)
 	{
 		ObserverCam->AddZoomOrSpeedInput(Value.Get<float>());
 	}
+}
+
+bool AWanzerARPlayerController::ShouldUseTouchControls() const
+{
+#if PLATFORM_IOS
+	return true;
+#else
+	return CVarWanzerForceTouchControls.GetValueOnGameThread() != 0;
+#endif
+}
+
+UEnhancedInputLocalPlayerSubsystem* AWanzerARPlayerController::GetEnhancedInputSubsystem() const
+{
+	if (ULocalPlayer* LocalPlayer = GetLocalPlayer())
+	{
+		return LocalPlayer->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>();
+	}
+	return nullptr;
+}
+
+void AWanzerARPlayerController::EnsureTouchControls()
+{
+	if (!ShouldUseTouchControls())
+	{
+		return;
+	}
+
+	EnsureInputConfigResolved();
+	if (!bTouchControlsMounted)
+	{
+		RegisterInputMappingContexts();
+	}
+
+	if (AWanzerARHUD* ArHud = Cast<AWanzerARHUD>(GetHUD()))
+	{
+		ArHud->SetTouchControlsVisible(true);
+		if (InputConfig && !bTouchOverlayBuilt)
+		{
+			ArHud->RebuildTouchOverlay();
+			bTouchOverlayBuilt = true;
+		}
+	}
+}
+
+void AWanzerARPlayerController::SetTouchUiCaptured(bool bCaptured)
+{
+	bTouchUiCaptured = bCaptured;
+	if (bCaptured)
+	{
+		bSceneTouchActive = false;
+		bSceneTouchDragged = false;
+		bSceneLongPressFired = false;
+		PrimarySceneFingerIndex = INDEX_NONE;
+		ActiveTouchPositions.Empty();
+		LastPinchDistance = 0.0f;
+	}
+}
+
+void AWanzerARPlayerController::InjectTouchDigital(UInputAction* Action)
+{
+	if (!Action)
+	{
+		return;
+	}
+	if (UEnhancedInputLocalPlayerSubsystem* InputSubsystem = GetEnhancedInputSubsystem())
+	{
+		InputSubsystem->InjectInputForAction(Action, FInputActionValue(true), {}, {});
+	}
+}
+
+void AWanzerARPlayerController::InjectTouchAxis1D(UInputAction* Action, float Value)
+{
+	if (!Action)
+	{
+		return;
+	}
+	if (UEnhancedInputLocalPlayerSubsystem* InputSubsystem = GetEnhancedInputSubsystem())
+	{
+		InputSubsystem->InjectInputForAction(Action, FInputActionValue(Value), {}, {});
+	}
+}
+
+void AWanzerARPlayerController::TriggerTouchMicroStep(bool bRight)
+{
+	// IA_MicroStepLateral carries an action-level IA_Dash chord for Q/E disambiguation on keyboards.
+	// On touch, dedicated Left/Right Jet Evade buttons should fire on a single tap without requiring
+	// a simultaneous second-finger hold on Dash.
+	LastMicroStepAxisSign = 0;
+	OnMicroStepLateral(FInputActionValue(bRight ? 1.0f : -1.0f));
+	LastMicroStepAxisSign = 0;
+}
+
+void AWanzerARPlayerController::StartTouchHold(UInputAction* Action)
+{
+	if (!Action)
+	{
+		return;
+	}
+	if (UEnhancedInputLocalPlayerSubsystem* InputSubsystem = GetEnhancedInputSubsystem())
+	{
+		InputSubsystem->StartContinuousInputInjectionForAction(Action, FInputActionValue(true), {}, {});
+	}
+}
+
+void AWanzerARPlayerController::StartTouchAxis1DHold(UInputAction* Action, float Value)
+{
+	if (!Action)
+	{
+		return;
+	}
+	if (UEnhancedInputLocalPlayerSubsystem* InputSubsystem = GetEnhancedInputSubsystem())
+	{
+		InputSubsystem->StartContinuousInputInjectionForAction(Action, FInputActionValue(Value), {}, {});
+	}
+}
+
+void AWanzerARPlayerController::StartTouchAxis2DHold(UInputAction* Action, const FVector2D& Value)
+{
+	if (!Action)
+	{
+		return;
+	}
+	if (UEnhancedInputLocalPlayerSubsystem* InputSubsystem = GetEnhancedInputSubsystem())
+	{
+		InputSubsystem->StartContinuousInputInjectionForAction(Action, FInputActionValue(Value), {}, {});
+	}
+}
+
+void AWanzerARPlayerController::StopTouchHold(UInputAction* Action)
+{
+	if (!Action)
+	{
+		return;
+	}
+	if (UEnhancedInputLocalPlayerSubsystem* InputSubsystem = GetEnhancedInputSubsystem())
+	{
+		InputSubsystem->StopContinuousInputInjectionForAction(Action);
+	}
+}
+
+bool AWanzerARPlayerController::IsObserverLookMode() const
+{
+	const EWanzerObserverCameraMode Mode = GetObserverCameraMode();
+	return Mode == EWanzerObserverCameraMode::FreeFly || Mode == EWanzerObserverCameraMode::OrbitZenith;
+}
+
+float AWanzerARPlayerController::GetTouchViewportScale() const
+{
+	if (GEngine && GEngine->GameViewport)
+	{
+		FVector2D ViewportSize = FVector2D::ZeroVector;
+		GEngine->GameViewport->GetViewportSize(ViewportSize);
+		if (TSharedPtr<SViewport> ViewportWidget = GEngine->GameViewport->GetGameViewportWidget())
+		{
+			const FVector2D LocalSize = ViewportWidget->GetCachedGeometry().GetLocalSize();
+			if (ViewportSize.Y > KINDA_SMALL_NUMBER && LocalSize.Y > KINDA_SMALL_NUMBER)
+			{
+				return FMath::Clamp(static_cast<float>(ViewportSize.Y / LocalSize.Y), 0.5f, 4.0f);
+			}
+		}
+	}
+	return 1.0f;
+}
+
+bool AWanzerARPlayerController::GetPointerHitResult(FHitResult& OutHit) const
+{
+	if (ShouldUseTouchControls())
+	{
+		FVector2D QueryPos = LastPointerScreenPos;
+		if (!bHasPointerScreenPos)
+		{
+			int32 ViewX = 0;
+			int32 ViewY = 0;
+			GetViewportSize(ViewX, ViewY);
+			if (ViewX <= 0 || ViewY <= 0)
+			{
+				return false;
+			}
+			QueryPos = FVector2D(ViewX * 0.5f, ViewY * 0.5f);
+		}
+		return GetHitResultAtScreenPosition(QueryPos, ECC_Visibility, true, OutHit);
+	}
+	return GetHitResultUnderCursor(ECC_Visibility, true, OutHit);
+}
+
+bool AWanzerARPlayerController::DeprojectPointerToWorld(FVector& OutOrigin, FVector& OutDir) const
+{
+	if (ShouldUseTouchControls())
+	{
+		FVector2D QueryPos = LastPointerScreenPos;
+		if (!bHasPointerScreenPos)
+		{
+			int32 ViewX = 0;
+			int32 ViewY = 0;
+			GetViewportSize(ViewX, ViewY);
+			if (ViewX <= 0 || ViewY <= 0)
+			{
+				return false;
+			}
+			QueryPos = FVector2D(ViewX * 0.5f, ViewY * 0.5f);
+		}
+		return DeprojectScreenPositionToWorld(QueryPos.X, QueryPos.Y, OutOrigin, OutDir);
+	}
+	return DeprojectMousePositionToWorld(OutOrigin, OutDir);
+}
+
+void AWanzerARPlayerController::FinishSceneGesture(bool bLongPress)
+{
+	if (!bSceneTouchActive || bSceneLongPressFired)
+	{
+		return;
+	}
+
+	bSceneLongPressFired = bLongPress;
+	if (bSceneTouchDragged)
+	{
+		return;
+	}
+
+	CommandMoveToCursor(bLongPress);
+	if (bCursorAimTrackingEnabled)
+	{
+		FHitResult Hit;
+		if (AWanzerCharacter* Wanzer = FindActiveWanzer())
+		{
+			if (GetPointerHitResult(Hit) && Hit.bBlockingHit)
+			{
+				Wanzer->SetAimTargetWorldLocation(Hit.ImpactPoint);
+			}
+		}
+	}
+}
+
+void AWanzerARPlayerController::HandleTouchPointer(ETouchType::Type Type, const FVector2D& TouchLocation, int32 FingerIndex)
+{
+	if (Type == ETouchType::Stationary)
+	{
+		return;
+	}
+
+	auto ComputeTwoFingerPinchDist = [this]() -> float
+	{
+		if (ActiveTouchPositions.Num() < 2)
+		{
+			return 0.0f;
+		}
+		TArray<FVector2D, TInlineAllocator<4>> Points;
+		for (const TPair<int32, FVector2D>& Pair : ActiveTouchPositions)
+		{
+			Points.Add(Pair.Value);
+			if (Points.Num() >= 2)
+			{
+				break;
+			}
+		}
+		return FVector2D::Distance(Points[0], Points[1]);
+	};
+
+	if (Type == ETouchType::Began)
+	{
+		const bool bOverUi = bTouchUiCaptured
+			|| (Cast<AWanzerARHUD>(GetHUD()) && Cast<AWanzerARHUD>(GetHUD())->IsScreenPositionOverInteractiveUi(TouchLocation));
+		if (bOverUi)
+		{
+			bSceneTouchActive = false;
+			PrimarySceneFingerIndex = INDEX_NONE;
+			return;
+		}
+
+		ActiveTouchPositions.Add(FingerIndex, TouchLocation);
+
+		if (ActiveTouchPositions.Num() >= 2)
+		{
+			bSceneTouchActive = false;
+			bSceneTouchDragged = true;
+			PrimarySceneFingerIndex = INDEX_NONE;
+			LastPinchDistance = ComputeTwoFingerPinchDist();
+			return;
+		}
+
+		PrimarySceneFingerIndex = FingerIndex;
+		LastPointerScreenPos = TouchLocation;
+		bHasPointerScreenPos = true;
+		bSceneTouchActive = true;
+		bSceneTouchDragged = false;
+		bSceneLongPressFired = false;
+		SceneTouchStartPos = TouchLocation;
+		SceneTouchStartTimeSec = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+		return;
+	}
+
+	if (Type == ETouchType::Moved)
+	{
+		FVector2D* TrackedPos = ActiveTouchPositions.Find(FingerIndex);
+		if (!TrackedPos)
+		{
+			return;
+		}
+		const FVector2D PrevFingerPos = *TrackedPos;
+		*TrackedPos = TouchLocation;
+
+		if (ActiveTouchPositions.Num() >= 2 && IsObserverLookMode())
+		{
+			const float PinchDistance = ComputeTwoFingerPinchDist();
+			if (LastPinchDistance > KINDA_SMALL_NUMBER)
+			{
+				const float DpiScale = GetTouchViewportScale();
+				const float PinchDelta = ((PinchDistance - LastPinchDistance) / DpiScale) * WanzerTouch::PinchPixelsToWheelScale;
+				if (AWanzerObserverCameraActor* ObserverCam = FindActiveObserverCamera())
+				{
+					ObserverCam->AddZoomOrSpeedInput(PinchDelta);
+				}
+			}
+			LastPinchDistance = PinchDistance;
+			bSceneTouchDragged = true;
+			return;
+		}
+
+		if (!bSceneTouchActive || FingerIndex != PrimarySceneFingerIndex)
+		{
+			return;
+		}
+
+		LastPointerScreenPos = TouchLocation;
+		bHasPointerScreenPos = true;
+
+		const float DpiScale = GetTouchViewportScale();
+		const FVector2D Delta = TouchLocation - SceneTouchStartPos;
+		if (Delta.Size() > (WanzerTouch::TapSlopDp * DpiScale))
+		{
+			bSceneTouchDragged = true;
+		}
+
+		if (bSceneTouchDragged && IsObserverLookMode())
+		{
+			if (AWanzerObserverCameraActor* ObserverCam = FindActiveObserverCamera())
+			{
+				const FVector2D LookDelta = ((TouchLocation - PrevFingerPos) / DpiScale) * WanzerTouch::LookPixelsToInputScale;
+				ObserverCam->AddLookInput(LookDelta);
+			}
+		}
+		return;
+	}
+
+	if (Type == ETouchType::Ended)
+	{
+		ActiveTouchPositions.Remove(FingerIndex);
+		LastPinchDistance = 0.0f;
+
+		if (bSceneTouchActive && FingerIndex == PrimarySceneFingerIndex)
+		{
+			LastPointerScreenPos = TouchLocation;
+			bHasPointerScreenPos = true;
+
+			if (!bSceneLongPressFired)
+			{
+				const float NowSec = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+				const bool bLongPress = (NowSec - SceneTouchStartTimeSec) >= WanzerTouch::LongPressSec;
+				FinishSceneGesture(bLongPress);
+			}
+
+			bSceneTouchActive = false;
+			bSceneTouchDragged = false;
+			bSceneLongPressFired = false;
+			PrimarySceneFingerIndex = INDEX_NONE;
+		}
+	}
+}
+
+bool AWanzerARPlayerController::InputTouch(const FTouchId TouchId, ETouchType::Type Type, const FVector2D& TouchLocation, float Force, uint64 Timestamp)
+{
+	if (ShouldUseTouchControls())
+	{
+		HandleTouchPointer(Type, TouchLocation, static_cast<int32>(TouchId.GetIndex()));
+	}
+	return Super::InputTouch(TouchId, Type, TouchLocation, Force, Timestamp);
+}
+
+bool AWanzerARPlayerController::InputKey(const FInputKeyEventArgs& Params)
+{
+	if (ShouldUseTouchControls() && Params.Key == EKeys::LeftMouseButton)
+	{
+		float MouseX = 0.0f;
+		float MouseY = 0.0f;
+		if (GetMousePosition(MouseX, MouseY))
+		{
+			const FVector2D MousePos(MouseX, MouseY);
+			if (Params.Event == IE_Pressed)
+			{
+				bSimulatedTouchDown = true;
+				HandleTouchPointer(ETouchType::Began, MousePos, 0);
+				return true;
+			}
+			if (Params.Event == IE_Released)
+			{
+				bSimulatedTouchDown = false;
+				HandleTouchPointer(ETouchType::Ended, MousePos, 0);
+				return true;
+			}
+		}
+		else if (Params.Event == IE_Released && bSimulatedTouchDown)
+		{
+			bSimulatedTouchDown = false;
+			HandleTouchPointer(ETouchType::Ended, LastPointerScreenPos, 0);
+			return true;
+		}
+	}
+
+	return Super::InputKey(Params);
 }

@@ -9,6 +9,7 @@ bool UWanzerInputConfigDataAsset::IsComplete() const
 		&& CombatMappingContext != nullptr
 		&& ARDebugMappingContext != nullptr
 		&& ObserverCameraMappingContext != nullptr
+		&& TouchMappingContext != nullptr
 		&& IA_Navigate != nullptr
 		&& IA_FaceLockNavigate != nullptr
 		&& IA_Dash != nullptr

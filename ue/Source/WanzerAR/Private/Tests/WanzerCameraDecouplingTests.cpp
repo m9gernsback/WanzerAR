@@ -26,7 +26,7 @@ bool FWanzerCameraDecouplingTest::RunTest(const FString& Parameters)
 	if (UWanzerInputConfigDataAsset* InputCfg = LoadObject<UWanzerInputConfigDataAsset>(
 		nullptr, TEXT("/Game/Wanzer/Input/DA_Wanzer_InputConfig.DA_Wanzer_InputConfig")))
 	{
-		TestTrue(TEXT("DA_Wanzer_InputConfig is complete with all 5 IMCs & observer/policy actions"), InputCfg->IsComplete());
+		TestTrue(TEXT("DA_Wanzer_InputConfig is complete with all 6 IMCs & observer/policy actions"), InputCfg->IsComplete());
 		TestNotNull(TEXT("ObserverCameraMappingContext assigned"), InputCfg->ObserverCameraMappingContext.Get());
 		TestEqual(TEXT("ObserverCameraMappingContext outranks ARDebug (20 > 10)"),
 			InputCfg->ObserverCameraMappingPriority, 20);

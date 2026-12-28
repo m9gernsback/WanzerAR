@@ -6,6 +6,10 @@
 #include "Animation/AnimMontage.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "AR/WanzerInputConfigDataAsset.h"
+#include "AR/WanzerARPlayerController.h"
+#include "InputMappingContext.h"
+#include "EnhancedActionKeyMapping.h"
+#include "InputCoreTypes.h"
 #include "Mech/WanzerAnimInstance.h"
 #include "Mech/WanzerAnimSetDataAsset.h"
 #include "Mech/WanzerCharacter.h"
@@ -300,8 +304,90 @@ bool FWanzerM2EnhancedInputConfigTest::RunTest(const FString& Parameters)
 	TestNotNull(TEXT("DA_Wanzer_InputConfig loaded"), InputConfig);
 	if (InputConfig)
 	{
-		TestTrue(TEXT("DA_Wanzer_InputConfig has all 3 IMCs and all 20 InputActions"), InputConfig->IsComplete());
+		TestTrue(TEXT("DA_Wanzer_InputConfig has all IMCs and InputActions"), InputConfig->IsComplete());
+		TestNotNull(TEXT("TouchMappingContext assigned"), InputConfig->TouchMappingContext.Get());
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWanzerTouchInputConfigTest,
+	"WanzerAR.M4.TouchInputConfig",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWanzerTouchInputConfigTest::RunTest(const FString& Parameters)
+{
+	UWanzerInputConfigDataAsset* InputConfig = LoadObject<UWanzerInputConfigDataAsset>(
+		nullptr, TEXT("/Game/Wanzer/Input/DA_Wanzer_InputConfig.DA_Wanzer_InputConfig"));
+	TestNotNull(TEXT("DA_Wanzer_InputConfig loaded"), InputConfig);
+	if (!InputConfig)
+	{
+		return false;
+	}
+
+	TestNotNull(TEXT("IMC_Wanzer_Touch assigned"), InputConfig->TouchMappingContext.Get());
+	TestEqual(TEXT("Touch mapping priority sits between Core and Locomotion"), InputConfig->TouchMappingPriority, 1);
+
+	if (InputConfig->TouchMappingContext)
+	{
+		bool bTouch1BoundToNavigate = false;
+		for (const FEnhancedActionKeyMapping& Mapping : InputConfig->TouchMappingContext->GetMappings())
+		{
+			if (Mapping.Action == InputConfig->IA_Navigate && Mapping.Key == EKeys::TouchKeys[0])
+			{
+				bTouch1BoundToNavigate = true;
+			}
+		}
+		TestFalse(TEXT("Touch1 is not bound directly to IA_Navigate; gestures resolve tap vs long-press"), bTouch1BoundToNavigate);
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FWanzerTouchInputRuntimeTest,
+	"WanzerAR.M4.TouchInputRuntime",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWanzerTouchInputRuntimeTest::RunTest(const FString& Parameters)
+{
+	FTestWorldWrapper WorldWrapper;
+	if (!WorldWrapper.CreateTestWorld(EWorldType::Game) || !WorldWrapper.BeginPlayInTestWorld())
+	{
+		return false;
+	}
+	UWorld* TestWorld = WorldWrapper.GetTestWorld();
+	TestNotNull(TEXT("Created transient game world"), TestWorld);
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AWanzerCharacter* Wanzer = TestWorld->SpawnActor<AWanzerCharacter>(FVector(0.0, 0.0, 12.0), FRotator::ZeroRotator, SpawnParams);
+	AWanzerARPlayerController* PC = TestWorld->SpawnActor<AWanzerARPlayerController>(FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
+	TestNotNull(TEXT("Spawned AWanzerCharacter"), Wanzer);
+	TestNotNull(TEXT("Spawned AWanzerARPlayerController"), PC);
+	if (!Wanzer || !PC)
+	{
+		WorldWrapper.DestroyTestWorld(false);
+		return false;
+	}
+
+	// 1) Dedicated touch micro-step triggers evade even when IA_Dash chord is NOT held
+	PC->TriggerTouchMicroStep(false);
+	TestTrue(TEXT("Touch micro-step Left triggered directly without holding Dash"), Wanzer->IsEvadeStepActive());
+
+	// 2) UI-captured touch does not overwrite LastPointerScreenPos
+	PC->HandleTouchPointer(ETouchType::Began, FVector2D(320.0f, 240.0f), 0);
+	PC->HandleTouchPointer(ETouchType::Ended, FVector2D(320.0f, 240.0f), 0);
+	TestTrue(TEXT("Scene touch recorded LastPointerScreenPos"), PC->HasPointerScreenPos());
+	TestEqual(TEXT("LastPointerScreenPos matches scene tap"), PC->GetLastPointerScreenPos(), FVector2D(320.0f, 240.0f));
+
+	PC->SetTouchUiCaptured(true);
+	PC->HandleTouchPointer(ETouchType::Began, FVector2D(10.0f, 700.0f), 0);
+	PC->HandleTouchPointer(ETouchType::Ended, FVector2D(10.0f, 700.0f), 0);
+	PC->SetTouchUiCaptured(false);
+	TestEqual(TEXT("UI-captured touch did not overwrite LastPointerScreenPos"), PC->GetLastPointerScreenPos(), FVector2D(320.0f, 240.0f));
+
+	WorldWrapper.DestroyTestWorld(false);
 	return true;
 }
 

@@ -64,6 +64,7 @@
 - [ ] **iOS Mobile Deferred 专项优化**：Metal PSO 预缓存、贴图流送与 LOD 裁剪，实机达成稳定 60 FPS 与可控发热/内存占用
 - [ ] **局域网 mDNS 自动发现**：iPhone 真机自动发现并连接局域网内 Windows/macOS 上的 Python Brain Server（亦支持切换云端 API）
 - [ ] **macOS 适配**：验证 Apple Silicon Metal 渲染、`AvfMedia`（含 iPhone Continuity Camera）与 `NNERuntimeCoreML` 深度推理
+- [ ] **iOS 触屏操作层**：场景手势 + 屏幕按钮对齐桌面全套快捷键，详见 [`docs/IOS_TOUCH_INPUT.md`](IOS_TOUCH_INPUT.md)
 
 **DoD**：iPhone 真机在桌面/客厅稳定 60 FPS 运行，真实家具与人手精准遮挡 Zenith，语音指挥完成绕障、攀爬矮箱/沙发边缘与攻击交互；macOS 原生包可正常构建运行。
 

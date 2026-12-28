@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
 #include "InputActionValue.h"
+#include "InputCoreTypes.h"
 #include "Core/WanzerScaleConfig.h"
 #include "AR/WanzerObserverCameraActor.h"
 #include "WanzerARPlayerController.generated.h"
@@ -12,6 +13,10 @@ class AWanzerSceneMeshActor;
 class AWanzerARCameraRig;
 class AWanzerPolicyCameraRig;
 class UWanzerInputConfigDataAsset;
+class UInputAction;
+class UEnhancedInputLocalPlayerSubsystem;
+struct FInputKeyEventArgs;
+struct FTouchId;
 
 /**
  * M1+M2 Desktop / Cross-Platform AR & Embodied Brain Controller.
@@ -32,6 +37,8 @@ public:
 	virtual void BeginPlay() override;
 	virtual void PlayerTick(float DeltaTime) override;
 	virtual void SetupInputComponent() override;
+	virtual bool InputTouch(const FTouchId TouchId, ETouchType::Type Type, const FVector2D& TouchLocation, float Force, uint64 Timestamp) override;
+	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
 
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Input")
 	void CommandMoveToCursor(bool bKeepFacingOrigin = false);
@@ -95,6 +102,25 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WanzerAR|Input")
 	void SetARDebugInputEnabled(bool bEnabled);
 
+	/** True on iOS, or when wanzer.ForceTouchControls is enabled for desktop PIE preview. */
+	UFUNCTION(BlueprintPure, Category = "WanzerAR|Input")
+	bool ShouldUseTouchControls() const;
+
+	void InjectTouchDigital(UInputAction* Action);
+	void InjectTouchAxis1D(UInputAction* Action, float Value);
+	void TriggerTouchMicroStep(bool bRight);
+	void StartTouchHold(UInputAction* Action);
+	void StartTouchAxis1DHold(UInputAction* Action, float Value);
+	void StartTouchAxis2DHold(UInputAction* Action, const FVector2D& Value);
+	void StopTouchHold(UInputAction* Action);
+	void SetTouchUiCaptured(bool bCaptured);
+	bool IsTouchUiCaptured() const { return bTouchUiCaptured; }
+	void HandleTouchPointer(ETouchType::Type Type, const FVector2D& TouchLocation, int32 FingerIndex);
+	bool GetPointerHitResult(FHitResult& OutHit) const;
+	bool DeprojectPointerToWorld(FVector& OutOrigin, FVector& OutDir) const;
+	bool HasPointerScreenPos() const { return bHasPointerScreenPos; }
+	FVector2D GetLastPointerScreenPos() const { return LastPointerScreenPos; }
+
 	/** Data-driven Enhanced Input asset (assign directly on Blueprint subclass or auto-resolved from DefaultInputConfigAsset). */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input")
 	TObjectPtr<UWanzerInputConfigDataAsset> InputConfig;
@@ -119,6 +145,11 @@ protected:
 	void RegisterInputMappingContexts();
 	void UpdateObserverInputMappingContext(EWanzerObserverCameraMode ActiveMode);
 	void EnsureDecoupledCamerasInitialized();
+	void EnsureTouchControls();
+	void FinishSceneGesture(bool bLongPress);
+	bool IsObserverLookMode() const;
+	float GetTouchViewportScale() const;
+	UEnhancedInputLocalPlayerSubsystem* GetEnhancedInputSubsystem() const;
 
 	AWanzerCharacter* FindActiveWanzer() const;
 	AWanzerSceneMeshActor* FindActiveSceneMesh() const;
@@ -181,4 +212,19 @@ protected:
 	int32 CoverCycleStep = 0;
 	int32 HitstunCycleStep = 0;
 	int32 LastMicroStepAxisSign = 0;
+
+	bool bTouchControlsMounted = false;
+	bool bTouchOverlayBuilt = false;
+	bool bTouchUiCaptured = false;
+	bool bSceneTouchActive = false;
+	bool bSceneTouchDragged = false;
+	bool bSceneLongPressFired = false;
+	bool bHasPointerScreenPos = false;
+	bool bSimulatedTouchDown = false;
+	int32 PrimarySceneFingerIndex = INDEX_NONE;
+	float SceneTouchStartTimeSec = 0.0f;
+	float LastPinchDistance = 0.0f;
+	FVector2D SceneTouchStartPos = FVector2D::ZeroVector;
+	FVector2D LastPointerScreenPos = FVector2D::ZeroVector;
+	TMap<int32, FVector2D> ActiveTouchPositions;
 };

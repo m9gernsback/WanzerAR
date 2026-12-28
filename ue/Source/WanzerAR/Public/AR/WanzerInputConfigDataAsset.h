@@ -53,6 +53,16 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
 	int32 ObserverCameraMappingPriority = 20;
 
+	/**
+	 * iOS / touch-device context. Intentionally contains no Touch1->Navigate mapping:
+	 * tap vs long-press share one finger and must be resolved by gesture timing.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
+	TObjectPtr<UInputMappingContext> TouchMappingContext;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Contexts")
+	int32 TouchMappingPriority = 1;
+
 	// --- Core Actions ---
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "WanzerAR|Input|Core")
 	TObjectPtr<UInputAction> IA_Navigate;

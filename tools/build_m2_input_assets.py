@@ -1,8 +1,11 @@
 """Generate UE 5.9 Enhanced Input assets for WanzerAR (zero copyrighted assets, safe to commit):
-  - /Game/Wanzer/Input/Actions/IA_*          (20 UInputAction assets)
-  - /Game/Wanzer/Input/IMC_Wanzer_Core       (Priority 0: navigation, dash, scale, brain)
+  - /Game/Wanzer/Input/Actions/IA_*          (40 UInputAction assets)
+  - /Game/Wanzer/Input/IMC_Wanzer_Core       (Priority 0: navigation, dash, scale, brain, observer toggle)
   - /Game/Wanzer/Input/IMC_Wanzer_LocomotionActions (Priority 5: sit, pickup, 1D step, chorded Shift+turn)
-  - /Game/Wanzer/Input/IMC_Wanzer_ARDebug    (Priority 10: video/webcam/occlusion/HUD/mesh/demo cmds)
+  - /Game/Wanzer/Input/IMC_Wanzer_Combat     (Priority 6: fire, weapon, melee, shield, cover, aim, damage)
+  - /Game/Wanzer/Input/IMC_Wanzer_ARDebug    (Priority 10: video/webcam/occlusion/HUD/mesh/demo/policy cmds)
+  - /Game/Wanzer/Input/IMC_Wanzer_ObserverCamera (Priority 20: FreeFly/Orbit move/elevate/look/zoom)
+  - /Game/Wanzer/Input/IMC_Wanzer_Touch      (Priority 1: iOS touch context; gestures own tap/long-press)
   - /Game/Wanzer/Input/DA_Wanzer_InputConfig (UWanzerInputConfigDataAsset)
 
 Run inside Unreal Editor Python after WanzerAR C++ module is built.
@@ -255,6 +258,13 @@ def main() -> None:
     imc_observer.modify()
     unreal.EditorAssetLibrary.save_asset(f"{ROOT_DIR}/IMC_Wanzer_ObserverCamera", only_if_is_dirty=False)
 
+    # 4c) IMC_Wanzer_Touch (Priority 1)
+    # Keep this context empty of Touch1/Touch2 action maps. Scene tap vs long-press
+    # share one finger, so AWanzerARPlayerController resolves gestures after release/timeout.
+    imc_touch = get_or_create_imc("IMC_Wanzer_Touch")
+    imc_touch.modify()
+    unreal.EditorAssetLibrary.save_asset(f"{ROOT_DIR}/IMC_Wanzer_Touch", only_if_is_dirty=False)
+
     # 5) DA_Wanzer_InputConfig (UWanzerInputConfigDataAsset)
     da_path = f"{ROOT_DIR}/DA_Wanzer_InputConfig"
     if unreal.EditorAssetLibrary.does_asset_exist(da_path):
@@ -278,6 +288,8 @@ def main() -> None:
     da.set_editor_property("ar_debug_mapping_priority", 10)
     da.set_editor_property("observer_camera_mapping_context", imc_observer)
     da.set_editor_property("observer_camera_mapping_priority", 20)
+    da.set_editor_property("touch_mapping_context", imc_touch)
+    da.set_editor_property("touch_mapping_priority", 1)
 
     prop_map = {
         "ia_navigate":            "IA_Navigate",
@@ -327,7 +339,7 @@ def main() -> None:
     da.modify()
     unreal.EditorAssetLibrary.save_asset(da_path, only_if_is_dirty=False)
     assert da.is_complete(), "DA_Wanzer_InputConfig is missing an IMC or InputAction!"
-    unreal.log("[M2/G3] Built Enhanced Input assets (40 IA_*, 5 IMC_*, DA_Wanzer_InputConfig) cleanly.")
+    unreal.log("[M2/G3] Built Enhanced Input assets (40 IA_*, 6 IMC_*, DA_Wanzer_InputConfig) cleanly.")
 
 
 if __name__ == "__main__":

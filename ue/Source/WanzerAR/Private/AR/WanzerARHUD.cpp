@@ -1,4 +1,6 @@
 #include "AR/WanzerARHUD.h"
+#include "AR/WanzerARPlayerController.h"
+#include "AR/WanzerTouchOverlay.h"
 #include "AR/WanzerSceneMeshActor.h"
 #include "AR/WanzerDesktopARProvider.h"
 #include "AR/WanzerARCameraRig.h"
@@ -21,20 +23,36 @@
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Layout/WidgetPath.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SSafeZone.h"
 #include "Widgets/SOverlay.h"
+#include "Widgets/SViewport.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/SBoxPanel.h"
+#include "Layout/Geometry.h"
 
 void AWanzerARHUD::BeginPlay()
 {
 	Super::BeginPlay();
+
+	if (const AWanzerARPlayerController* WanzerPC = Cast<AWanzerARPlayerController>(GetOwningPlayerController()))
+	{
+		if (WanzerPC->ShouldUseTouchControls())
+		{
+			bShowDebugOverlay = false;
+			SetTouchControlsVisible(true);
+		}
+	}
 }
 
 void AWanzerARHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	DestroyCommandInputWidget();
+	DestroyTouchOverlayWidget();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -53,29 +71,84 @@ void AWanzerARHUD::BuildCommandInputWidget()
 	}
 
 	TWeakObjectPtr<AWanzerARHUD> WeakThis(this);
+	// Sit above the touch overlay and fit within narrow portrait screens.
+	const float CommandBarBottomPad = bTouchControlsVisible ? 116.0f : 28.0f;
+	float CommandBarWidth = 680.0f;
+	if (TSharedPtr<SViewport> ViewportWidget = GEngine->GameViewport->GetGameViewportWidget())
+	{
+		const float LocalW = ViewportWidget->GetCachedGeometry().GetLocalSize().X;
+		if (LocalW > 64.0f)
+		{
+			CommandBarWidth = FMath::Min(680.0f, FMath::Max(280.0f, LocalW - 32.0f));
+		}
+	}
+
 	CommandBarRootWidget =
-		SNew(SOverlay)
-		+ SOverlay::Slot()
-		.HAlign(HAlign_Center)
-		.VAlign(VAlign_Bottom)
-		.Padding(FMargin(24.0f, 0.0f, 24.0f, 28.0f))
+		SNew(SSafeZone)
+		.IsTitleSafe(false)
 		[
-			SNew(SBox)
-			.WidthOverride(680.0f)
+			SNew(SOverlay)
+			+ SOverlay::Slot()
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Bottom)
+			.Padding(FMargin(16.0f, 0.0f, 16.0f, CommandBarBottomPad))
 			[
-				SNew(SBorder)
-				.Padding(FMargin(12.0f, 8.0f))
-				.BorderBackgroundColor(FLinearColor(0.04f, 0.06f, 0.10f, 0.92f))
+				SNew(SBox)
+				.WidthOverride(CommandBarWidth)
 				[
-					SAssignNew(CommandTextBox, SEditableTextBox)
-					.HintText(FText::FromString(TEXT("输入自然语言指令 (如: 绕过杯子走到右侧，然后开肩炮) — Enter 发送 / Esc 关闭")))
-					.OnTextCommitted_Lambda([WeakThis](const FText& Text, ETextCommit::Type CommitType)
-					{
-						if (AWanzerARHUD* Self = WeakThis.Get())
-						{
-							Self->HandleCommandTextCommitted(Text, CommitType);
-						}
-					})
+					SAssignNew(CommandBarPanelWidget, SBorder)
+					.Visibility(EVisibility::Visible)
+					.Padding(FMargin(12.0f, 8.0f))
+					.BorderBackgroundColor(FLinearColor(0.04f, 0.06f, 0.10f, 0.92f))
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.FillWidth(1.0f)
+						.VAlign(VAlign_Center)
+						[
+							SAssignNew(CommandTextBox, SEditableTextBox)
+							.HintText(FText::FromString(TEXT("输入自然语言指令 (如: 绕过杯子走到右侧，然后开肩炮) — Enter 发送 / Esc 关闭")))
+							.OnTextCommitted_Lambda([WeakThis](const FText& Text, ETextCommit::Type CommitType)
+							{
+								if (AWanzerARHUD* Self = WeakThis.Get())
+								{
+									Self->HandleCommandTextCommitted(Text, CommitType);
+								}
+							})
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.Padding(8.0f, 0.0f, 0.0f, 0.0f)
+						.VAlign(VAlign_Center)
+						[
+							SNew(SButton)
+							.Text(FText::FromString(TEXT("发送")))
+							.OnClicked_Lambda([WeakThis]()
+							{
+								if (AWanzerARHUD* Self = WeakThis.Get())
+								{
+									Self->SubmitCommandInput();
+								}
+								return FReply::Handled();
+							})
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.Padding(6.0f, 0.0f, 0.0f, 0.0f)
+						.VAlign(VAlign_Center)
+						[
+							SNew(SButton)
+							.Text(FText::FromString(TEXT("关闭")))
+							.OnClicked_Lambda([WeakThis]()
+							{
+								if (AWanzerARHUD* Self = WeakThis.Get())
+								{
+									Self->CloseCommandInput();
+								}
+								return FReply::Handled();
+							})
+						]
+					]
 				]
 			]
 		];
@@ -90,6 +163,7 @@ void AWanzerARHUD::DestroyCommandInputWidget()
 		GEngine->GameViewport->RemoveViewportWidgetContent(CommandBarRootWidget.ToSharedRef());
 	}
 	CommandBarRootWidget.Reset();
+	CommandBarPanelWidget.Reset();
 	CommandTextBox.Reset();
 	bCommandInputOpen = false;
 }
@@ -109,6 +183,10 @@ void AWanzerARHUD::ToggleCommandInputBar()
 		return;
 	}
 
+	if (TouchOverlayWidget.IsValid())
+	{
+		TouchOverlayWidget->CloseDrawer();
+	}
 	BuildCommandInputWidget();
 	if (CommandTextBox.IsValid())
 	{
@@ -122,21 +200,183 @@ void AWanzerARHUD::HandleCommandTextCommitted(const FText& InText, ETextCommit::
 {
 	if (CommitMethod == ETextCommit::OnEnter)
 	{
-		const FString CmdText = InText.ToString().TrimStartAndEnd();
-		if (!CmdText.IsEmpty() && GetWorld() && GetWorld()->GetGameInstance())
-		{
-			if (UWanzerBrainClientSubsystem* Brain = GetWorld()->GetGameInstance()->GetSubsystem<UWanzerBrainClientSubsystem>())
-			{
-				Brain->SendUserCommand(CmdText);
-				SetStatusToast(FString::Printf(TEXT("已发送给 Brain: %s"), *CmdText), 3.5f);
-			}
-		}
-		DestroyCommandInputWidget();
+		SubmitCommandInput();
 	}
 	else if (CommitMethod == ETextCommit::OnCleared)
 	{
-		DestroyCommandInputWidget();
+		CloseCommandInput();
 	}
+}
+
+void AWanzerARHUD::SubmitCommandInput()
+{
+	const FString CmdText = CommandTextBox.IsValid()
+		? CommandTextBox->GetText().ToString().TrimStartAndEnd()
+		: FString();
+	if (!CmdText.IsEmpty() && GetWorld() && GetWorld()->GetGameInstance())
+	{
+		if (UWanzerBrainClientSubsystem* Brain = GetWorld()->GetGameInstance()->GetSubsystem<UWanzerBrainClientSubsystem>())
+		{
+			Brain->SendUserCommand(CmdText);
+			SetStatusToast(FString::Printf(TEXT("已发送给 Brain: %s"), *CmdText), 3.5f);
+		}
+	}
+	DestroyCommandInputWidget();
+	if (APlayerController* PC = GetOwningPlayerController())
+	{
+		FInputModeGameAndUI Mode;
+		Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+		Mode.SetHideCursorDuringCapture(false);
+		PC->SetInputMode(Mode);
+	}
+}
+
+void AWanzerARHUD::CloseCommandInput()
+{
+	DestroyCommandInputWidget();
+	if (APlayerController* PC = GetOwningPlayerController())
+	{
+		FInputModeGameAndUI Mode;
+		Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+		Mode.SetHideCursorDuringCapture(false);
+		PC->SetInputMode(Mode);
+	}
+}
+
+void AWanzerARHUD::SetTouchControlsVisible(bool bVisible)
+{
+	bTouchControlsVisible = bVisible;
+	if (bVisible)
+	{
+		BuildTouchOverlayWidget();
+	}
+	else
+	{
+		DestroyTouchOverlayWidget();
+	}
+}
+
+void AWanzerARHUD::RefreshTouchOverlay()
+{
+	if (TouchOverlayWidget.IsValid())
+	{
+		TouchOverlayWidget->RefreshObserverButtons();
+	}
+}
+
+void AWanzerARHUD::RebuildTouchOverlay()
+{
+	if (!bTouchControlsVisible)
+	{
+		return;
+	}
+	DestroyTouchOverlayWidget();
+	BuildTouchOverlayWidget();
+}
+
+void AWanzerARHUD::BuildTouchOverlayWidget()
+{
+	if (TouchOverlayWidget.IsValid() || !GEngine || !GEngine->GameViewport)
+	{
+		return;
+	}
+
+	AWanzerARPlayerController* WanzerPC = Cast<AWanzerARPlayerController>(GetOwningPlayerController());
+	TouchOverlayWidget = SNew(SWanzerTouchOverlay).OwnerController(WanzerPC);
+	GEngine->GameViewport->AddViewportWidgetContent(TouchOverlayWidget.ToSharedRef(), 40);
+}
+
+void AWanzerARHUD::DestroyTouchOverlayWidget()
+{
+	if (TouchOverlayWidget.IsValid())
+	{
+		TouchOverlayWidget->ReleaseAllHolds();
+		if (GEngine && GEngine->GameViewport)
+		{
+			GEngine->GameViewport->RemoveViewportWidgetContent(TouchOverlayWidget.ToSharedRef());
+		}
+	}
+	TouchOverlayWidget.Reset();
+}
+
+bool AWanzerARHUD::ViewportPixelToSlateAbsolute(const FVector2D& ScreenPos, FVector2D& OutAbsolutePos) const
+{
+	if (!GEngine || !GEngine->GameViewport)
+	{
+		return false;
+	}
+
+	TSharedPtr<SViewport> ViewportWidget = GEngine->GameViewport->GetGameViewportWidget();
+	if (!ViewportWidget.IsValid())
+	{
+		return false;
+	}
+
+	FVector2D ViewportSize = FVector2D::ZeroVector;
+	GEngine->GameViewport->GetViewportSize(ViewportSize);
+	const FGeometry& ViewportGeom = ViewportWidget->GetCachedGeometry();
+	const FVector2D LocalSize = ViewportGeom.GetLocalSize();
+
+	FVector2D LocalPos = ScreenPos;
+	if (ViewportSize.X > KINDA_SMALL_NUMBER && ViewportSize.Y > KINDA_SMALL_NUMBER
+		&& LocalSize.X > KINDA_SMALL_NUMBER && LocalSize.Y > KINDA_SMALL_NUMBER)
+	{
+		LocalPos.X = ScreenPos.X * (LocalSize.X / ViewportSize.X);
+		LocalPos.Y = ScreenPos.Y * (LocalSize.Y / ViewportSize.Y);
+	}
+	OutAbsolutePos = ViewportGeom.LocalToAbsolute(LocalPos);
+	return true;
+}
+
+bool AWanzerARHUD::IsWidgetUnderScreenPosition(const TSharedPtr<SWidget>& Widget, const FVector2D& ScreenPos) const
+{
+	if (!Widget.IsValid())
+	{
+		return false;
+	}
+
+	FVector2D AbsolutePos = FVector2D::ZeroVector;
+	if (!ViewportPixelToSlateAbsolute(ScreenPos, AbsolutePos))
+	{
+		return false;
+	}
+	return Widget->GetCachedGeometry().IsUnderLocation(AbsolutePos);
+}
+
+bool AWanzerARHUD::IsScreenPositionOverInteractiveUi(const FVector2D& ScreenPos) const
+{
+	FVector2D AbsolutePos = FVector2D::ZeroVector;
+	if (!ViewportPixelToSlateAbsolute(ScreenPos, AbsolutePos))
+	{
+		return false;
+	}
+
+	if (CommandBarPanelWidget.IsValid() && CommandBarPanelWidget->GetCachedGeometry().IsUnderLocation(AbsolutePos))
+	{
+		return true;
+	}
+
+	if (TouchOverlayWidget.IsValid() && TouchOverlayWidget->IsAbsolutePositionOverOverlay(AbsolutePos))
+	{
+		return true;
+	}
+
+	if (!TouchOverlayWidget.IsValid() || !FSlateApplication::IsInitialized())
+	{
+		return false;
+	}
+
+	FSlateApplication& SlateApp = FSlateApplication::Get();
+	const FWidgetPath WidgetPath = SlateApp.LocateWindowUnderMouse(AbsolutePos, SlateApp.GetInteractiveTopLevelWindows());
+	for (int32 Index = 0; Index < WidgetPath.Widgets.Num(); ++Index)
+	{
+		const FString WidgetType = WidgetPath.Widgets[Index].Widget->GetTypeAsString();
+		if (WidgetType.Contains(TEXT("SButton")) || WidgetType.Contains(TEXT("SEditableTextBox")))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 void AWanzerARHUD::DrawHUD()
@@ -169,9 +409,10 @@ void AWanzerARHUD::DrawHUD()
 	UWanzerSkillController* SkillCtrl = Wanzer ? Wanzer->SkillController.Get() : nullptr;
 
 	// Top-left telemetry card
+	const bool bTouchHud = bTouchControlsVisible;
 	const float PanelX = 16.0f;
 	const float PanelY = 16.0f;
-	const float PanelW = 650.0f;
+	const float PanelW = bTouchHud ? FMath::Min(650.0f, Canvas->SizeX - 32.0f) : 650.0f;
 	const float PanelH = 352.0f;
 	DrawRect(FLinearColor(0.03f, 0.04f, 0.06f, 0.78f), PanelX, PanelY, PanelW, PanelH);
 
@@ -368,25 +609,38 @@ void AWanzerARHUD::DrawHUD()
 	}
 	CursorY += LineH + 3.0f;
 
-	DrawText(
-		TEXT("LMB: Nav | RMB: Face-Lock | Shift: Dash | 1/2/3: Scale | X: Sit | P: Pickup | Q/E: Turn | Shift+Q/E: Evade"),
-		FLinearColor(0.70f, 0.76f, 0.84f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
-	CursorY += LineH - 2.0f;
-	DrawText(
-		TEXT("F: Fire | R: Weapon | Space/H: Melee | G: Shield (Hold) | K: Cover L/R | Z: Live Cursor Aim"),
-		FLinearColor(0.95f, 0.82f, 0.56f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
-	CursorY += LineH - 2.0f;
-	DrawText(
-		TEXT("J: Hitstun/Tackle | U: EMP Stun | I: Part Break/Destroy | N: Repair | Dash into Obstacle -> Wall Slam"),
-		FLinearColor(0.98f, 0.66f, 0.52f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
-	CursorY += LineH - 2.0f;
-	DrawText(
-		TEXT("B: Connect Brain | T: Command Input | F1/F2: Demo Cmds | V/W: Video/Cam | O/D/M/C: AR"),
-		FLinearColor(0.70f, 0.76f, 0.84f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
-	CursorY += LineH - 2.0f;
-	DrawText(
-		TEXT("Tab: Observer Cam (Fixed/FreeFly/Orbit/Head) | F3: Policy PIP | F5: Rand exo_ar | F6: head_ego Mask"),
-		FLinearColor(0.58f, 0.90f, 0.98f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
+	if (bTouchHud)
+	{
+		DrawText(
+			TEXT("点按导航 | 长按锁朝向 | 底部按钮对齐桌面快捷键 | 左/右喷步可直接点击"),
+			FLinearColor(0.70f, 0.76f, 0.84f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
+		CursorY += LineH - 2.0f;
+		DrawText(
+			TEXT("FreeFly/Orbit: 单指拖动转向，双指捏合缩放；指令框可用发送/关闭"),
+			FLinearColor(0.58f, 0.90f, 0.98f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
+	}
+	else
+	{
+		DrawText(
+			TEXT("LMB: Nav | RMB: Face-Lock | Shift: Dash | 1/2/3: Scale | X: Sit | P: Pickup | Q/E: Turn | Shift+Q/E: Evade"),
+			FLinearColor(0.70f, 0.76f, 0.84f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
+		CursorY += LineH - 2.0f;
+		DrawText(
+			TEXT("F: Fire | R: Weapon | Space/H: Melee | G: Shield (Hold) | K: Cover L/R | Z: Live Cursor Aim"),
+			FLinearColor(0.95f, 0.82f, 0.56f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
+		CursorY += LineH - 2.0f;
+		DrawText(
+			TEXT("J: Hitstun/Tackle | U: EMP Stun | I: Part Break/Destroy | N: Repair | Dash into Obstacle -> Wall Slam"),
+			FLinearColor(0.98f, 0.66f, 0.52f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
+		CursorY += LineH - 2.0f;
+		DrawText(
+			TEXT("B: Connect Brain | T: Command Input | F1/F2: Demo Cmds | V/W: Video/Cam | O/D/M/C: AR"),
+			FLinearColor(0.70f, 0.76f, 0.84f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
+		CursorY += LineH - 2.0f;
+		DrawText(
+			TEXT("Tab: Observer Cam (Fixed/FreeFly/Orbit/Head) | F3: Policy PIP | F5: Rand exo_ar | F6: head_ego Mask"),
+			FLinearColor(0.58f, 0.90f, 0.98f), TextX, CursorY, GEngine->GetSmallFont(), 0.88f);
+	}
 
 	// Top-right Brain CoT (Reasoning Summary) card
 	if (Brain && (!Brain->GetLastReasoningSummary().IsEmpty() || !Brain->GetLastCommandText().IsEmpty()))
@@ -413,6 +667,8 @@ void AWanzerARHUD::DrawHUD()
 		DrawText(StatusToastMessage, FLinearColor(0.65f, 1.0f, 0.75f), PanelX + 12.0f, ToastY + 6.0f, GEngine->GetSmallFont(), 1.0f);
 	}
 
+	const float BottomPipReserve = bTouchHud ? 116.0f : 16.0f;
+
 	// Bottom-left decoupled VLA Policy Sensor PIP (GPU-direct render target preview, zero CPU readback)
 	if (bShowPolicyPreviewPip && PolicyRig)
 	{
@@ -423,7 +679,7 @@ void AWanzerARHUD::DrawHUD()
 		const float TotalW = CardSize * 2.0f + CardGap + 16.0f;
 		const float TotalH = HeaderH + CardSize + FooterH + 12.0f;
 		const float BoxX = 16.0f;
-		const float BoxY = Canvas->SizeY - TotalH - 16.0f;
+		const float BoxY = FMath::Max(16.0f, Canvas->SizeY - TotalH - BottomPipReserve);
 
 		DrawRect(FLinearColor(0.02f, 0.04f, 0.07f, 0.86f), BoxX, BoxY, TotalW, TotalH);
 
@@ -501,7 +757,7 @@ void AWanzerARHUD::DrawHUD()
 			const float PipW = 240.0f;
 			const float PipH = 180.0f;
 			const float PipX = Canvas->SizeX - PipW - 16.0f;
-			const float PipY = Canvas->SizeY - PipH - 16.0f;
+			const float PipY = FMath::Max(16.0f, Canvas->SizeY - PipH - BottomPipReserve);
 
 			DrawRect(FLinearColor(0.02f, 0.03f, 0.05f, 0.82f), PipX - 4.0f, PipY - 22.0f, PipW + 8.0f, PipH + 26.0f);
 			DrawText(TEXT("Metric Depth (0.35m near -> 3.2m far)"), FLinearColor::White, PipX + 2.0f, PipY - 19.0f, GEngine->GetSmallFont(), 0.9f);

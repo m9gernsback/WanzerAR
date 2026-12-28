@@ -68,6 +68,7 @@
 | [`docs/SPEC.md`](docs/SPEC.md) | UE 5.9 工程规范、坐标系转换契约（LH Z-up cm ↔ RH Z-up m）、`H` 尺度归一化、iOS Mobile 性能红线 |
 | [`docs/PROTOCOL.md`](docs/PROTOCOL.md) | UE Client ↔ Python Brain 通信协议、3D Scene Graph 与 8 个核心技能原语契约 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | M0 → M5 里程碑、G0 → G4（3DGS+VLA 专项）与可验证验收标准（DoD） |
+| [`docs/IOS_TOUCH_INPUT.md`](docs/IOS_TOUCH_INPUT.md) | iOS 触屏键位映射：场景手势、屏幕按钮与桌面快捷键对照 |
 | [`docs/3DGS_VLA_PIPELINE.md`](docs/3DGS_VLA_PIPELINE.md) | **视频 → 3DGS 重建 → UE 5.9 混合渲染 → Niagara 交互反馈 → VLA 控制与端到端训练**全链路 Review 与规划 |
 | [`docs/VLA_CAMERA_AND_TRAINING_SURVEY.md`](docs/VLA_CAMERA_AND_TRAINING_SURVEY.md) | 主流 VLA/机器人（ALOHA、`π0/π0.5`、`GR00T N1/N1.5`、`SmolVLA`、`OpenVLA-OFT`）相机配置、多路 LeRobot 数据流与训练范式调研及 WanzerAR 选型 |
 | [`docs/adr/001-cross-platform-ar-runtime.md`](docs/adr/001-cross-platform-ar-runtime.md) | ADR-001：为什么选用本地 **UE 5.9** 作为 Win/Mac/iOS 统一前端引擎 |
@@ -89,6 +90,7 @@ WanzerAR/
 │   ├── SPEC.md                       # 工程规范、坐标系与性能预算
 │   ├── PROTOCOL.md                   # Client <-> Brain 通信与技能协议
 │   ├── ROADMAP.md                    # M0-M5 迭代路线图
+│   ├── IOS_TOUCH_INPUT.md            # iOS 触屏键位映射
 │   └── adr/                          # 架构决策记录
 ├── schemas/
 │   └── protocol.schema.json          # 跨语言消息契约 (Draft 2020-12)

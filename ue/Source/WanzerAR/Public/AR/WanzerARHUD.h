@@ -7,6 +7,7 @@
 class UMaterialInstanceDynamic;
 class SWidget;
 class SEditableTextBox;
+class SWanzerTouchOverlay;
 
 /**
  * M1+M2 Desktop AR Telemetry, Brain CoT HUD & Spatial Debug Overlay:
@@ -48,17 +49,31 @@ public:
 	UFUNCTION(BlueprintPure, Category = "WanzerAR|HUD")
 	bool IsCommandInputOpen() const { return bCommandInputOpen; }
 
+	void SetTouchControlsVisible(bool bVisible);
+	void RebuildTouchOverlay();
+	void RefreshTouchOverlay();
+	bool IsScreenPositionOverInteractiveUi(const FVector2D& ScreenPos) const;
+	void SubmitCommandInput();
+	void CloseCommandInput();
+
 protected:
 	void BuildCommandInputWidget();
 	void DestroyCommandInputWidget();
 	void HandleCommandTextCommitted(const FText& InText, ETextCommit::Type CommitMethod);
+	void BuildTouchOverlayWidget();
+	void DestroyTouchOverlayWidget();
+	bool ViewportPixelToSlateAbsolute(const FVector2D& ScreenPos, FVector2D& OutAbsolutePos) const;
+	bool IsWidgetUnderScreenPosition(const TSharedPtr<SWidget>& Widget, const FVector2D& ScreenPos) const;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> DepthPreviewMID;
 
 	TSharedPtr<SWidget> CommandBarRootWidget;
+	TSharedPtr<SWidget> CommandBarPanelWidget;
 	TSharedPtr<SEditableTextBox> CommandTextBox;
+	TSharedPtr<SWanzerTouchOverlay> TouchOverlayWidget;
 	bool bCommandInputOpen = false;
+	bool bTouchControlsVisible = false;
 
 	bool bShowDebugOverlay = true;
 	bool bShowPolicyPreviewPip = false;
