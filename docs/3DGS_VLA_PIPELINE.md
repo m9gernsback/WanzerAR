@@ -3,7 +3,7 @@
 > 版本：v0.2（2026-12）  
 > 适用对象：**Zenith HW2（`wap002`）** · 本地源码版 **Unreal Engine 5.9.0** · **Python Brain & VLA Training Stack**  
 > 定位：在现有实时摄像头 AR 链路（M1–M4）之外，构建一条 **Real-to-Sim-to-Real** 闭环管线——把手机/桌面拍摄的真实视频重建为可交互 **3D Gaussian Splatting（3DGS）** 场景，与 Zenith 统一混合渲染并产生 Niagara 实时物理反馈，进而作为高真实感具身仿真场，驱动并端到端训练 Wanzer 专属 **VLA（Vision-Language-Action）** 模型。  
-> 配套调研：主流 VLA 相机配置与训练范式调研详见 [`docs/VLA_CAMERA_AND_TRAINING_SURVEY.md`](VLA_CAMERA_AND_TRAINING_SURVEY.md)。
+> 配套调研：主流 VLA 相机配置与训练范式调研详见 [`docs/VLA_CAMERA_AND_TRAINING_SURVEY.md`](VLA_CAMERA_AND_TRAINING_SURVEY.md)；Real2Sim 中 3DGS 外观与网格物理的方案比较详见 [`docs/REAL2SIM_3DGS_VS_MESH_SURVEY.md`](REAL2SIM_3DGS_VS_MESH_SURVEY.md)。
 
 ---
 
@@ -11,10 +11,10 @@
 
 ```text
 [1. 视频输入]                 [2. 3DGS 语义重建]              [3. UE 5.9 混合渲染]
- 15~30s 真实环拍视频    ──►  位姿+度量深度(COLMAP/VGGT+DA3) ──►  Deferred BasePass(Zenith)
- (手机/桌面 .mp4)             + 3DGS/2DGS 表面重建               + BeforeDOF 3DGS 合入(深度遮挡)
+ 1~2min 多高度环拍视频  ──►  COLMAP+ARKit/ChArUco度量标定  ──►  Deferred BasePass(Zenith)
+ (手机/桌面 .mp4)             + PGSR/2DGS 表面重建与TSDF网格     + BeforeDOF 3DGS 合入(深度遮挡)
                               + Grounded-SAM2 物体切分           + AfterDOF ShadowCatcher & VFX
-                              + 底面修补 + 碰撞代理网格          + 统一 DOF/TSR/Bloom/Tonemapper
+                              + 底面修补 + 物理/对齐门禁         + 统一 DOF/TSR/Bloom/Tonemapper
                                                                           │
                                                                           ▼
 [6. 端到端 VLA 训练]          [5. VLA 闭环控制]               [4. Wanzer ↔ 3DGS 交互]
@@ -37,7 +37,7 @@
 
 | # | 阶段 | 风险与盲区（Review Findings） | 硬性工程对策 |
 |---|---|---|---|
-| **R1** | 3DGS 重建 | **外观与物理几何脱节**：原始 3DGS 存在 Floaters（漂浮伪影）与内部空心问题，直接反投影做碰撞体会导致机甲脚底起伏或空气墙卡死；无度量尺度会导致 `H` 归一化失效。 | 采用 **度量深度监督（DA3 / ARKit）+ 表面对齐重建（2DGS / PGSR / 3DGS+TSDF）**；强制同时导出双资产 `Visual (.ply)` + `Physics Proxy Mesh (.obj)`，并用桌面平面拟合对齐至 **Protocol RH Z-up 米制（`Z=0` 支撑面）**，尺度误差红线 `< 2%`。 |
+| **R1** | 3DGS 重建 | **外观与物理几何脱节**：原始 3DGS 存在 Floaters（漂浮伪影）与内部空心问题，直接反投影做碰撞体会导致机甲脚底起伏或空气墙卡死；无度量尺度会导致 `H` 归一化失效。 | 采用 **度量深度监督（DA3 / ARKit）+ 表面对齐重建（2DGS / PGSR / 3DGS+TSDF）**；强制同时导出双资产 `Visual (.ply)` + `Physics Proxy Mesh (.obj)`，并用桌面平面拟合对齐至 **Protocol RH Z-up 米制（`Z=0` 支撑面）**，尺度误差红线 `< 2%`。业界 Real2Sim 对照表明网格应作为与 3DGS 并列的物理资产，详见 [`docs/REAL2SIM_3DGS_VS_MESH_SURVEY.md`](REAL2SIM_3DGS_VS_MESH_SURVEY.md)。 |
 | **R2** | 物体拆分 | **整坨静态场景无法局部破坏 + 移走后留黑洞/残影**：未分离物体无法只打飞易拉罐；切出后易拉罐原位置下方桌面存在几何空洞与烘焙阴影残留。 | 复用 Brain 侧 **Grounded-SAM2 多视角 Mask 反投影投票**，将场景拆为 `StaticBg.ply` + `InteractiveProps[].ply`（每物体 5k–30k splats）；对底面遮挡区执行邻域桌面高斯克隆或 2D Inpainting 补平。 |
 | **R3** | UE 5.9 混合渲染 | **四项引擎底层陷阱（源码实证）**：<br>1. 3DGS 挂载在 `BeforeDOF`，若 `ShadowCatcher` 代理网格在 BasePass 写 `SceneDepth` 会直接剔除 3DGS 产生 Z-Fighting；<br>2. 默认 `r.GaussianSplat.Depth=0` 时 3DGS 不写深度，`AfterDOF` 粒子会穿透物体；<br>3. 默认 `r.GaussianSplat.TileRendering=0` 仅按包围盒中心粗排，多 Splat 重叠必穿帮；<br>4. `UGaussianSplat::SetData` 在 `#if WITH_EDITORONLY_DATA` 内，打包版运行时不能直接构造资产。 | 1. 代理网格设 `bHiddenInGame=true + bCastHiddenShadow=true`（仅向 Zenith 投阴影），Zenith 向 3DGS 投阴影改为 **`AfterDOF` Multiplicative ShadowCatcher**（关 DepthWrite，读 3DGS 深度）；<br>2. 强制启用 `r.GaussianSplat.Depth=2`（Stochastic，移动端自动退化为 `1` Hardware）+ `r.GaussianSplat.Velocity=1`，战斗 VFX 统一放 `AfterDOF`；<br>3. 存在动态物体 Splat 时必开 `r.GaussianSplat.TileRendering=1`（**G0/G1 源码与实机实证**：UE 5.9.0 `GaussianSplatRenderPipeline.cpp:2519` 中 `TileRendering=1` 与 `bInvertToneCurve=true` 互斥；G1 已验证全 Proxy 设 `bInvertToneCurve=false` 并配合 PostProcess `+0.35 EV` 曝光校准即可零告警真正激活共享 Tile 精确排序，RTX 5080 DX12 稳态 `172.6 FPS`）；<br>4. Editor 离线流导入 `.uasset`，打包版运行时加载 `.ply` 走 `GaussianSplat::RegisterExternalProxySource` 或 `UNiagaraDataInterfaceGaussianSplatWriter`。 |
 | **R4** | Niagara 交互反馈 | **全场景每帧写回触发全量 `BuildClusters`**：UE 5.9 `NiagaraDataInterfaceGaussianSplatWriter.cpp` 中只要绑定 Splat UAV 就会置 `bClustersDirty=true` 并全量重建 Cluster，对 500k+ 整场每帧写回在移动端不可接受。 | **严格静动分离 + 混合物理**：静态背景用只读 `UGaussianSplatComponent`（零每帧重写）；仅将受击/可交互小物体（10k–30k splats）托管给 Niagara `Reader → SimStage → Writer`，宏观刚体运动交由 Chaos，Niagara 专职局部压瘪、灼烧与爆裂。 |
@@ -49,14 +49,14 @@
 ## 3. 六阶段详细技术设计
 
 ### Stage 1：视频输入与采集规范（Video Capture）
-- **输入格式**：标准 `.mp4` / `.mov`（1080p @ 30/60 FPS，15–30 秒），支持手机手持环拍或固定桌面轨迹拍摄；若由 iPhone 采集，优先附带 ARKit 6DoF 位姿与 LiDAR 度量深度帧（可直接跳过无尺度 SfM 标定）。
-- **拍摄采集守则（保障重建质量）**：
-  - 围绕目标工作区（如桌面 `1.2 m × 0.8 m`）覆盖 `≥ 180°` 水平弧度与 2 个俯仰高度（约 `25°` 与 `50°`）；
-  - 禁用强烈运动模糊与剧烈自动曝光跳变；画面中至少包含 1 个已知尺度参考（或由 DA3 / ARKit 提供度量深度先验）。
+- **输入格式**：标准 `.mp4` / `.mov`（1080p @ 30/60 FPS），支持手机手持慢速环拍或固定桌面轨迹拍摄；**正式训练场景建议采集 `1–2 分钟`**（`15–30 秒` 仅用于无 `head_ego` 外推的快速预览）。若由 iPhone 采集，优先附带 **ARKit 6DoF 位姿与 LiDAR 度量深度帧**，或桌面放置 **ChArUco / ArUco 标定板**（直接保证 `< 2%` 度量尺度，单目 DA3 仅作无标定物兜底）。
+- **拍摄采集守则（保障重建质量与双路相机覆盖）**：
+  - 围绕目标工作区（如桌面 `1.2 m × 0.8 m`）覆盖 `≥ 180°` 水平弧度（`≥ 60%` 帧间重叠）与多俯仰高度，**必须同时覆盖 `exo_ar` 外部视角与低机位 `head_ego` 头部视角高度**，避免策略相机外推失真；
+  - 锁定 AE/AF 与白平衡、关闭 iPhone 自动微距切换（Auto Macro），禁用强烈运动模糊与剧烈曝光跳变。
 - **目录与资产红线（对齐 `AGENTS.md`）**：所有原始视频、抽帧、中间 `.ply` 均存放于本地 `datasets/` 或 `assets/local/`（已在 `.gitignore` 忽略），严禁入库。
 
 ### Stage 2：3DGS 语义重建与可交互资产导出（`tools/gs_reconstruct/` & `brain/`）
-产出标准化的 **Scene Bundle（`scene_bundle.json`）**，统一在 **Protocol RH Z-up 米制** 下定义：
+G2 采用混合 Real2Sim 资产：3DGS 负责 VLA 训练 RGB 外观，度量网格作为一等物理资产负责碰撞、导航与刚体。方案比较与选型依据见 [`docs/REAL2SIM_3DGS_VS_MESH_SURVEY.md`](REAL2SIM_3DGS_VS_MESH_SURVEY.md)。产出标准化的 **Scene Bundle（`scene_bundle.json`）**，统一在 **Protocol RH Z-up 米制** 下定义：
 
 ```text
 assets/local/scenes/<scene_id>/
@@ -65,19 +65,20 @@ assets/local/scenes/<scene_id>/
 │   ├── background.ply         # 剔除可交互物体并补平底面后的静态场景 3DGS
 │   └── prop_<id>.ply          # 独立可交互物体 3DGS（如 prop_can_01.ply, 5k~30k splats）
 ├── collision/
-│   ├── background_proxy.obj   # 2DGS/TSDF 提取并简化的静态场景碰撞/导航网格
+│   ├── background_proxy.obj   # PGSR/2DGS + TSDF 提取并平整化的静态场景碰撞/导航网格
 │   └── prop_<id>_proxy.obj    # 单个物体凸包/圆柱碰撞代理（供 Chaos 刚体使用）
 └── metadata/
-    ├── cameras.json           # 原始拍摄相机位姿（可用于回放对比评测）
-    └── masks_summary.json     # Grounded-SAM2 实例语义标签、颜色与材质先验
+    ├── cameras.json           # 原始拍摄相机位姿与有效视锥包络（供 exo_ar / head_ego 覆盖校验）
+    ├── masks_summary.json     # Grounded-SAM2 实例语义标签、颜色与材质先验
+    └── quality_report.json    # 尺度误差、倾斜度、splat↔collision 对齐残差与探针防穿地门禁报告
 ```
 
 **重建流水线 5 步**：
-1. **关键帧抽取与去模糊**：按光流/清晰度筛选 80–150 帧；
-2. **相机位姿与度量尺度对齐**：COLMAP / VGGT 求相对位姿 → 用 DA3 度量深度（或 iOS ARKit 深度）回归全局尺度因子 → RANSAC 拟合桌面主平面使其严格对齐到 `Z = 0`（RH Z-up m）；
-3. **表面对齐 3DGS 训练**：RTX 5080 上采用 `gsplat` / `2DGS` / `3DGS-MCMC`（30s–120s），导出总点数预算：**Desktop ≤ 1.0M splats / iOS ≤ 350k splats**；
-4. **开放词汇实例拆分**：调用 Brain Tier 1 的 `Grounded-SAM2` 对可交互对象（如 `soda can`, `mug`, `box`, `bottle`）在多视角生成 2D Mask，反投影投票给 3D Gaussian 得出 `ObjectID`，分离 `prop_<id>.ply` 并对 `background.ply` 的底面遮挡洞做局部邻域补全；
-5. **代理几何提取**：从 2DGS/TSDF 导出静态碰撞网格 `background_proxy.obj` 与各动态物体 OBB/圆柱/凸包代理。
+1. **关键帧抽取与去模糊**：按光流/清晰度筛选 100–200 帧；
+2. **相机位姿与度量尺度对齐**：正式离线重建默认使用 **`COLMAP`** 求精确位姿（`VGGT` 仅作快速预览备选，规避前馈初始化 PSNR 断崖）→ 优先用 **ARKit LiDAR 或 ChArUco/ArUco 标定板**（无标定物时回退 DA3 度量深度）求解全局尺度（误差 `< 2%`）→ RANSAC 拟合支撑主平面使其严格对齐 `Z = 0`（垂直度倾斜 `< 2°`，RH Z-up m）；
+3. **表面对齐 3DGS 训练**：RTX 5080 上优先采用 **`PGSR` / `2DGS`**（或 `gsplat` + 深度法线正则），导出总点数预算：**Desktop ≤ 1.0M splats / iOS ≤ 350k splats**；
+4. **开放词汇实例拆分**：调用 Brain Tier 1 的 `Grounded-SAM2` 对可交互对象（如 `soda can`, `mug`, `box`, `bottle`）在多视角生成 2D Mask，反投影投票给 3D Gaussian 得出 `ObjectID`，分离 `prop_<id>.ply` 并对 `background.ply` 的底面遮挡洞做局部邻域补全（背面遮挡严重时允许回退 SAM3D/TRELLIS 网格前景）；
+5. **度量碰撞/导航网格提取与物理门禁**：从 PGSR/2DGS + TSDF 导出静态碰撞/导航网格 `background_proxy.obj`（支撑面平整化防鼓包）与各动态物体 OBB/圆柱/凸包代理；自动执行门禁检查（`splat ↔ collision` 对齐残差、行走面 `0%` 探针穿地掉落、`exo_ar / head_ego` 视锥覆盖及破洞/漂浮物核验）。
 
 ### Stage 3：UE 5.9 Zenith 与 3DGS 统一混合渲染管线
 基于本地 UE 5.9.0 `GaussianSplat` 插件源码实测机制，确立如下**强制渲染配置**：
@@ -85,8 +86,7 @@ assets/local/scenes/<scene_id>/
 1. **插件启用**：在 `ue/WanzerAR.uproject` 中启用 `GaussianSplat` 与 `Niagara`（均含 Runtime 模块，支持 Win64 DX12 / macOS Metal / iOS ES3.1+ Mobile Deferred）。
 2. **坐标系入口**：所有 `.ply` 与 `proxy.obj` 的位姿与变换**必须且只能**经由 `FWanzerCoordConvert` 从 RH Z-up 米制转换到 UE LH Z-up 厘米制，禁止手写散落转换。
 3. **关键 CVar 与组件配置**：
-   - `bInvertToneCurve = true`（所有 `UGaussianSplatComponent` 与 `NiagaraDataInterfaceGaussianSplatWriter` 均开启，通过预烘焙 LUT 抵消 UE ACES Filmic 二次压色，确保 3DGS 还原实拍色调而 Zenith 保留完整 HDR PBR + Bloom）；
-   - `r.GaussianSplat.TileRendering = 1`（存在可移动/可破坏物体 Splat 时必开，确保跨 Proxy 精确排序）；
+   - `r.GaussianSplat.TileRendering = 1` + `bInvertToneCurve` 互斥约束（G0/G1 源码与实机实证）：单静态只读场景可开 `bInvertToneCurve = true` 抵消 UE ACES Filmic 二次压色；但存在动态可破坏物体 Splat 时**必开 `r.GaussianSplat.TileRendering = 1`** 以确保跨 Proxy 精确排序，且 UE 5.9.0 `GaussianSplatRenderPipeline.cpp:2519` 强制要求此时全 Proxy 设 **`bInvertToneCurve = false`**（配合 PostProcess `+0.35 EV` 曝光校准）。G4 迁回实拍单目摄像头时需显式校准该二次 Tonemap 带来的对比度/色域差异；
    - `r.GaussianSplat.Depth = 2`（Desktop Stochastic Depth；iOS 自动退化为 `1` Hardware Depth）+ `r.GaussianSplat.Velocity = 1`（桌面端为 TSR/Motion Blur 提供运动矢量）；
    - **移动端红线（遵循 `AGENTS.md`）**：iOS 强制 Mobile Deferred、禁用 Lumen/Nanite/VSM；启用 `r.GaussianSplat.LOD` 与按需 `r.GaussianSplat.DownsampleFactor`，总预算严守 60 FPS。
 4. **双向阴影标准接法（避开 `BeforeDOF` 深度冲突）**：
@@ -192,7 +192,7 @@ assets/local/scenes/<scene_id>/
 |---|---|---|---|
 | **G0 — 现成 3DGS 场景导入与 UE 5.9 混合渲染验证（立即启动）** | `WanzerAR.uproject` 启用 `GaussianSplat` + `Niagara`；导入 `Back to the future cafe` (`scene.ply`) 至专用关卡 `L_3DGS_CafeSandbox`；完成坐标朝向/地面高度标定与粗糙碰撞平面/吧台代理；验证 `bInvertToneCurve=true`、`r.GaussianSplat.Depth=2`、`r.GaussianSplat.Velocity=1` 与 `AfterDOF` ShadowCatcher。 | Zenith 在咖啡馆 3DGS 场景中稳固站立与寻路，与 3DGS 家具/物体实现像素级双向深度遮挡（含 `AfterDOF` 火花/弹道遮挡），脚底具备柔和接触阴影且无二次 Tonemap 偏色；`997k` 点场景在 RTX 5080 上稳定 `≥ 60 FPS`，并记录 LOD / SH 阶数性能基线。 | M2/M3（已具备） |
 | **G1 — 3DGS 物体切分与 Niagara 实时破坏闭环（基于现成场景）** | 编写轻量 3D 点云裁剪工具 `tools/split_ply_prop.py`，从 `scene.ply` 中按 3D 包围盒/聚类切分出 1~2 个可交互桌面/吧台物件（`prop_<id>.ply`，5k–30k splats）并补平背景底面；UE 实现 `AWanzerInteractiveSplatPropActor`（Chaos 刚体代理 + `NS_Wanzer_SplatPropDeform` `Reader→SimStage→Writer` 塑性压瘪/灼烧/爆裂 + `NiagaraSplatRenderer` 次级飞溅），开启 `r.GaussianSplat.TileRendering=1`，接入 `UWanzerSkillController` `attack_target` 与 Brain 自然语言指令。 | 自然语言下达攻击指令后，Zenith 瞄准开火命中 3DGS 物件，目标实时产生局部塑性凹陷、焦黑弹痕与物理击飞滚落，原位置桌面无明显黑洞，`TileRendering=1` 跨 Proxy 排序无穿帮，全程稳定 `≥ 60 FPS`。 | G0 |
-| **G2 — 视频输入 → 3DGS 自动化语义重建与代理网格管线** | 落地 `tools/gs_reconstruct/`：实拍 15~30s 桌面/室内 `.mp4` → COLMAP/VGGT + DA3 度量深度尺标对齐（`Z=0` RH Z-up 米制）→ 2DGS/gsplat 重建 → Grounded-SAM2 多视角实例分割与底面补洞 → 导出标准 `scene_bundle.json`（含 `background.ply`、`prop_*.ply`、`proxy.obj`）一键导入 UE 5.9 复用 G0/G1 运行时。 | 任意新拍摄 1 段真实桌面视频可在 RTX 5080 上端到端自动产出可交互 3DGS Scene Bundle，尺度误差 `< 2%`，无需手工调参即可直接进入 G1 的混合渲染与物理破坏闭环。 | G1 |
+| **G2 — 视频输入 → 3DGS 自动化语义重建与度量网格管线** | 落地 `tools/gs_reconstruct/`：实拍 1~2 min 桌面/室内多高度环拍 `.mp4` → `COLMAP` 位姿（`VGGT` 仅快速预览）+ `ARKit / ChArUco / DA3` 度量尺标对齐（`Z=0` RH Z-up 米制）→ `PGSR / 2DGS + TSDF` 双资产重建（3DGS 外观 + 平整化碰撞/导航网格）→ Grounded-SAM2 多视角实例分割与底面补洞 → 导出标准 `scene_bundle.json`（含 `background.ply`、`prop_*.ply`、`proxy.obj`、`cameras.json`、`quality_report.json`）一键导入 UE 5.9 复用 G0/G1 运行时。 | 任意新拍摄 1 段真实桌面/室内视频可在 RTX 5080 上端到端自动产出可交互 Scene Bundle，通过自动化门禁（尺度误差 `< 2%`、地平倾斜 `< 2°`、行走面 `0%` 探针穿地、`splat ↔ collision` 对齐达标、`exo_ar + head_ego` 视锥覆盖无严重破洞/漂浮物），无需手工调参即可直接进入 G1/G3 混合渲染、物理破坏与采数闭环。 | G1 |
 | **G3 — 协议升级、双路策略相机与 Domain Randomization、LeRobot 采数与端到端 VLA 微调** | 分 5 步落地（见下方 §4.3 详细实施清单，可不依赖 G2 先基于 `L_3DGS_CafeSandbox` 跑通全链路）：<br>Step 0（✅）观察相机与双路离屏策略相机解耦；<br>Step 1：协议正式化（12D `vla_action_chunk`、10D `proprioception`、`image_mask`、`propState`）与双端单测；<br>Step 2：UE 60 Hz 连续动作执行器（Temporal Ensembling）+ 10D/12D Oracle 真值采样器；<br>Step 3：3DGS 多任务随机化与 LeRobot v2+ 双路视频流采数管线；<br>Step 4：RTX 5080 单卡微调 `SmolVLA (450M)` + `brain/` `VLAActionExpertBackend` 实时闭环与三组评测。 | UE Automation Test 与 `brain/` `pytest` 全绿；LeRobot 多路视频流时间戳同步误差 `< 10 ms`；Seen / Unseen 摆位与视角及单路 `exo_ar` Dropout 闭环任务成功率达标，主视口自由飞行观察不干扰闭环，UE 端全程保持 `60 FPS` 且零滑步。 | G1（G2 为跨场景扩展依赖，不阻塞 G3 首版闭环） |
 | **G4 — Real-Camera Zero-Shot 迁移评测、打包运行时加载与 iOS 验证** | 将 G3 训练好的 VLA 通过 `image_mask` 关闭 `head_ego`、仅喂 `exo_ar` 切回 M1/M4 实时摄像头 AR 做 Zero-Shot 迁移评测并补采少量 DAgger 数据；落地 `FWanzerRuntimeSplatLoader`（`GaussianSplat::RegisterExternalProxySource`）解除 `WITH_EDITORONLY_DATA` 限制，并在 iOS Mobile Deferred 上压测 `≤ 350k splats` 渲染预算。 | 产出与 M2/M3 VLM 基线的量化对比评测报告（成功率、端到端延迟、单/双视角迁移率）；打包版支持运行时加载 `.ply`；iOS 真机在预算内稳定 `≥ 60 FPS`。 | G3 + M4 |
 

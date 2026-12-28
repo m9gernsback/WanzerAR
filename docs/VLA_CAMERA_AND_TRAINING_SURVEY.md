@@ -2,7 +2,7 @@
 
 > 版本：v0.1（2026-12）  
 > 调研范围：ALOHA / Mobile ALOHA、Physical Intelligence `π0 / π0.5`（`OpenPI`）、NVIDIA `Isaac GR00T N1 / N1.5 / N1.7`、Hugging Face `SmolVLA`（`LeRobot`）、`OpenVLA-OFT`  
-> 关联文档：[`docs/3DGS_VLA_PIPELINE.md`](3DGS_VLA_PIPELINE.md) · [`docs/adr/003-3dgs-interactive-world-vla-loop.md`](adr/003-3dgs-interactive-world-vla-loop.md) · [`docs/ROADMAP.md`](ROADMAP.md)
+> 关联文档：[`docs/3DGS_VLA_PIPELINE.md`](3DGS_VLA_PIPELINE.md) · [`docs/REAL2SIM_3DGS_VS_MESH_SURVEY.md`](REAL2SIM_3DGS_VS_MESH_SURVEY.md) · [`docs/adr/003-3dgs-interactive-world-vla-loop.md`](adr/003-3dgs-interactive-world-vla-loop.md) · [`docs/ROADMAP.md`](ROADMAP.md)
 
 ---
 

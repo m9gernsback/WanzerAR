@@ -71,6 +71,7 @@
 | [`docs/IOS_TOUCH_INPUT.md`](docs/IOS_TOUCH_INPUT.md) | iOS 触屏键位映射：场景手势、屏幕按钮与桌面快捷键对照 |
 | [`docs/3DGS_VLA_PIPELINE.md`](docs/3DGS_VLA_PIPELINE.md) | **视频 → 3DGS 重建 → UE 5.9 混合渲染 → Niagara 交互反馈 → VLA 控制与端到端训练**全链路 Review 与规划 |
 | [`docs/VLA_CAMERA_AND_TRAINING_SURVEY.md`](docs/VLA_CAMERA_AND_TRAINING_SURVEY.md) | 主流 VLA/机器人（ALOHA、`π0/π0.5`、`GR00T N1/N1.5`、`SmolVLA`、`OpenVLA-OFT`）相机配置、多路 LeRobot 数据流与训练范式调研及 WanzerAR 选型 |
+| [`docs/REAL2SIM_3DGS_VS_MESH_SURVEY.md`](docs/REAL2SIM_3DGS_VS_MESH_SURVEY.md) | Real2Sim 场景重建调研：3DGS 外观、网格物理与混合表示比较，及 WanzerAR G2 选型 |
 | [`docs/adr/001-cross-platform-ar-runtime.md`](docs/adr/001-cross-platform-ar-runtime.md) | ADR-001：为什么选用本地 **UE 5.9** 作为 Win/Mac/iOS 统一前端引擎 |
 | [`docs/adr/002-hierarchical-vla-brain.md`](docs/adr/002-hierarchical-vla-brain.md) | ADR-002：分层具身大脑架构（System 2 VLM/VLA + System 1 UE StateTree/ControlRig） |
 | [`docs/adr/003-3dgs-interactive-world-vla-loop.md`](docs/adr/003-3dgs-interactive-world-vla-loop.md) | ADR-003：3DGS 静动分离 Niagara 交互模拟与 12 维连续 VLA Action Chunk 设计 |

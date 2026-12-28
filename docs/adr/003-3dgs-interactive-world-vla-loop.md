@@ -2,7 +2,7 @@
 
 - **状态**：已采纳（2026-12，v1.1 增补决策 3）
 - **决策者**：WanzerAR 架构 Review（UE 5.9 源码实证与主流 VLA 调研驱动）
-- **关联文档**：[`docs/3DGS_VLA_PIPELINE.md`](../3DGS_VLA_PIPELINE.md)、[`docs/VLA_CAMERA_AND_TRAINING_SURVEY.md`](../VLA_CAMERA_AND_TRAINING_SURVEY.md)、[`docs/adr/002-hierarchical-vla-brain.md`](002-hierarchical-vla-brain.md)
+- **关联文档**：[`docs/3DGS_VLA_PIPELINE.md`](../3DGS_VLA_PIPELINE.md)、[`docs/VLA_CAMERA_AND_TRAINING_SURVEY.md`](../VLA_CAMERA_AND_TRAINING_SURVEY.md)、[`docs/REAL2SIM_3DGS_VS_MESH_SURVEY.md`](../REAL2SIM_3DGS_VS_MESH_SURVEY.md)、[`docs/adr/002-hierarchical-vla-brain.md`](002-hierarchical-vla-brain.md)
 
 ---
 
@@ -28,7 +28,7 @@
 ### 配套渲染约束（源自 UE 5.9 `BeforeDOF` 挂载机制）
 - 代理碰撞网格设为 `bHiddenInGame=true + bCastHiddenShadow=true`（仅向 Zenith 投阴影，避免 BasePass 深度写入剔除 3DGS）；
 - Zenith 向 3DGS 投阴影由 **`AfterDOF` Multiplicative ShadowCatcher** 完成；
-- 启用 `bInvertToneCurve=true`、`r.GaussianSplat.Depth=2`（移动端自动回退为 `1`）与 `r.GaussianSplat.Velocity=1`，确保 Zenith、3DGS 与 `AfterDOF` Niagara 特效共享统一后处理并保真上屏。
+- 启用 `r.GaussianSplat.Depth=2`（移动端自动回退为 `1`）与 `r.GaussianSplat.Velocity=1`，确保 Zenith、3DGS 与 `AfterDOF` Niagara 特效共享统一后处理；按 G1 源码实证约束，启用 `r.GaussianSplat.TileRendering=1` 时全 Proxy 设 `bInvertToneCurve=false` 并配合 PostProcess `+0.35 EV` 曝光校准（单静态只读场景可开 `bInvertToneCurve=true`），G4 实拍迁移时显式对齐该色域/Tonemap 偏移。
 
 ---
 
